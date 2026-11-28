@@ -4017,13 +4017,17 @@ function Get-CoopPiVersion {
 # is npm's own link into it (Windows shim in <prefix>, *nix link in <prefix>/bin,
 # or node_modules/.bin); '' for anything else (a wrapper, a test stub).
 function Get-CoopPiShimPackage {
-  $c = Get-Command pi -ErrorAction SilentlyContinue | Select-Object -First 1
+  $c = Get-Command pi -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $c -or -not $c.Source) { return '' }
   $src = [string]$c.Source
   $dir = Split-Path -Parent $src
+  if (-not $dir) { return '' }
   $up = Split-Path -Parent $dir
-  $cands = @((Join-Path $dir 'node_modules\@earendil-works\pi-coding-agent'), (Join-Path $up 'lib\node_modules\@earendil-works\pi-coding-agent'))
-  if ((Split-Path -Leaf $dir) -eq '.bin') { $cands += (Join-Path $up '@earendil-works\pi-coding-agent') }
+  $cands = @((Join-Path $dir 'node_modules\@earendil-works\pi-coding-agent'))
+  if ($up) {
+    $cands += (Join-Path $up 'lib\node_modules\@earendil-works\pi-coding-agent')
+    if ((Split-Path -Leaf $dir) -eq '.bin') { $cands += (Join-Path $up '@earendil-works\pi-coding-agent') }
+  }
   foreach ($pkg in $cands) {
     if (-not (Test-Path -LiteralPath (Join-Path $pkg 'package.json') -PathType Leaf)) { continue }
     try {

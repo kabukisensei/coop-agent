@@ -171,6 +171,18 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   nothing starts and nothing is written.
 
 ### Changed
+- **Faster startup, per-turn standards loading, window open and streaming (no behavior changes).**
+  Launch skips redundant `npm`, `python --version`, `pi --version`, `git remote` and
+  Python helper spawns (combining the shared and per-folder MCP config writes into one
+  `lib/mcp_config.py --also-output` call and skipping `microsoft_skills.py launch-dirs`
+  when no catalog is present). `buildStandardsContext()` holds one storage lock across
+  domain widening, canonical freshness check and task pinning instead of 3–4 separate
+  lock/fingerprint/wiki cycles. Opening a desktop window no longer runs blocking
+  synchronous `git` spawns on the main thread; the Changes pane reuses its initial
+  repository scan; `CompanionHub` skips per-turn usage RPCs and tool-detail retention
+  while Phone Access is off; streaming turns reuse unchanged prose DOM blocks across
+  frames; `action-history.mjs` short-circuits single-entry lookups and batches size
+  checks; and `lib/live_docs.py` hashes output files in 64 KB chunks.
 - **Live lineage docs never read a dev target that names production.**
   `lib/live_docs.py` refuses a dev entry with the same server and database,
   workspace and item, or Lakehouse SQL endpoint as any production entry (the plain
