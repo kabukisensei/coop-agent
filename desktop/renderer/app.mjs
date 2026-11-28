@@ -4,7 +4,7 @@
 import { el, icon, openModal, pickFrom, toast, modalOpen, relativeTime, splitGlyph } from "./ui.mjs";
 import { createTimeline, applyEvent, loadMessages, startBash, finishBash, formatTokens, textOf, notice, turnOf, turns } from "./timeline.mjs";
 import { createFinder } from "./find.mjs";
-import { renderItem, renderTurn, codeBlock } from "./view.mjs";
+import { renderItem, renderTurn, patchTurn, codeBlock } from "./view.mjs";
 import { parseInput, completions, noticePlace, KEYS } from "./commands.mjs";
 import { registerPane, openPane, togglePane, closePane, currentPane, refreshPane, initPanes } from "./panes.mjs";
 import { commentsOn, historyOn, historyRegisteredIn, mountChanges } from "./pane-changes.mjs";
@@ -365,8 +365,12 @@ function flush() {
     // message in it redraws the turn (timeline.mjs turnOf).
     const turn = turnOf(app.tl.items, id);
     if (!turn.length) continue;
-    const node = turn[0].kind === "assistant" ? renderTurn(turn, app.tl, app.prefs) : renderItem(turn[0], app.tl, app.prefs);
     const old = turn.map((item) => app.nodes.get(item.id)).find((known) => known && known.isConnected);
+    // While the turn streams, its unchanged prose is kept (view.mjs patchTurn);
+    // the frame that ends it draws it whole.
+    const node = turn[0].kind !== "assistant" ? renderItem(turn[0], app.tl, app.prefs)
+      : old && old.matches(".msg.assistant") && turn.some((item) => item.streaming) ? patchTurn(old, turn, app.tl, app.prefs)
+      : renderTurn(turn, app.tl, app.prefs);
     if (old) old.replaceWith(node); else box.append(node);
     for (const item of turn) { app.nodes.set(item.id, node); drawn.add(item.id); }
   }
