@@ -360,6 +360,19 @@ m=json.load(open(sys.argv[1]))
 assert m['mcpServers']['custom']=={'command':'custom'}, 'the per-folder copy lost the user server'
 assert 'fabric' in m['_coop']['managed_servers'], 'the per-folder copy lost coop ownership'
 PY
+# The launch writes both files from one run (--also-output): byte-for-byte what
+# the two separate runs above write, including a legacy migration in the first.
+a="$d/also"; mkdir -p "$a/two" "$a/one"
+for x in two one; do printf '%s\n' '{"mcpServers":{"custom":{"command":"custom"},"fabric":{"command":"npx","args":["-y","@microsoft/fabric-mcp@old"]}},"_coop":{"schema_version":1,"managed_servers":["fabric"]}}' > "$a/$x/mcp.json"; done
+"$PY" "$ROOT/lib/mcp_config.py" --config "$m/config" --project-cwd "$d/no-project" --output "$a/two/mcp-adapter.json"
+"$PY" "$ROOT/lib/mcp_config.py" --config "$m/config" --project-cwd "$d/no-project" --existing "$a/two/mcp-adapter.json" --output "$a/two/mcp/f.json"
+"$PY" "$ROOT/lib/mcp_config.py" --config "$m/config" --project-cwd "$d/no-project" --output "$a/one/mcp-adapter.json" --also-output "$a/one/mcp/f.json"
+cmp -s "$a/two/mcp-adapter.json" "$a/one/mcp-adapter.json" && cmp -s "$a/two/mcp/f.json" "$a/one/mcp/f.json" || { echo "--also-output differs from two separate runs"; exit 1; }
+[ ! -e "$a/one/mcp.json" ] || { echo "--also-output skipped the legacy migration"; exit 1; }
+# A failed second write keeps the first and exits 3 (the launch then keeps the shared file).
+printf 'x' > "$a/blocker"
+rc=0; "$PY" "$ROOT/lib/mcp_config.py" --config "$m/config" --project-cwd "$d/no-project" --output "$a/one/mcp-adapter.json" --also-output "$a/blocker/f.json" 2>/dev/null || rc=$?
+[ "$rc" = 3 ] && [ -f "$a/one/mcp-adapter.json" ] || { echo "--also-output failure should exit 3 and keep --output (rc=$rc)"; exit 1; }
 # The managed endpoint's environment also comes from the sql_targets entry whose
 # Fabric ids it carries (the wizard leaves environment_names blank); two sources
 # that disagree resolve to neither, which the guardrails treat as production.

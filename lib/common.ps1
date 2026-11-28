@@ -1959,16 +1959,28 @@ function Test-CoopIsMac {
 # ...\WindowsApps\: Get-Command succeeds while `--version` prints nothing.
 # Prefer python3, fall back to python; $null when neither is real.
 # THE one python resolver; don't re-add per-script copies.
+# The answer is kept per exact PATH (a launch asks six or more times, and each
+# `--version` is a process start); a changed PATH asks again.
+$script:CoopPythonCacheSet = $false
+$script:CoopPythonCachePath = $null
+$script:CoopPythonCacheValue = $null
 function Get-CoopPython {
+  if ($script:CoopPythonCacheSet -and ([string]$env:PATH -ceq $script:CoopPythonCachePath)) { return $script:CoopPythonCacheValue }
+  $found = $null
   foreach ($name in @('python3', 'python')) {
     $c = Get-Command $name -ErrorAction SilentlyContinue
     if (-not $c) { continue }
     if ($c.Source -and $c.Source -match '\\WindowsApps\\') { continue }
     $v = (& $c.Source --version 2>&1 | ForEach-Object { $_.ToString() }) -join ' '
-    if ($v -match '\d+\.\d+') { return $c.Source }
+    if ($v -match '\d+\.\d+') { $found = $c.Source; break }
   }
-  return $null
+  $script:CoopPythonCachePath = [string]$env:PATH
+  $script:CoopPythonCacheValue = $found
+  $script:CoopPythonCacheSet = $true
+  return $found
 }
+# After installing Python (PATH may be unchanged): ask afresh.
+function Reset-CoopPythonCache { $script:CoopPythonCacheSet = $false }
 
 # Is Microsoft ODBC Driver 18+ for SQL Server registered? Windows reads the ODBC
 # driver list in the registry; elsewhere `odbcinst -q -d` (unixODBC).
@@ -2869,6 +2881,10 @@ function Update-CoopManagedMcpConfig {
     [string]$OutputPath = (Join-Path (Get-CoopEffectiveAgentDir) 'mcp-adapter.json'),
     [string]$ProjectCwd = (Get-Location).Path,
     [string]$ExistingPath = '',
+    # A second file written from the same generation, with -OutputPath as its
+    # --existing (one Python start instead of two). 'partial': OutputPath was
+    # written but this one was not.
+    [string]$AlsoOutputPath = '',
     [switch]$Quiet
   )
   $py = Get-CoopPython
@@ -2889,6 +2905,7 @@ function Update-CoopManagedMcpConfig {
     $contract = Find-CoopLaunchContract $ProjectCwd
     if ($contract) { $genArgs += @('--project', $contract) }
     if ($ExistingPath) { $genArgs += @('--existing', $ExistingPath) }
+    if ($AlsoOutputPath) { $genArgs += @('--also-output', $AlsoOutputPath) }
     $out = @(& $py $generator @genArgs 2>&1)
     $rc = $LASTEXITCODE
   } catch {
@@ -2901,6 +2918,7 @@ function Update-CoopManagedMcpConfig {
   # 2026-10-20), on failure the reason.
   if (-not $Quiet) { foreach ($line in $out) { Write-Host ([string]$line) } }
   if ($rc -eq 0) { return 'ok' }
+  if ($AlsoOutputPath -and $rc -eq 3) { return 'partial' }
   return 'failed'
 }
 
@@ -3616,16 +3634,17 @@ function Test-CoopGitCheckout([string]$Dir) {
 # fetch; $false when throttled or not applicable (non-git copy / no git / no
 # origin remote).
 function Invoke-CoopRepoFetchThrottled {
-  if (-not (Test-Have 'git')) { return $false }
   if (-not (Test-CoopGitCheckout $script:CoopRoot)) { return $false }
-  & git -C $script:CoopRoot remote get-url origin *> $null
-  if ($LASTEXITCODE -ne 0) { return $false }
   $agentDir = Get-CoopEffectiveAgentDir
   $marker = Join-Path $agentDir '.coop-fetch-stamp'
   # -Force: pwsh on macOS/Linux treats the dot-prefixed marker as hidden and
   # Get-Item won't return it otherwise (Windows has no Hidden attribute on it).
+  # The stamp is read first: a throttled launch starts no git process.
   $mi = Get-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
   if ($mi -and (((Get-Date) - $mi.LastWriteTime).TotalHours -lt 24)) { return $false }
+  if (-not (Test-Have 'git')) { return $false }
+  & git -C $script:CoopRoot remote get-url origin *> $null
+  if ($LASTEXITCODE -ne 0) { return $false }
   New-Item -ItemType Directory -Force -Path $agentDir -ErrorAction SilentlyContinue | Out-Null
   New-Item -ItemType File -Force -Path $marker -ErrorAction SilentlyContinue | Out-Null
   # Watchdog via a raw child process (mirrors bash's bg-fetch + 5s killer).
@@ -3979,9 +3998,48 @@ function Invoke-CoopRepoFollowRelease {
 # The Pi agent's own semver, e.g. '0.80.2' (from `pi --version`). '' if unknown.
 function Get-CoopPiVersion {
   if (-not (Test-Have 'pi')) { return '' }
+  # npm's own `pi` link carries its package's version on disk: no node start.
+  # Anything else named pi (a wrapper, a test stub) is still asked directly.
+  $pkg = Get-CoopPiShimPackage
+  if ($pkg) {
+    try {
+      $v = [string]((Get-Content -LiteralPath (Join-Path $pkg 'package.json') -Raw | ConvertFrom-Json).version)
+      $m = [regex]::Match($v, '^\d+\.\d+\.\d+')
+      if ($m.Success) { return $m.Value }
+    } catch { }
+  }
   $raw = (& pi --version 2>$null | Select-Object -First 1)
   $m = [regex]::Match([string]$raw, '\d+\.\d+\.\d+')
   if ($m.Success) { return $m.Value } else { return '' }
+}
+
+# The pi-coding-agent package directory behind the `pi` on PATH, when that `pi`
+# is npm's own link into it (Windows shim in <prefix>, *nix link in <prefix>/bin,
+# or node_modules/.bin); '' for anything else (a wrapper, a test stub).
+function Get-CoopPiShimPackage {
+  $c = Get-Command pi -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $c -or -not $c.Source) { return '' }
+  $src = [string]$c.Source
+  $dir = Split-Path -Parent $src
+  $up = Split-Path -Parent $dir
+  $cands = @((Join-Path $dir 'node_modules\@earendil-works\pi-coding-agent'), (Join-Path $up 'lib\node_modules\@earendil-works\pi-coding-agent'))
+  if ((Split-Path -Leaf $dir) -eq '.bin') { $cands += (Join-Path $up '@earendil-works\pi-coding-agent') }
+  foreach ($pkg in $cands) {
+    if (-not (Test-Path -LiteralPath (Join-Path $pkg 'package.json') -PathType Leaf)) { continue }
+    try {
+      $item = Get-Item -LiteralPath $src -Force -ErrorAction Stop
+      if ($item.LinkType -eq 'SymbolicLink') {
+        $target = [string]($item.Target | Select-Object -First 1)
+        if (-not $target) { continue }
+        if (-not [System.IO.Path]::IsPathRooted($target)) { $target = Join-Path $dir $target }
+        if (Test-CoopPathInside -Path ([System.IO.Path]::GetFullPath($target)) -Root ([System.IO.Path]::GetFullPath($pkg))) { return $pkg }
+      } elseif ($item.Length -lt 65536) {
+        $text = [System.IO.File]::ReadAllText($src)
+        if ($text -match 'node_modules[\\/]@earendil-works[\\/]pi-coding-agent[\\/]') { return $pkg }
+      }
+    } catch { }
+  }
+  return ''
 }
 
 # Get-CoopPiVersion, asked once per coop process: the launch arguments depend
@@ -5932,19 +5990,39 @@ function Install-CoopDesktopRuntime {
 # the window runs as `node <entry> --mode rpc`. The same package `pi` on PATH
 # runs; '' when it is not found.
 function Get-CoopPiEntry {
-  foreach ($root in (Get-CoopNpmGlobalRoots)) {
-    $pkgDir = Join-Path $root '@earendil-works\pi-coding-agent'
-    $pkgJson = Join-Path $pkgDir 'package.json'
-    if (-not (Test-Path -LiteralPath $pkgJson -PathType Leaf)) { continue }
-    $bin = ''
-    try {
-      $pkg = Get-Content -LiteralPath $pkgJson -Raw | ConvertFrom-Json
-      if ($pkg.bin -is [string]) { $bin = [string]$pkg.bin }
-      elseif ($pkg.bin -and $pkg.bin.PSObject.Properties['pi']) { $bin = [string]$pkg.bin.pi }
-    } catch { continue }
-    if (-not $bin) { continue }
-    $entry = [System.IO.Path]::GetFullPath((Join-Path $pkgDir $bin))
-    if (Test-Path -LiteralPath $entry -PathType Leaf) { return $entry }
+  # Get-CoopNpmGlobalRoots' order, asked lazily: npm's own `root -g` (a node
+  # start) only when the roots known without it do not hold Pi. With
+  # npm_config_prefix set, npm answers from it, so that root comes first.
+  $known = @()
+  $bundledRoot = Get-CoopBundledNpmRoot
+  if ($bundledRoot) { $known += $bundledRoot }
+  if ($env:npm_config_prefix -and $env:npm_config_prefix.Trim()) {
+    $p = $env:npm_config_prefix.Trim()
+    if ($env:OS -eq 'Windows_NT') { $known += (Join-Path $p 'node_modules') } else { $known += (Join-Path $p 'lib/node_modules') }
   }
+  foreach ($root in $known) {
+    $entry = Get-CoopPiEntryIn $root
+    if ($entry) { return $entry }
+  }
+  foreach ($root in (Get-CoopNpmGlobalRoots)) {
+    if ($known -contains $root) { continue }
+    $entry = Get-CoopPiEntryIn $root
+    if ($entry) { return $entry }
+  }
+  return ''
+}
+function Get-CoopPiEntryIn([string]$root) {
+  $pkgDir = Join-Path $root '@earendil-works\pi-coding-agent'
+  $pkgJson = Join-Path $pkgDir 'package.json'
+  if (-not (Test-Path -LiteralPath $pkgJson -PathType Leaf)) { return '' }
+  $bin = ''
+  try {
+    $pkg = Get-Content -LiteralPath $pkgJson -Raw | ConvertFrom-Json
+    if ($pkg.bin -is [string]) { $bin = [string]$pkg.bin }
+    elseif ($pkg.bin -and $pkg.bin.PSObject.Properties['pi']) { $bin = [string]$pkg.bin.pi }
+  } catch { return '' }
+  if (-not $bin) { return '' }
+  $entry = [System.IO.Path]::GetFullPath((Join-Path $pkgDir $bin))
+  if (Test-Path -LiteralPath $entry -PathType Leaf) { return $entry }
   return ''
 }

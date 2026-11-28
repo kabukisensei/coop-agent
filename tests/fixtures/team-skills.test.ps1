@@ -159,6 +159,8 @@ try {
   $msSkill = Join-Path $msPrefix 'fixture\skills\kql'
   New-Item -ItemType Directory -Force -Path $msBin, $msSkill | Out-Null
   [System.IO.File]::WriteAllText((Join-Path $msSkill 'SKILL.md'), "---`nname: kql`n---`n# fixture`n")
+  # The launcher asks the resolver only when a current catalog exists.
+  [System.IO.File]::WriteAllText((Join-Path (Split-Path -Parent $msPrefix) 'current.json'), "{}`n")
   $realPy = (Get-Command python3 -ErrorAction SilentlyContinue)
   if (-not $realPy) { $realPy = (Get-Command python -ErrorAction SilentlyContinue) }
   if (-not $realPy) { Ko 'python3 unavailable for the Microsoft catalog fixture' }

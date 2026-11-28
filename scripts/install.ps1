@@ -183,6 +183,8 @@ function Invoke-CoopPrereqInstall([object[]]$Rows) {
     $pyManager = Join-Path $env:LOCALAPPDATA 'Python\bin'
     if ((Test-Path -LiteralPath $pyManager) -and (($env:PATH -split ';') -notcontains $pyManager)) { $env:PATH = "$pyManager;$env:PATH" }
   }
+  # A Python just installed into a folder already on PATH: ask afresh.
+  Reset-CoopPythonCache
 }
 
 # The offer is made only where Invoke-CoopPrereqInstall can act: the platform's

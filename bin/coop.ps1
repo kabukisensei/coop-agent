@@ -81,7 +81,14 @@ if ($env:COOP_SHORTCUT) {
 # `coop install`. Best-effort, process-local: only PREPENDS dirs that exist.
 function Add-CoopRuntimePaths {
   $dirs = @()
-  if (Test-Have 'npm') {
+  if ($env:npm_config_prefix) {
+    # npm itself answers `prefix -g` from this variable (the bundled runtime sets
+    # it): the same answer without a node start.
+    $p = $env:npm_config_prefix.Trim()
+    if ($p) { $dirs += $p; $dirs += (Join-Path $p 'bin') }
+  } elseif ((-not (Get-CoopPiShimPackage)) -and (Test-Have 'npm')) {
+    # Skipped when the `pi` on PATH is already npm's own link into its package
+    # (its prefix is on PATH): npm costs a node start per call.
     # npm can print a notice before the path (seen under Git Bash on the Windows
     # runner with a temp HOME): keep the last non-blank line, never an array.
     $lines = @(& npm prefix -g 2>$null | ForEach-Object { [string]$_ } | Where-Object { $_.Trim() -ne '' })
@@ -832,9 +839,11 @@ function Build-CoopPiArgs {
         [void]$ownNames.Add($ts.Name)
       }
     }
-    $catPy = Get-CoopPython
+    $effectiveAgentDir = Get-CoopEffectiveAgentDir
+    # No current catalog: launch-dirs would print nothing, so no Python start.
+    $catPy = $null
+    if (Test-Path -LiteralPath (Join-Path $effectiveAgentDir 'catalogs\microsoft\current.json') -PathType Leaf) { $catPy = Get-CoopPython }
     if ($catPy) {
-      $effectiveAgentDir = Get-CoopEffectiveAgentDir
       $catArgs = @((Join-Path $script:CoopRoot 'lib\microsoft_skills.py'))
       $proj = Find-CoopProjectYml
       if ($proj) { $catArgs += @('--project', $proj) }
@@ -1154,15 +1163,15 @@ function Initialize-CoopLaunch {
   # The window's first launch wrote the profile with the account's name: say so once.
   if ($Window) { Write-CoopProfileDefaultedLine }
   Write-CoopLaunchTiming 'update lines, sign-in startup and daily cleanup' $timing
-  $mcpState = Update-CoopManagedMcpConfig -Quiet
+  # The shared mcp-adapter.json plus this launch's own copy, so a coop started
+  # later on another folder never retargets this one (Get-CoopFolderMcpConfigPath),
+  # from one generator run.
+  $folderConfig = Get-CoopFolderMcpConfigPath
+  $mcpState = Update-CoopManagedMcpConfig -AlsoOutputPath $folderConfig -Quiet
   if ($mcpState -eq 'failed') {
     Coop-Warn 'could not refresh the MCP config for this folder; run: coop sync   (from this folder)'
-  } elseif ($mcpState -eq 'ok') {
-    # This launch's own copy, so a coop started later on another folder never
-    # retargets this one (Get-CoopFolderMcpConfigPath).
-    $folderConfig = Get-CoopFolderMcpConfigPath
-    $shared = Join-Path (Get-CoopEffectiveAgentDir) 'mcp-adapter.json'
-    if ((Update-CoopManagedMcpConfig -OutputPath $folderConfig -ExistingPath $shared -Quiet) -eq 'ok') { $script:CoopMcpConfig = $folderConfig }
+  } elseif ($mcpState -eq 'ok' -and (Test-Path -LiteralPath $folderConfig -PathType Leaf)) {
+    $script:CoopMcpConfig = $folderConfig
   }
 
   Write-CoopLaunchTiming 'MCP config for this folder' $timing

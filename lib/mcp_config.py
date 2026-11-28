@@ -447,6 +447,10 @@ def main() -> int:
     # The file whose servers and ownership carry over, when it is not --output:
     # a launch's per-folder copy starts from the shared mcp-adapter.json.
     parser.add_argument("--existing", type=Path, default=None)
+    # A second file from the same run, as a separate run with
+    # `--existing <output> --output <also-output>` would write it (the generation
+    # is idempotent on its own output). Exit 3: --output was written, this not.
+    parser.add_argument("--also-output", type=Path, default=None)
     parser.add_argument("--project", type=Path, default=None)
     parser.add_argument("--project-cwd", type=Path, default=Path.cwd())
     args = parser.parse_args()
@@ -470,12 +474,19 @@ def main() -> int:
             existing = legacy_value
         project_path = args.project or find_project_yml(args.project_cwd)
         project = load_project(project_path)
-        atomic_write(args.output, generate(manifest, config, existing, project))
+        generated = generate(manifest, config, existing, project)
+        atomic_write(args.output, generated)
         if legacy is not None and legacy_value is not None and (migrating or "_coop" in legacy_value):
             legacy.unlink()
     except Exception as exc:  # ValueError from the manifest, yaml.YAMLError from a contract
         print(f"mcp config: {exc}", file=os.sys.stderr)
         return 2
+    if args.also_output is not None:
+        try:
+            atomic_write(args.also_output, generate(manifest, config, generated, project))
+        except Exception as exc:
+            print(f"mcp config: {exc}", file=os.sys.stderr)
+            return 3
     return 0
 
 
