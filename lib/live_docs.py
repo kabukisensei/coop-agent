@@ -516,8 +516,12 @@ def _tree_hashes(folders: list[Path]) -> dict[str, str]:
                 try:
                     if os.path.islink(path):
                         continue
+                    digest = hashlib.sha256()
                     with open(path, "rb") as fh:
-                        out[path] = hashlib.sha256(fh.read()).hexdigest()
+                        # In 64 KB pieces: a large portal file is never held whole.
+                        for chunk in iter(lambda: fh.read(65536), b""):
+                            digest.update(chunk)
+                    out[path] = digest.hexdigest()
                 except OSError:
                     continue
     return out

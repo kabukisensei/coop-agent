@@ -50,7 +50,8 @@ function parseBlocks(lines, depth) {
       const marker = fence[1];
       const body = [];
       i += 1;
-      while (i < lines.length && !new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`).test(lines[i])) { body.push(lines[i]); i += 1; }
+      const closing = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`);
+      while (i < lines.length && !closing.test(lines[i])) { body.push(lines[i]); i += 1; }
       i += 1; // closing fence (or end of a still-streaming answer)
       blocks.push({ type: "code", lang: fence[2] || "", text: body.join("\n") });
       continue;

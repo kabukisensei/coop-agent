@@ -65,6 +65,34 @@ const confirmQ = { type: "extension_ui_request", id: "c1", method: "confirm", ti
 const selectQ = { type: "extension_ui_request", id: "s1", method: "select", title: "coop guardrails\nThis looks like a MUTATING MCP action:\n  fabric.x\nRun it?", options: ["Allow once", "Allow fabric edits for this session (deletes still ask; production is blocked)", "Decline"] };
 
 // ---- the hub -------------------------------------------------------------------
+await check("Phone Access off: no session-stats requests after a turn, no tool details kept; on: as before (OPT-8)", async () => {
+  const off = newHub({ appAccess: () => false });
+  off.hub.usage = { contextPercent: 1 };
+  off.pi.emit("event", { type: "agent_start" });
+  off.pi.emit("event", { type: "tool_execution_start", toolCallId: "t1", toolName: "edit", args: { path: "a.sql" } });
+  off.pi.emit("event", { type: "tool_execution_end", toolCallId: "t1", toolName: "edit", result: { content: [{ type: "text", text: "done" }] } });
+  off.pi.emit("event", { type: "agent_end" });
+  off.pi.emit("event", { type: "agent_settled" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(off.hub.accessOn, false);
+  assert.equal(off.pi.sent.filter((c) => c.type === "get_session_stats").length, 0, "no stats requests while nobody can see them");
+  assert.equal(off.hub.usage, null, "usage is forgotten, so the next phone's snapshot asks afresh");
+  assert.equal(off.hub.kept.size, 0, "no tool details kept");
+  assert.equal(off.hub.status, "idle");
+  // Turning access on later: the snapshot asks for the usage it needs.
+  off.hub.setAccess(true);
+  const snap = await off.hub.snapshot();
+  assert.equal(off.pi.sent.filter((c) => c.type === "get_session_stats").length, 1);
+  assert.equal(snap.panel.usage.contextTokens, 15400);
+  const on = newHub({ appAccess: () => true });
+  assert.equal(on.hub.accessOn, true);
+  on.pi.emit("event", { type: "tool_execution_start", toolCallId: "t2", toolName: "edit", args: { path: "b.sql" } });
+  on.pi.emit("event", { type: "agent_end" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(on.pi.sent.filter((c) => c.type === "get_session_stats").length, 1);
+  assert.equal(on.hub.detail("t:t2").ok, true);
+});
+
 await check("Pi's events become the phone's types; thinking and tool output stay out of the stream, on tap only (MC8)", () => {
   const { pi, hub } = newHub();
   const types = [];

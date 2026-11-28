@@ -36,6 +36,16 @@ function markdown(text, className = "md") {
   return box;
 }
 
+// A turn's prose blocks by their text: a prose block is drawn from its text
+// alone, so patchTurn moves an unchanged one into the redrawn turn as it is.
+const proseText = new WeakMap();
+function prose(text, reuse) {
+  const pool = reuse && reuse.get(text);
+  const node = pool && pool.length ? pool.shift() : markdown(text);
+  proseText.set(node, text);
+  return node;
+}
+
 function clipped(text, open) {
   const value = String(text || "");
   const lines = value.split("\n");
@@ -210,7 +220,7 @@ function activityView(entries, tl, prefs, { last }) {
  * as one answer. Prose stays as it is; everything between two pieces of prose,
  * across the message boundaries too, is one activity line.
  */
-function assistantView(items, tl, prefs) {
+function assistantView(items, tl, prefs, reuse = null) {
   const last = items[items.length - 1];
   const streaming = items.some((item) => item.streaming);
   const node = el("article", { class: `msg assistant ${streaming ? "streaming" : ""}`, dataset: { id: items[0].id, ids: items.map((item) => item.id).join(" ") } });
@@ -229,7 +239,7 @@ function assistantView(items, tl, prefs) {
     else groups.push({ kind: "activity", entries: [entry] });
   }
   groups.forEach((group, g) => {
-    if (group.kind === "text") { if (group.block.text) node.append(markdown(group.block.text)); return; }
+    if (group.kind === "text") { if (group.block.text) node.append(prose(group.block.text, reuse)); return; }
     if (!prefs.activityFold) { for (const { block, index, item, blocks } of group.entries) node.append(block.type === "thinking" ? thinkingView(block, index, item, blocks, prefs) : toolCard(block, tl, prefs)); return; }
     node.append(activityView(group.entries, tl, prefs, { last: g === groups.length - 1 }));
   });
@@ -249,6 +259,22 @@ function assistantView(items, tl, prefs) {
 /** A run of consecutive assistant items (see timeline.mjs turnOf) as one node. */
 export function renderTurn(items, tl, prefs) {
   return assistantView(items, tl, prefs);
+}
+
+/** renderTurn for a turn that is still streaming, drawn over `old` (its node
+ * from the last frame): prose blocks whose text has not changed are moved over
+ * instead of parsed and built again, so a frame costs the block that grew, not
+ * the whole turn. Everything else (activity, tool cards, notices, actions) is
+ * drawn as renderTurn draws it. */
+export function patchTurn(old, items, tl, prefs) {
+  const reuse = new Map();
+  for (const child of [...old.children]) {
+    const text = proseText.get(child);
+    if (text === undefined) continue;
+    if (!reuse.has(text)) reuse.set(text, []);
+    reuse.get(text).push(child);
+  }
+  return assistantView(items, tl, prefs, reuse);
 }
 
 function standardsView(item, prefs) {

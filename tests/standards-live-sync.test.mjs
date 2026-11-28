@@ -599,6 +599,46 @@ try {
     assert.equal(pruneCanonicalLeftovers({ base, generations }, "", at), 0);
     assert.equal(existsSync(join(generations, "old")), true);
   });
+  test("a prompt holds the storage lock once, refreshes before the pin and resolves as the pin does (OPT-2)", () => {
+    const prompt = "Create a gold stored procedure and review the DAX measure";
+    let unlocks = 0;
+    const counting = (more = {}) => options({ ...more, lockFault: (step) => { if (step === "unlock:claimed") unlocks += 1; } });
+    now += 1; assertRefreshed(options({ force: true }));
+    const warm = buildStandardsContext(prompt, counting({ refresh: false }));
+    assert.equal(unlocks, 1, "one lock per prompt");
+    assert.deepEqual(warm.records.map((r) => r.resolution), pinStandardsTask(warm.domains, options({ refresh: false })).resolutions.map((r) => ({ ...r })));
+    assert.ok(warm.records.every((r) => r.resolution.immutable && r.resolution.source_path === r.resolution.path && hash(readFileSync(r.resolution.path)) === r.resolution.sha256));
+    // Stale, with a new commit upstream: the refresh runs under the same lock and the pin uses the new generation.
+    writeCanonical("r-opt2"); const head = commit("r-opt2");
+    now += 10_000_000; unlocks = 0;
+    const fresh = buildStandardsContext(prompt, counting({ refresh: true }));
+    assert.equal(unlocks, 1);
+    assert.equal(fresh.refresh.ok, true, JSON.stringify(fresh.refresh));
+    assert.equal(fresh.refresh.skipped, undefined);
+    assert.equal(fresh.taskPin.revision, head);
+    assert.ok(fresh.records.every((r) => r.resolution.revision === head), "the newly cloned generation is used at once");
+    // A fresh check skips the clone, still once.
+    unlocks = 0;
+    assert.equal(buildStandardsContext(prompt, counting({ refresh: true })).refresh.skipped, true);
+    assert.equal(unlocks, 1);
+    // No domain and no action word: no lock at all, as before.
+    unlocks = 0;
+    assert.deepEqual(buildStandardsContext("thanks, that is all", counting({ refresh: true })).domains, []);
+    assert.equal(unlocks, 0);
+    // A lock that stays busy: the verified last-known-good, degraded as before, after one timeout, not one per read.
+    const lock = join(tmp, "cache", ".canonical-storage.lock"), owner = "{}\n";
+    mkdirSync(lock); writeFileSync(join(lock, "owner.json"), owner);
+    try {
+      const started = Date.now();
+      const busy = buildStandardsContext(prompt, options({ refresh: true, lockTimeoutMs: 400 }));
+      const waited = Date.now() - started;
+      assert.deepEqual(busy.domains, fresh.domains);
+      assert.ok(busy.records.length && busy.records.every((r) => r.resolution.revision === head && r.resolution.state === "stale_last_known_good" && r.resolution.degraded === true), JSON.stringify(busy.records.map((r) => r.resolution.state)));
+      assert.equal(busy.refresh.degraded, true);
+      assert.ok(waited < 1200, `a busy lock was waited for ${waited} ms`);
+      assert.equal(readFileSync(join(lock, "owner.json"), "utf8"), owner, "the busy lock is never touched");
+    } finally { rmSync(lock, { recursive: true }); }
+  });
   // ST1: coop no longer pins a reviewer run from the shell (`coop review` is gone).
   assert.doesNotMatch(readFileSync(join(ROOT, "bin", "coop.ps1"), "utf8"), /resolve-many|promote-run|accepted-run/);
   console.log(`standards live sync: ${count} tests passed`);

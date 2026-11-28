@@ -710,6 +710,7 @@ print("resume verdict contract OK")
     @{ Name = 'doctor-project';         Lane = 'gate';     Head = 'doctor.ps1 project contract rows' },
     @{ Name = 'first-run';              Lane = 'gate';     Head = 'first-run launcher continuation (onboarding gate)' },
     @{ Name = 'pi-exit-code';           Lane = 'gate';     Head = 'Pi''s own non-zero exit passes through; only a Pi that cannot start is a launch failure' },
+    @{ Name = 'pi-resolve';             Lane = 'gate';     Head = 'Pi version, Pi entry and Python found with fewer process starts, same answers (OPT-1, OPT-4)' },
     @{ Name = 'mcp-retarget';           Lane = 'gate';     Head = 'managed Warehouse MCP entry follows the launch folder' },
     @{ Name = 'profile-root';           Lane = 'gate';     Head = 'one profile root: COOP_DIR parent of .coop, one agent-dir chain (S3, #220)' },
     @{ Name = 'contract-root';          Lane = 'gate';     Head = 'Get-CoopContractRootProposal: one committed contract at the client Git root (C1)' },

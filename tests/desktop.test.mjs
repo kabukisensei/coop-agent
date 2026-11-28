@@ -748,6 +748,13 @@ await check("F1 client folder: the root rule, the record and its carry-over, the
   assert.deepEqual([describeProject(join(root, "plain"), readers).client, describeProject(join(root, "plain"), readers).contract], ["", ""], "a folder with no project file is described without a client");
   assert.equal(windowTitle(fromSource), "coop - Contoso Retail · analytics");
   assert.equal(windowTitle(describeProject(join(root, "plain"), readers)), "coop - plain");
+  // The window's own description (OPT-3): no team word and no branch read, the rest the same.
+  let teamReads = 0, branchReads = 0;
+  const counted = { ...readers, team: (dir) => { teamReads += 1; return readers.team(dir); }, branch: (folder) => { branchReads += 1; return readers.branch(folder); } };
+  const windowOwn = describeProject(analytics, counted, { team: false, branch: false });
+  assert.deepEqual(windowOwn, { ...fromSource, branch: "", team: "" });
+  assert.deepEqual([teamReads, branchReads], [0, 0], "the window never reads the team word or the branch through describeProject");
+  assert.deepEqual(describeProject(analytics, counted), fromSource, "without the flags, as before");
   assert.equal(resolveAsset(join(ROOT, "desktop", "renderer"), "coop://app/picker.html").type, "text/html; charset=utf-8", "the question's page is served like the main one");
   const page = readFileSync(join(ROOT, "desktop", "renderer", "picker.html"), "utf8");
   assert.ok(page.includes("Where is this client's code?") && page.includes("Choose folder...") && !page.includes("openNextTime"), "one question, one button, no list and no checkbox");

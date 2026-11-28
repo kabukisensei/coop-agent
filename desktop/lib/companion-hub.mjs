@@ -225,6 +225,18 @@ export class CompanionHub extends EventEmitter {
     if (this.partial) this.#push("message", { id: this.partial.id, role: "assistant", text: this.partial.text, final: false });
   }
 
+  /** A phone can see this hub: Phone Access is on, or a stream is still attached. */
+  #live() {
+    return this.accessOn || this.listenerCount("event") > 0;
+  }
+
+  /** After a turn or a compaction: ask Pi's usage for a phone that can see it.
+   * Otherwise forget it, so the next phone's snapshot asks afresh. */
+  #usageChanged() {
+    if (this.#live()) this.refreshUsage().catch(() => {});
+    else this.usage = null;
+  }
+
   onPiEvent(message) {
     if (!message || typeof message !== "object") return;
     switch (message.type) {
@@ -237,7 +249,7 @@ export class CompanionHub extends EventEmitter {
       case "agent_end":
       case "agent_settled":
         this.#status("idle");
-        this.refreshUsage().catch(() => {});
+        this.#usageChanged();
         break;
       // A compaction can run for a while: the phone says so, as the window does.
       case "compaction_start":
@@ -253,7 +265,7 @@ export class CompanionHub extends EventEmitter {
           : message.aborted ? "Compaction stopped." : `Compaction failed: ${String(message.errorMessage || "unknown error").slice(0, 300)}`;
         this.#push("notice", { level: result || message.aborted ? "info" : "error", text });
         this.#pushPanel();
-        this.refreshUsage().catch(() => {});
+        this.#usageChanged();
         break;
       }
       case "message_start":
@@ -285,16 +297,21 @@ export class CompanionHub extends EventEmitter {
         break;
       case "tool_execution_start": {
         const id = String(message.toolCallId || "");
-        let args = "";
-        try { args = message.args === undefined ? "" : JSON.stringify(message.args, null, 2); } catch { /* not JSON */ }
-        this.#keep(`t:${id}`, { kind: "tool", name: String(message.toolName || ""), args: String(args || "").slice(0, DETAIL_ARGS_CHARS), output: "", isError: false });
+        // A tool's details are kept only for a phone that can see this session.
+        if (this.#live()) {
+          let args = "";
+          try { args = message.args === undefined ? "" : JSON.stringify(message.args, null, 2); } catch { /* not JSON */ }
+          this.#keep(`t:${id}`, { kind: "tool", name: String(message.toolName || ""), args: String(args || "").slice(0, DETAIL_ARGS_CHARS), output: "", isError: false });
+        }
         this.#push("tool", { id, name: String(message.toolName || ""), label: toolLabel(message.toolName, message.args), state: "running", detail: true });
         break;
       }
       case "tool_execution_end": {
         const id = String(message.toolCallId || "");
-        const kept = this.kept.get(`t:${id}`) || { kind: "tool", name: String(message.toolName || ""), args: "" };
-        this.#keep(`t:${id}`, { ...kept, output: resultText(message.result).slice(0, DETAIL_TEXT_CHARS), isError: Boolean(message.isError) });
+        if (this.#live()) {
+          const kept = this.kept.get(`t:${id}`) || { kind: "tool", name: String(message.toolName || ""), args: "" };
+          this.#keep(`t:${id}`, { ...kept, output: resultText(message.result).slice(0, DETAIL_TEXT_CHARS), isError: Boolean(message.isError) });
+        }
         this.#push("tool", { id, name: String(message.toolName || ""), label: "", state: message.isError ? "error" : "done", detail: true });
         // The todo panel, rebuilt from the `todo` results as the window does (MC8).
         if (message.toolName === TODO_TOOL && applyTodoResult(this.todos, message.result)) this.#pushPanel();
