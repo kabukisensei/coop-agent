@@ -40,7 +40,7 @@ const tools = await import(pathToFileURL(join(dist, "coop-tools.mjs")).href);
 
 const { parseUnifiedDiff, pairAndEmphasize, buildSplitRows, computeMatches, hunkStats } = await import("../desktop/renderer/unified-diff.mjs");
 const { unifiedDiff } = await import("../desktop/lib/text-diff.mjs");
-const { listChanges, listDrafts, fileDiff, parseNameStatus, parseNumstat, newFileDiff, changeRepos, defaultChangeRepo } = await import("../desktop/lib/changes.mjs");
+const { listChanges, listDrafts, fileDiff, parseNameStatus, parseNumstat, newFileDiff, changeRepos, defaultChangeRepo, pickDefaultChangeRepo } = await import("../desktop/lib/changes.mjs");
 const { readStandards, readSnapshot, readNote, listNotes, knowledgeView, domainView, sourceDomainView, keepArticles, DOMAINS, KNOWLEDGE_LABELS } = await import("../desktop/lib/standards-view.mjs");
 const { loadProject, previewProject, saveProject, settingsFromForm } = await import("../desktop/lib/project-form.mjs");
 const docs = await import("../desktop/lib/docs-setup.mjs");
@@ -299,6 +299,15 @@ await check("changes: the repository picker lists the folder's repository and th
     assert.equal(beta.id, "beta");
     assert.deepEqual((await listChanges(beta.dir)).files.map((f) => f.path), ["f.txt"]);
     assert.equal(await defaultChangeRepo([]), null);
+    // OPT-7: the pick carries the listing it read, the same the panel would read again.
+    const picked = await pickDefaultChangeRepo(changeRepos(holder));
+    assert.equal(picked.repo.id, "beta");
+    assert.deepEqual(picked.result, await listChanges(beta.dir));
+    writeFileSync(join(holder, "beta", "f.txt"), "one\n");
+    const none = await pickDefaultChangeRepo(changeRepos(holder));
+    assert.deepEqual([none.repo.id, none.result], ["alpha", await listChanges(join(holder, "alpha"))]);
+    writeFileSync(join(holder, "beta", "f.txt"), "two\n");
+    assert.deepEqual(await pickDefaultChangeRepo([]), { repo: null, result: null });
   }
   // A repository with a nested one: its own first, and it always wins the default.
   const outer = join(temp, "outer");
@@ -1706,6 +1715,19 @@ await check("Settings, Features: re-read when Settings opens; a toggle is disabl
   assert.equal(comments.checked, true, "a failed save puts the switch back");
   assert.equal(comments.disabled, false);
   assert.match(toasts[1][0], /Could not change Diff review comments: another coop is changing it/);
+});
+
+// OPT-6: a streaming turn drawn over its last frame (patchTurn) is, frame for
+// frame, the turn drawn fresh (renderTurn); the frame that ends it is renderTurn.
+await check("streaming turn: every patched frame serializes exactly as a fresh renderTurn, and builds less", async () => {
+  const { replay } = await import("./fixtures/turn-stream-replay.mjs");
+  const frames = await replay(join(ROOT, "desktop", "renderer"), { steps: 4, answerChunks: 60 });
+  assert.ok(frames.length > 100 && frames.some((f) => f.streaming) && !frames[frames.length - 1].streaming);
+  frames.forEach((f, i) => assert.equal(f.patched, f.fresh, `frame ${i} differs`));
+  const tail = frames.filter((f) => f.streaming).slice(-20);
+  assert.ok(tail.reduce((n, f) => n + f.patchedCreated, 0) < tail.reduce((n, f) => n + f.freshCreated, 0), "unchanged prose is kept, not rebuilt");
+  const app = readFileSync(join(ROOT, "desktop", "renderer", "app.mjs"), "utf8");
+  assert.match(app, /turn\.some\(\(item\) => item\.streaming\) \? patchTurn\(old, turn, app\.tl, app\.prefs\)\n\s*: renderTurn\(turn, app\.tl, app\.prefs\)/, "flush patches only a streaming turn over its old node");
 });
 
 rmSync(temp, { recursive: true, force: true });

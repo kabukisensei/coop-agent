@@ -642,3 +642,34 @@ test("should-fix 8: a torn last line does not swallow the next one; shutdown wai
   await g.handlers.session_shutdown({ type: "session_shutdown" }, g.ctx);
   assert.equal(lib.readEntries(store(), { limit: Infinity }).length, 3);
 });
+
+test("findEntry is readEntries' newest match, reading no further than it needs (OPT-11)", () => {
+  const s = mkdtempSync(join(tmpdir(), "coop-find-"));
+  try {
+    const write = (month, rows) => { mkdirSync(join(s, month), { recursive: true }); writeFileSync(join(s, month, "log.jsonl"), rows.join("\n") + "\n"); };
+    write("2026-09", [JSON.stringify({ id: "aaaa0001", n: 1 }), JSON.stringify({ id: "bbbb0002", n: 2 }), "{not json aaaa0003", JSON.stringify({ id: "cccc0004", n: 3 })]);
+    write("2026-10", [JSON.stringify({ id: "bbbb0002", n: 4 }), JSON.stringify({ id: "dddd0005", note: "mentions aaaa0001", n: 5 })]);
+    mkdirSync(join(s, "not-a-month"));
+    for (const id of ["aaaa0001", "bbbb0002", "cccc0004", "dddd0005", "AAAA0001", " bbbb0002 ", "aaaa0003", "eeee0006", "nothex!!", "", null]) {
+      const want = String(id || "").trim().toLowerCase();
+      const expected = /^[0-9a-f]{8}$/.test(want) ? lib.readEntries(s, { limit: Infinity }).find((e) => e.id === want) || null : null;
+      assert.deepEqual(lib.findEntry(s, id), expected, `findEntry(${JSON.stringify(id)})`);
+    }
+    assert.equal(lib.findEntry(s, "bbbb0002").n, 4, "a repeated id: the newest wins");
+    assert.equal(lib.findEntry(s, "aaaa0001").n, 1, "an id quoted in another line's text is not that line");
+  } finally { rmSync(s, { recursive: true, force: true }); }
+});
+
+test("listMonths measures every month in batches, links still skipped (OPT-11)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coop-months-"));
+  try {
+    const blobs = join(root, "store", "2026-10", "blobs");
+    mkdirSync(join(blobs, "sub"), { recursive: true });
+    let total = 0;
+    for (let i = 0; i < 70; i += 1) { writeFileSync(join(blobs, `${i}.gz`), "x".repeat(i + 1)); total += i + 1; }
+    writeFileSync(join(blobs, "sub", "deep.gz"), "y".repeat(5)); total += 5;
+    writeFileSync(join(root, "store", "2026-10", "log.jsonl"), "{}\n"); total += 3;
+    try { symlinkSync(tmpdir(), join(blobs, "link")); } catch { /* no symlinks here */ }
+    assert.deepEqual((await lib.listMonths(root)).map((m) => [m.store, m.month, m.bytes]), [["store", "2026-10", total]]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
