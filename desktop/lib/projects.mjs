@@ -53,13 +53,15 @@ const defaultReaders = {
  * coop would read there (above the folder, in the client home repository
  * beside it, or the recorded one), where that file lives, the branch and the
  * team word. `exists` false means the folder is gone (a moved clone).
+ * `team: false` / `branch: false` leave those "" without reading them (the team
+ * word costs several git processes; the window's callers never show it).
  */
-export function describeProject(folder, readers = {}) {
+export function describeProject(folder, readers = {}, { team = true, branch = true } = {}) {
   const r = { ...defaultReaders, ...readers };
   const path = resolve(folder);
   const entry = { path, name: basename(path) || path, exists: r.exists(path), contract: "", root: "", client: "", home: false, branch: "", team: "" };
   if (!entry.exists) return entry;
-  entry.branch = r.branch(path) || "";
+  if (branch) entry.branch = r.branch(path) || "";
   const contract = r.contractFor(path);
   if (!contract) return entry;
   entry.contract = contract;
@@ -67,7 +69,7 @@ export function describeProject(folder, readers = {}) {
   entry.client = projectYamlScalar(r.readText(contract), ["profile", "client"]) || "";
   // The file lives in the client home repository beside this folder, not above it.
   entry.home = !within(entry.root, path);
-  entry.team = teamWord(r.team(entry.root));
+  if (team) entry.team = teamWord(r.team(entry.root));
   return entry;
 }
 

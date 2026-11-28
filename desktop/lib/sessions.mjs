@@ -31,7 +31,8 @@ function firstText(content) {
 function readLines(file, state, size) {
   const fd = openSync(file, "r");
   try {
-    const buffer = Buffer.alloc(CHUNK_BYTES);
+    // Sized to what is new, so a turn's appended lines do not cost a full chunk.
+    const buffer = Buffer.alloc(Math.min(CHUNK_BYTES, Math.max(4096, size - state.offset)));
     let carry = Buffer.alloc(0);
     let position = state.offset;
     while (position < size) {
@@ -84,9 +85,9 @@ function readLine(state, line) {
 }
 
 /** Summarize one session file; null when it is not a session. The name is Pi's last session_info, wherever it sits. */
-export function summarizeSession(file) {
-  let stat;
-  try { stat = statSync(file); } catch { scanned.delete(file); return null; }
+export function summarizeSession(file, known = null) {
+  let stat = known;
+  if (!stat) { try { stat = statSync(file); } catch { scanned.delete(file); return null; } }
   let state = scanned.get(file);
   if (!state || stat.size < state.size) state = { offset: 0, size: 0, header: null, name: "", title: "", messages: 0 };
   if (stat.size !== state.size || !state.header) {
@@ -114,11 +115,11 @@ export function listSessions(env, cwd, { limit = 50 } = {}) {
   return names
     .filter((name) => name.endsWith(".jsonl"))
     .map((name) => join(folder, name))
-    .map((file) => { try { return { file, mtime: statSync(file).mtimeMs }; } catch { return null; } })
+    .map((file) => { try { const stat = statSync(file); return { file, stat, mtime: stat.mtimeMs }; } catch { return null; } })
     .filter(Boolean)
     .sort((a, b) => b.mtime - a.mtime)
     .slice(0, limit)
-    .map(({ file }) => summarizeSession(file))
+    .map(({ file, stat }) => summarizeSession(file, stat))
     .filter(Boolean);
 }
 

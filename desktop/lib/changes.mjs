@@ -81,9 +81,9 @@ async function base(cwd, options) {
  * truncated }. Untracked files that git does not ignore are listed as "new".
  */
 export async function listChanges(cwd, options = {}) {
-  const top = await git(cwd, ["rev-parse", "--show-toplevel"], options);
+  // Both probes at once: base() answers the empty tree outside a repository too.
+  const [top, against] = await Promise.all([git(cwd, ["rev-parse", "--show-toplevel"], options), base(cwd, options)]);
   if (!top.ok) return { repo: false, files: [], truncated: false };
-  const against = await base(cwd, options);
   const [names, counts, others] = await Promise.all([
     git(cwd, ["diff", ...DIFF, "--name-status", "-z", against, "--", "."], options),
     git(cwd, ["diff", ...DIFF, "--numstat", "-z", against, "--", "."], options),
@@ -153,13 +153,22 @@ export function changeRepos(cwd) {
  * own, else the first repository one level down with changes, else the first.
  */
 export async function defaultChangeRepo(repos, options = {}) {
-  if (!repos.length) return null;
-  if (repos[0].id === "") return repos[0];
+  return (await pickDefaultChangeRepo(repos, options)).repo;
+}
+
+/** defaultChangeRepo plus the listChanges result it already read for that
+ * repository ({ repo, result }; result null when none was read), so the panel
+ * does not list the same repository twice. */
+export async function pickDefaultChangeRepo(repos, options = {}) {
+  if (!repos.length) return { repo: null, result: null };
+  if (repos[0].id === "") return { repo: repos[0], result: null };
+  let first = null;
   for (const repo of repos) {
     const result = await listChanges(repo.dir, options);
-    if (result.files.length) return repo;
+    if (!first) first = result;
+    if (result.files.length) return { repo, result };
   }
-  return repos[0];
+  return { repo: repos[0], result: first };
 }
 
 /** A new file's text as a diff that adds every line. */

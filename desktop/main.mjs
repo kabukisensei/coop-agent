@@ -25,7 +25,7 @@ import { resolveAsset, isAppUrl, CSP, APP_ORIGIN } from "./lib/serve.mjs";
 import { readBranch } from "./lib/git.mjs";
 import { listFiles, rankFiles } from "./lib/files.mjs";
 import { fitToScreen, loadSettings, saveSettings, THEMES } from "./lib/settings.mjs";
-import { changeRepos, defaultChangeRepo, listChanges, listDrafts, fileDiff } from "./lib/changes.mjs";
+import { changeRepos, pickDefaultChangeRepo, listChanges, listDrafts, fileDiff } from "./lib/changes.mjs";
 import { editorPlan } from "./lib/editors.mjs";
 import { readStandards, readSnapshot, readNote } from "./lib/standards-view.mjs";
 import { getTeamProject, loadProject, previewProject, saveProject, shareProject, teamStatus } from "./lib/project-form.mjs";
@@ -235,9 +235,14 @@ function notifyInBackground(state, message) {
   } catch { /* a desktop without notifications */ }
 }
 
+// The window shows the client, the project file and where it lives; never the
+// team word (git processes on the main thread) or describeProject's branch
+// (windowInfo reads the branch itself).
+const PROJECT_FIELDS = Object.freeze({ team: false, branch: false });
+
 function windowInfo(state) {
   const { spec } = state;
-  if (!state.project) state.project = describeProject(spec.cwd);
+  if (!state.project) state.project = describeProject(spec.cwd, {}, PROJECT_FIELDS);
   return {
     version: spec.version,
     cwd: spec.cwd,
@@ -293,8 +298,13 @@ function featureView(state) {
 
 // The terminal rotates a vibe under its splash and on its working line; the
 // window asks for one here, from the same files, with the same {user} rule.
+// Each set's tips are read once per window process, as the terminal reads them
+// once per set (extensions/coop-powerline), not on every turn.
+const vibePools = new Map();
 function vibeFor(state) {
-  return fillVibe(pickVibe(loadVibes(vibesDir(REPO), state.vibeSet)), userName({ ...process.env, ...state.spec.env }));
+  const dir = vibesDir(REPO), key = `${dir}\0${state.vibeSet || ""}`;
+  if (!vibePools.has(key)) vibePools.set(key, loadVibes(dir, state.vibeSet));
+  return fillVibe(pickVibe(vibePools.get(key)), userName({ ...process.env, ...state.spec.env }));
 }
 
 const tabPreferences = () => ({
@@ -317,6 +327,7 @@ function openWindow(rawSpec, token) {
     if (!BrowserWindow.getAllWindows().length) app.quit();
     return;
   }
+  const project = describeProject(spec.cwd, {}, PROJECT_FIELDS);
   // The saved size, cut down to the screen it opens on (a small VM display).
   let fit = { width: settings.width, height: settings.height };
   try { fit = fitToScreen(fit, screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize); } catch { /* keep the saved size */ }
@@ -327,7 +338,7 @@ function openWindow(rawSpec, token) {
     minWidth: 640,
     minHeight: 420,
     // The client the project file names, then the folder (D1m).
-    title: windowTitle(describeProject(spec.cwd)),
+    title: windowTitle(project),
     show: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#0f1318" : "#f6f7f9",
     autoHideMenuBar: !settings.menuBar,
@@ -365,11 +376,11 @@ function openWindow(rawSpec, token) {
   });
   win.webContents.on("before-input-event", (event, input) => onTabKey(frame, event, input));
   win.loadURL(`${APP_ORIGIN}/tabs.html`);
-  addTab(frame, { spec, rawSpec, token });
+  addTab(frame, { spec, rawSpec, token, project });
 }
 
 /** A new tab in `frame`: the session page and its own Pi, on a new session unless `extraArgs` name one. */
-function addTab(frame, { spec, rawSpec, token, extraArgs = [], noticesShown = false, ownershipHeld = false }) {
+function addTab(frame, { spec, rawSpec, token, extraArgs = [], noticesShown = false, ownershipHeld = false, project = null }) {
   if (frame.tabs.length >= MAX_TABS) return null;
   const view = new WebContentsView({ webPreferences: tabPreferences() });
   view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0f1318" : "#f6f7f9");
@@ -379,6 +390,8 @@ function addTab(frame, { spec, rawSpec, token, extraArgs = [], noticesShown = fa
     spec, rawSpec, token, pi: null, ready: false, queue: [], sessionFile: "", changes: [], changeRepo: null, changeDir: "", snapshots: new Map(), knowledgeRoots: new Map(), docs: null, build: null, vibeSet: "",
     // A second tab does not repeat the launch notices or the first-run Start menu.
     noticesShown,
+    // One description per tab: the title, the companion's client and windowInfo read it.
+    project: project || describeProject(spec.cwd, {}, PROJECT_FIELDS),
   };
   state.hub = newHub(state);
   windows.set(contents.id, state);
@@ -818,7 +831,7 @@ function pickerHandle(channel, fn) {
 // The client named today (the record, else the project file the last folder reads), for the question's title.
 pickerHandle("coop:picker-info", () => {
   const record = clientRecord();
-  const client = record.client || (record.exists ? "" : (settings.lastFolder && existsSync(settings.lastFolder) ? describeProject(settings.lastFolder).client : ""));
+  const client = record.client || (record.exists ? "" : (settings.lastFolder && existsSync(settings.lastFolder) ? describeProject(settings.lastFolder, {}, PROJECT_FIELDS).client : ""));
   return { client, root: record.root && existsSync(record.root) ? record.root : "" };
 });
 pickerHandle("coop:picker-theme", () => ({ theme: settings.theme, systemDark: nativeTheme.shouldUseDarkColors }));
@@ -1012,10 +1025,11 @@ function toolEnv(state) {
 handle("coop:changes", async (state, want) => {
   const repos = changeRepos(state.spec.cwd);
   let repo = repos.find((r) => r.id === (typeof want === "string" ? want : state.changeRepo));
-  if (!repo) repo = await defaultChangeRepo(repos);
+  let picked = null;
+  if (!repo) ({ repo, result: picked } = await pickDefaultChangeRepo(repos));
   state.changeRepo = repo ? repo.id : null;
   state.changeDir = repo ? repo.dir : state.spec.cwd;
-  const result = repo ? await listChanges(repo.dir) : { repo: false, files: [], truncated: false };
+  const result = repo ? (picked || await listChanges(repo.dir)) : { repo: false, files: [], truncated: false };
   state.changes = result.files;
   // F2: the drafts coop wrote for this repository in this client's drafts folder.
   state.draftsDir = draftsDirFor(repo ? repo.dir : state.spec.cwd, toolEnv(state));
@@ -1308,7 +1322,7 @@ function newHub(state) {
   const env = () => ({ ...process.env, ...state.spec.env });
   const hub = new CompanionHub({
     windowsUser,
-    client: describeProject(state.spec.cwd).client,
+    client: state.project.client,
     // Each new session in this tab follows the app-wide phone switch (pair once).
     appAccess: () => settings.phoneAccess,
     // Session actions from the phone (MC9): the same lists and checks as the window's own.
