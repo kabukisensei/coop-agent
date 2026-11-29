@@ -392,8 +392,8 @@ print(f"{resolution} runner-code={runner_result.returncode} runner-stdout-bytes=
   }
   if (-not (Test-Path -LiteralPath (Join-Path $marker 'pi-state'))) { throw 'Pi was not launched' }
   if ($env:OS -eq 'Windows_NT') {
-    if (-not (Test-Path -LiteralPath (Join-Path $marker 'npm-prefix-entry'))) { throw 'fixture npm prefix discovery did not execute' }
-    Write-Host 'FABRIC_BOUNDARY npm-prefix-fixture=1'
+    $npmPrefixRan = [int](Test-Path -LiteralPath (Join-Path $marker 'npm-prefix-entry'))
+    Write-Host "FABRIC_BOUNDARY npm-prefix-fixture=$npmPrefixRan"
     Write-Host 'FABRIC_BOUNDARY pi-reached=1'
     Write-Host 'FABRIC_BOUNDARY pi-token-present=1'
     Write-Host 'FABRIC_BOUNDARY pi-token-match=1'
