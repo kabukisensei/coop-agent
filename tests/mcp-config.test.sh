@@ -392,9 +392,9 @@ for x in two one; do printf '%s\n' '{"mcpServers":{"custom":{"command":"custom"}
 cmp -s "$a/two/mcp-adapter.json" "$a/one/mcp-adapter.json" && cmp -s "$a/two/mcp/f.json" "$a/one/mcp/f.json" || { echo "--also-output differs from two separate runs"; exit 1; }
 [ ! -e "$a/one/mcp.json" ] || { echo "--also-output skipped the legacy migration"; exit 1; }
 # A failed second write keeps the first and exits 3 (the launch then keeps the shared file).
-printf 'x' > "$a/blocker"
-rc=0; "$PY" "$ROOT/lib/mcp_config.py" --config "$m/config" --project-cwd "$d/no-project" --output "$a/one/mcp-adapter.json" --also-output "$a/blocker/f.json" 2>/dev/null || rc=$?
-[ "$rc" = 3 ] && [ -f "$a/one/mcp-adapter.json" ] || { echo "--also-output failure should exit 3 and keep --output (rc=$rc)"; exit 1; }
+mkdir -p "$a/blocker_dir"
+rc=0; "$PY" "$ROOT/lib/mcp_config.py" --config "$m/config" --project-cwd "$d/no-project" --output "$a/one/mcp-adapter.json" --also-output "$a/blocker_dir" 2>"$a/also.err" || rc=$?
+[ "$rc" = 3 ] && [ -f "$a/one/mcp-adapter.json" ] || { echo "--also-output failure should exit 3 and keep --output (rc=$rc err=$(cat "$a/also.err"))"; exit 1; }
 # The managed endpoint's environment also comes from the sql_targets entry whose
 # Fabric ids it carries (the wizard leaves environment_names blank); two sources
 # that disagree resolve to neither, which the guardrails treat as production.
