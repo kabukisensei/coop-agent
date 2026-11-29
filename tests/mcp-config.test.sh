@@ -55,21 +55,22 @@ assert 'directTools' not in s['custom']
 assert 'mcp-remote' not in json.dumps(m) and 'mcp-remote' not in json.dumps(manifest)
 # context-mode is retired (U1) and was never an MCP server; it must not come back as one.
 assert 'context-mode' not in s
-# The adapter's mcpScript tool calls MCP tools out of the guardrails' sight.
-assert m['settings']=={'scriptMode': False, 'allowInstall': False}
+# The adapter's install action stays off; the scriptMode setting pi-mcp-adapter 6
+# removed (with mcpScript) is not written, so the adapter shows no notice for it.
+assert m['settings']=={'allowInstall': False}
 PY
 cp "$d/mcp.json" "$d/mcp-first.json"
-# A user's own adapter settings survive regeneration, but scriptMode and
-# allowInstall stay off.
+# A user's own adapter settings survive regeneration, allowInstall stays off,
+# and the dead scriptMode / scriptSkill settings are dropped.
 "$PY" - "$d/mcp.json" <<'PY'
 import json,sys
-m=json.load(open(sys.argv[1])); m['settings']={'scriptMode': True, 'allowInstall': True, 'idleTimeout': 5}; m['mcpServers']['fabric']['directTools']=True; json.dump(m,open(sys.argv[1],'w'))
+m=json.load(open(sys.argv[1])); m['settings']={'scriptMode': True, 'scriptSkill': True, 'allowInstall': True, 'idleTimeout': 5}; m['mcpServers']['fabric']['directTools']=True; json.dump(m,open(sys.argv[1],'w'))
 PY
 "$PY" "$ROOT/lib/mcp_config.py" --config "$d/config" --project-cwd "$d/no-project" --output "$d/mcp.json"
 "$PY" - "$d/mcp.json" <<'PY'
 import json,sys
 m=json.load(open(sys.argv[1]))
-assert m['settings']=={'scriptMode': False, 'allowInstall': False, 'idleTimeout': 5}
+assert m['settings']=={'allowInstall': False, 'idleTimeout': 5}
 # A user-enabled directTools on a managed server is switched back off on sync.
 assert m['mcpServers']['fabric']['directTools'] is False
 PY
