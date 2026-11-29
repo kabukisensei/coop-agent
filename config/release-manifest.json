@@ -6,27 +6,27 @@
   },
   "pi": {
     "package": "@earendil-works/pi-coding-agent",
-    "version": "1.5.2",
+    "version": "1.7.0",
     "overrides": {
-      "undici": "8.12.3"
+      "undici": "8.14.0"
     }
   },
   "extensions": {
-    "pi-mcp-adapter": "5.4.0",
-    "pi-hermes-memory": "0.10.0",
+    "pi-mcp-adapter": "7.0.1",
+    "pi-hermes-memory": "0.11.0",
     "pi-better-openai": "0.1.22",
-    "pi-web-access": "0.47.0",
+    "pi-web-access": "0.48.0",
     "@juicesharp/rpiv-ask-user-question": "2.12.0",
     "@juicesharp/rpiv-todo": "2.12.0",
     "@xl0/pi-lovely-rename": "0.1.5"
   },
   "python_tools": {
     "coop-data-doc": "1.6.3",
-    "coop-schema-compare": "0.1.14",
+    "coop-schema-compare": "0.1.15",
     "coop-sql-source-control": "1.0.20",
-    "ms-fabric-cli": "1.8.0",
+    "ms-fabric-cli": "1.9.0",
     "fabric-cicd": "1.4.0",
-    "pyodbc": "5.3.0"
+    "pyodbc": "5.5.0"
   },
   "python_tool_sources": {
     "coop-sql-source-control": {
@@ -38,16 +38,16 @@
     }
   },
   "npm_tools": {
-    "@microsoft/powerbi-report-authoring-cli": "0.4.0",
+    "@microsoft/powerbi-report-authoring-cli": "0.5.0",
     "@microsoft/powerbi-modeling-mcp": "1.0.1",
-    "@microsoft/powerbi-desktop-bridge-cli": "1.0.0"
+    "@microsoft/powerbi-desktop-bridge-cli": "1.1.0"
   },
   "teamai": {
     "package": "teamai-cli",
     "version": "0.26.0"
   },
   "desktop": {
-    "electron": "44.11.3",
+    "electron": "44.11.6",
     "pdfjs": "6.3.289",
     "node": {
       "version": "22.23.5",
@@ -77,7 +77,7 @@
     }
   },
   "mcp_servers": {
-    "@microsoft/fabric-mcp": "1.4.0",
-    "@azure-devops/mcp": "2.10.0"
+    "@microsoft/fabric-mcp": "1.8.0",
+    "@azure-devops/mcp": "2.11.1"
   }
 }
