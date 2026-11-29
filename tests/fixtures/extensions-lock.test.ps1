@@ -42,6 +42,13 @@ function New-Tree([string]$Dir, [hashtable]$Extra, [string]$Override) {
   foreach ($k in $Extra.Keys) { $deps[$k] = $Extra[$k] }
   $pkg = [ordered]@{ name = 'pi-extensions'; private = $true; dependencies = $deps
     overrides = [ordered]@{ '@earendil-works/pi-ai' = $Override; '@earendil-works/pi-tui' = $Override; '@earendil-works/pi-coding-agent' = $Override } }
+  # The manifest's security overrides, scoped to their major (lib/_extdeps.py
+  # writes them under the manifest's Pi; npm ci refuses the lock without them).
+  if ($manifest.pi.overrides) {
+    foreach ($p in $manifest.pi.overrides.PSObject.Properties) {
+      $pkg.overrides[('{0}@^{1}' -f $p.Name, ([string]$p.Value).Split('.')[0])] = [string]$p.Value
+    }
+  }
   [System.IO.File]::WriteAllText((Join-Path $npmDir 'package.json'), ($pkg | ConvertTo-Json -Depth 5), $utf8)
 }
 # What `pi install` leaves: exact-pin node_modules, caret-range package.json.

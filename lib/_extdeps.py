@@ -17,6 +17,13 @@ The fix is to write an npm ``overrides`` block into the isolated tree's
 ``package.json`` pinning pi-ai + pi-tui to the agent's OWN version, then reinstall.
 The same block pins the agent package itself (a peer of several extensions) so npm
 never auto-installs a newer, unqualified agent into the tree (#122).
+When the agent is the release manifest's Pi, the block also carries the
+manifest's security overrides (``pi.overrides``) scoped to their major
+(``"undici@^8": "8.14.0"``): the agent peer pins its own exact undici, npm hoists
+it for every extension in that major, and ``npm ci`` refuses
+config/extensions-lock.json (generated with the same keys by lib/extlock.js)
+without them. Another major (pi-mcp-adapter's undici ^6) is left alone. Under
+any other Pi (an --edge or matrix run) those keys are removed again.
 The agent, pi-ai and pi-tui publish in lockstep (identical version lists on the
 registry), so pinning to ``pi --version`` always resolves. ``pi-mcp-adapter`` keeps
 working because it only uses stable top-level exports present across 0.74 -> 0.80.
@@ -64,6 +71,9 @@ PI_TUI = "@earendil-works/pi-tui"
 PI_AGENT = "@earendil-works/pi-coding-agent"
 PINNED = (PI_AI, PI_TUI, PI_AGENT)
 PI_WEB_ACCESS = "pi-web-access"
+MANIFEST = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "config", "release-manifest.json"
+)
 
 # pi-ai first shipped the ``./compat`` subpath export at 0.80.1; pi-web-access began
 # importing it around 0.11, but declares pi-ai only as a ``*`` peer — so its need is
@@ -207,6 +217,41 @@ def _installed_version(node_modules, pkg):
     return None
 
 
+def _manifest_pi():
+    """(pi.version, pi.overrides) from the release manifest; (None, {}) if unreadable."""
+    data = _read_json(MANIFEST)
+    pi = data.get("pi") if isinstance(data, dict) else None
+    if not isinstance(pi, dict):
+        return None, {}
+    ovr = pi.get("overrides")
+    return pi.get("version"), (ovr if isinstance(ovr, dict) else {})
+
+
+def _security_overrides(version):
+    """The tree's scoped security overrides for agent ``version``.
+
+    Returns (wanted, managed_names): ``wanted`` is ``{"undici@^8": "8.14.0"}`` when
+    ``version`` is the manifest's Pi (the only Pi config/extensions-lock.json
+    applies to) and ``{}`` otherwise; ``managed_names`` are the package names the
+    manifest overrides, whose scoped keys align removes when they are not wanted.
+    Mirror of securityOverrides() in lib/extlock.js."""
+    pi_version, ovr = _manifest_pi()
+    wanted = {}
+    if pi_version == version:
+        for name in sorted(ovr):
+            ver = ovr[name]
+            m = re.match(r"^(\d+)\.", ver) if isinstance(ver, str) else None
+            if m:
+                wanted["{}@^{}".format(name, m.group(1))] = ver
+    return wanted, set(ovr)
+
+
+def _scoped_name(key):
+    """"undici@^8" -> "undici"; None for any other key."""
+    m = re.match(r"^(.+)@\^\d+$", key) if isinstance(key, str) else None
+    return m.group(1) if m else None
+
+
 def _write_json(path, data):
     # Deterministic: 2-space indent, preserve key order, trailing newline, LF.
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
@@ -229,10 +274,22 @@ def align(agent_dir, version, check=False):
     if not isinstance(overrides, dict):
         overrides = {}
 
-    changed = any(overrides.get(name) != version for name in PINNED)
+    security, managed_names = _security_overrides(version)
+    stale = [
+        k for k in overrides
+        if k not in security and _scoped_name(k) in managed_names
+    ]
+    changed = (
+        any(overrides.get(name) != version for name in PINNED)
+        or any(overrides.get(k) != v for k, v in security.items())
+        or bool(stale)
+    )
     if changed and not check:
         for name in PINNED:
             overrides[name] = version
+        overrides.update(security)
+        for k in stale:
+            overrides.pop(k, None)
         data["overrides"] = overrides
         _write_json(pkg_path, data)
     elif check:

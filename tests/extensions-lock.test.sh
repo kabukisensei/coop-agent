@@ -69,15 +69,18 @@ fi
 
 # 3. `matches`: the tree's package.json must declare exactly the lock's root.
 pi_ver="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["pi"]["version"])' "$MANIFEST")"
-mk_tree() { # <dir> <extra-deps-json-fragment> <override-version>
+mk_tree() { # <dir> <extra-deps-json-fragment> <override-version> [security-overrides: yes|no]
   mkdir -p "$1/npm"
-  "$PY" - "$MANIFEST" "$1/npm/package.json" "$2" "$3" <<'PY'
+  "$PY" - "$MANIFEST" "$1/npm/package.json" "$2" "$3" "${4:-yes}" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1]))
 deps = dict(m["extensions"]); deps.update(json.loads(sys.argv[3]))
 v = sys.argv[4]
-json.dump({"name": "pi-extensions", "private": True, "dependencies": deps,
-           "overrides": {"@earendil-works/pi-ai": v, "@earendil-works/pi-tui": v, "@earendil-works/pi-coding-agent": v}},
+ovr = {"@earendil-works/pi-ai": v, "@earendil-works/pi-tui": v, "@earendil-works/pi-coding-agent": v}
+if sys.argv[5] == "yes":
+    for name, ver in m["pi"].get("overrides", {}).items():
+        ovr["%s@^%s" % (name, ver.split(".")[0])] = ver
+json.dump({"name": "pi-extensions", "private": True, "dependencies": deps, "overrides": ovr},
           open(sys.argv[2], "w"), indent=2)
 PY
 }
@@ -90,6 +93,38 @@ node "$ROOT/lib/extlock.js" matches "$TMP/extra" "$LOCK" >/dev/null 2>&1 \
 mk_tree "$TMP/otherpi" '{}' "0.0.1"
 node "$ROOT/lib/extlock.js" matches "$TMP/otherpi" "$LOCK" >/dev/null 2>&1 \
   && ko "a tree overriding pi-ai to another version took the lock" || ok "a tree pinned to another Pi falls back to a live resolution"
+
+# 3b. Security overrides (manifest pi.overrides, scoped to their major) reach
+#     the extension tree: every copy in that major is the override's version,
+#     another major (pi-mcp-adapter's undici 6) is left alone, and `npm ci`
+#     refuses the lock without the override, so a tree missing it falls back.
+if "$PY" - "$MANIFEST" "$LOCK" <<'PYSEC'
+import json, sys
+m = json.load(open(sys.argv[1])); p = json.load(open(sys.argv[2]))["packages"]
+for name, ver in m["pi"].get("overrides", {}).items():
+    major = ver.split(".")[0]
+    assert p[""].get("overrides", {}).get("%s@^%s" % (name, major)) == ver, "lock root lacks the override"
+    copies = {k: v["version"] for k, v in p.items() if k == "node_modules/" + name or k.endswith("/node_modules/" + name)}
+    same = [v for v in copies.values() if v.split(".")[0] == major]
+    assert same and all(v == ver for v in same), copies
+sys.exit(0)
+PYSEC
+then ok "the manifest's security overrides resolve in the lock (same major only)"
+else ko "the lock does not carry the manifest's security overrides (regenerate with node lib/extlock.js generate)"; fi
+if [ "$(node "$ROOT/lib/extlock.js" package-json "$MANIFEST" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["overrides"].get("undici@^8",""))')" = \
+     "$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["pi"].get("overrides",{}).get("undici",""))' "$MANIFEST")" ]; then
+  ok "the tree's package.json scopes the undici override to its major"
+else ko "extlock.js package-json does not carry the scoped undici override"; fi
+"$PY" - "$LOCK" "$TMP/oldundici.json" <<'PY'
+import json, sys
+l = json.load(open(sys.argv[1])); l["packages"]["node_modules/undici"]["version"] = "8.12.4"
+json.dump(l, open(sys.argv[2], "w"))
+PY
+node "$ROOT/lib/extlock.js" check "$MANIFEST" "$TMP/oldundici.json" >/dev/null 2>&1 \
+  && ko "a lock resolving the unpatched undici 8.12.4 passed the check" || ok "a lock resolving an undici other than the override fails the check"
+mk_tree "$TMP/nosec" '{}' "$pi_ver" no
+node "$ROOT/lib/extlock.js" matches "$TMP/nosec" "$LOCK" >/dev/null 2>&1 \
+  && ko "a tree without the security override took the lock (npm ci would refuse it)" || ok "a tree without the security override falls back to a live resolution"
 
 # 4. The convergence helper consults the lock before its live npm install, and
 #    the lock path is the one that runs `npm ci`.
