@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.43.0] — 2026-11-29
+
 ### Added
 - **One Features list, all off unless you turn them on.** This client's feature
   switches live in `~/.coop/config`: Client instructions, Change history, Diff
