@@ -213,7 +213,7 @@ def calls(record: Path) -> list[dict]:
 
 no_resolving = lambda: mock.patch.multiple(sq, resolve_target=mock.Mock(side_effect=AssertionError("nothing is resolved")), resolve_connection=mock.Mock(side_effect=AssertionError("nothing is minted")))  # noqa: E731
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     os.environ[ld.TOOL_ENV] = str(write_stub(Path(tmp) / "bin"))
     record = Path(tmp) / "record.jsonl"
     os.environ["COOP_TEST_RECORD"] = str(record)
@@ -306,7 +306,7 @@ with tempfile.TemporaryDirectory() as tmp:
 # request's own), and a plain request still reads.
 import subprocess
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     request = json.dumps({"command": "status", "config": str(Path(tmp) / "no-such" / "coop-data-doc.yml")}).encode("ascii")
     for prefix in (b"", b"\xef\xbb\xbf", b"\xef\xbb\xbf\xef\xbb\xbf"):
         done = subprocess.run([sys.executable, str(ROOT / "lib" / "live_docs.py")], input=prefix + request, capture_output=True, timeout=60, cwd=tmp)
