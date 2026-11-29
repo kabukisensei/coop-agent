@@ -183,7 +183,7 @@ function Get-DrCalls { return @(Read-DrJsonLines $env:COOP_TEST_DR_CALLS) }
 function Get-DrWaiterCalls { return @(Get-DrCalls | Where-Object { @($_ | Where-Object { ([string]$_).ToLower().EndsWith('docs-refresh.ps1') }).Count -gt 0 }) }
 function Get-DrHelperCalls { return @(Read-DrJsonLines $env:COOP_TEST_DR_LOG | Where-Object { $_.PSObject.Properties['request'] }) }
 function Get-DrStateDoc { if (Test-Path -LiteralPath $drState) { return (Get-Content -LiteralPath $drState -Raw -Encoding UTF8 | ConvertFrom-Json) } return $null }
-function Get-DrPending { $f = Join-Path $drDir 'pending.json'; if (Test-Path -LiteralPath $f) { return (Get-Content -LiteralPath $f -Raw | ConvertFrom-Json) } return $null }
+function Get-DrPending { $f = Join-Path $drDir 'pending.json'; try { if (Test-Path -LiteralPath $f) { return (Get-Content -LiteralPath $f -Raw -ErrorAction Stop | ConvertFrom-Json) } } catch { }; return $null }
 # The waiter argument after -WaiterDue (unix seconds) / -WaiterFrom in one recorded start.
 function Get-DrArg($Call, [string]$Name) { $a = @($Call); for ($i = 0; $i -lt $a.Count - 1; $i++) { if ($a[$i] -ceq $Name) { return [string]$a[$i + 1] } }; return '' }
 function ConvertFrom-DrUnix([long]$Seconds) { return [System.DateTimeOffset]::FromUnixTimeSeconds($Seconds).LocalDateTime }
