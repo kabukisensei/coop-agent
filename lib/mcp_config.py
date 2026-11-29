@@ -385,18 +385,30 @@ def generate(
                 servers[name] = merged
             managed.add(name)
     result["mcpServers"] = {k: servers[k] for k in sorted(servers)}
-    # pi-mcp-adapter's `mcpScript` tool runs JavaScript that calls MCP tools inside
-    # the adapter, where no Pi tool_call hook sees them, so coop's MCP mutation and
-    # Warehouse SQL guardrails could not gate those calls. Coop always turns it off;
-    # other adapter settings a user added are kept. The guardrail also blocks the
-    # tool in case a project config turns it back on.
+    # Other adapter settings a user added are kept. pi-mcp-adapter 6.0 removed its
+    # `mcpScript` tool along with `settings.scriptMode` / `settings.scriptSkill`;
+    # the adapter shows a startup notice for a file that still sets either, so coop
+    # drops them (the guardrail still blocks an `mcpScript` tool if one appears).
     settings = existing.get("settings")
     settings = dict(settings) if isinstance(settings, dict) else {}
-    settings["scriptMode"] = False
+    settings.pop("scriptMode", None)
+    settings.pop("scriptSkill", None)
     # Adapter 2.37+: the agent may not persist new remote MCP servers with the
     # adapter's install action. Coop's MCP servers are the release's pinned set.
     settings["allowInstall"] = False
+    # Adapter 6.0+ replaced mcpScript with persisted `scriptTools`: the agent can
+    # save a script with mcp({action: "save-script"}) (on unless this is false) and
+    # run it later as mcp({tool: "<name>"}), even with MCP_DIRECT_TOOLS=__none__.
+    # The script runs in Pi's codemode with model calls on, inside the mcp tool,
+    # so coop-codemode's `models: false`, the codemode guardrail and its audit
+    # never see it. Coop turns saving off and drops any saved scripts.
+    settings["allowScriptToolSave"] = False
+    # Adapter 7.0 semantic tool search sends queries and tool metadata to an
+    # outside classifier model with no tool call coop can gate; off, like
+    # coop-codemode's script model calls.
+    settings["semanticSearch"] = False
     result["settings"] = settings
+    result.pop("scriptTools", None)
     result["_coop"] = {
         "schema_version": 1,
         "managed_servers": sorted(managed & set(desired)),

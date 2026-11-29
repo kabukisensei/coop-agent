@@ -101,19 +101,19 @@ $ErrorActionPreference = $bomEap
 if ($bomRc -eq 0) { Ok 'every .ps1 keeps its UTF-8 BOM (scripts/check-bom.ps1)' } else { Ko "scripts/check-bom.ps1 failed: $($bomOut | Out-String)" }
 
 # --- pi/npm stubs on a scratch PATH -----------------------------------------
-# --check needs a `pi` (reporting 1.5.2) and an `npm` that Get-Command
+# --check needs a `pi` (reporting 1.7.0) and an `npm` that Get-Command
 # resolves. Windows PowerShell 5.1 finds a stub only via a PATHEXT extension
 # (.cmd), so write BOTH an extension-less Unix executable and a .cmd wrapper.
 $stub = Join-Path ([System.IO.Path]::GetTempPath()) ("coop-ps-test-" + [System.IO.Path]::GetRandomFileName())
 New-Item -ItemType Directory -Path $stub -Force | Out-Null
 try {
   # Unix executables (extension-less, +x) — resolved by Get-Command on macOS/Linux.
-  $piSh = "#!/bin/sh`n[ `"`$1`" = `"--version`" ] && { echo `"pi 1.5.2`"; exit 0; }`nexit 0`n"
+  $piSh = "#!/bin/sh`n[ `"`$1`" = `"--version`" ] && { echo `"pi 1.7.0`"; exit 0; }`nexit 0`n"
   [System.IO.File]::WriteAllText((Join-Path $stub 'pi'),  $piSh)
   [System.IO.File]::WriteAllText((Join-Path $stub 'npm'), "#!/bin/sh`nexit 0`n")
   if ($IsLinux -or $IsMacOS) { & chmod +x (Join-Path $stub 'pi') (Join-Path $stub 'npm') }
   # Windows .cmd wrappers — resolved by Get-Command on Windows PowerShell 5.1.
-  [System.IO.File]::WriteAllText((Join-Path $stub 'pi.cmd'),  "@echo off`r`nif `"%1`"==`"--version`" (echo pi 1.5.2& exit /b 0)`r`nexit /b 0`r`n")
+  [System.IO.File]::WriteAllText((Join-Path $stub 'pi.cmd'),  "@echo off`r`nif `"%1`"==`"--version`" (echo pi 1.7.0& exit /b 0)`r`nexit /b 0`r`n")
   [System.IO.File]::WriteAllText((Join-Path $stub 'npm.cmd'), "@echo off`r`nexit /b 0`r`n")
 
   $sep = [System.IO.Path]::PathSeparator
@@ -478,6 +478,9 @@ print("resume verdict contract OK")
     # #165: MCP comes only from coop's agent-dir mcp-adapter.json, never a repo's .mcp.json.
     if ($jsonData.env.PI_MCP_CONFIG_MODE -eq 'exclusive') { Ok "launch spec pins MCP config to coop's agent dir (PI_MCP_CONFIG_MODE=exclusive)" }
     else { Ko 'launch spec does not set PI_MCP_CONFIG_MODE=exclusive' }
+    # pi-mcp-adapter 6+: no deferred mcp__<server>__<tool> tools, so every MCP call is one gated `mcp` call.
+    if ($jsonData.env.MCP_DIRECT_TOOLS -eq '__none__') { Ok 'launch spec keeps MCP calls in the adapter proxy (MCP_DIRECT_TOOLS=__none__)' }
+    else { Ko "launch spec does not set MCP_DIRECT_TOOLS=__none__ (got '$($jsonData.env.MCP_DIRECT_TOOLS)')" }
     # Client data isolation: Pi's /bug upload must never reach radius.pi.dev from a coop session.
     if ($jsonData.env.PI_RADIUS_GATEWAY -eq 'https://radius.coop.invalid') { Ok 'launch spec blocks the Pi /bug upload (PI_RADIUS_GATEWAY points at an unresolvable host)' }
     else { Ko "launch spec does not block the Pi /bug upload (PI_RADIUS_GATEWAY='$($jsonData.env.PI_RADIUS_GATEWAY)')" }
@@ -562,7 +565,7 @@ print("resume verdict contract OK")
 & '$update' --check 2>`$null
 "@ 6>$null | Out-String
   if ($LASTEXITCODE -eq 0) { Ok '--check exits 0' } else { Ko "--check exit was $LASTEXITCODE" }
-  if ($checkOut -like '*expected 1.5.2*') { Ok '--check prints the pi expected version' } else { Ko '--check missing pi expected version' }
+  if ($checkOut -like '*expected 1.7.0*') { Ok '--check prints the pi expected version' } else { Ko '--check missing pi expected version' }
   if ($checkOut -like '*status *') { Ok '--check prints a status column' } else { Ko '--check missing status column' }
   if ($checkOut -like '*@microsoft/powerbi-report-authoring-cli*') { Ok '--check lists npm authoring tools' } else { Ko '--check missing npm authoring tools' }
   # --pi-latest is a deprecated alias for --edge: it warns (stderr) and the
@@ -579,7 +582,7 @@ print("resume verdict contract OK")
 "@ 2>&1 6>$null | Out-String
   $piLatestRc = $LASTEXITCODE
   $ErrorActionPreference = $oldErrorAction
-  if ($piLatestRc -eq 0 -and ($piLatestOut -like '*--pi-latest is deprecated*') -and ($piLatestOut -like '*expected 1.5.2*')) {
+  if ($piLatestRc -eq 0 -and ($piLatestOut -like '*--pi-latest is deprecated*') -and ($piLatestOut -like '*expected 1.7.0*')) {
     Ok '--pi-latest warns that it is deprecated and still reaches the --check dry-run'
   } else { Ko "--pi-latest --check: exit $piLatestRc, output: $piLatestOut" }
 
@@ -593,7 +596,7 @@ print("resume verdict contract OK")
 `$env:PATH = '$stubPath'
 & '$coop' update --check 2>&1
 "@ 6>$null | Out-String
-  if (($wrappedCheckOut -like '*expected 1.5.2*') -and ($wrappedCheckOut -like '*status *')) {
+  if (($wrappedCheckOut -like '*expected 1.7.0*') -and ($wrappedCheckOut -like '*status *')) {
     Ok 'coop wrapper forwards --check intact to the read-only path'
   } else { Ko "coop wrapper did not reach the --check dry-run: $wrappedCheckOut" }
   if ($wrappedCheckOut -notlike '*ignoring unknown flag*') {

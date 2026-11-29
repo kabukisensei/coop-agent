@@ -41,7 +41,7 @@ $realPy = Get-FixturePython
 if (-not $realPy) { throw 'a Python 3.10-3.13 is required for the fleet fixtures' }
 $psDir = Split-Path -Parent $psExe
 
-$extSpecs = @('npm:pi-mcp-adapter@5.4.0', 'npm:pi-hermes-memory@0.10.0', 'npm:pi-better-openai@0.1.22', 'npm:pi-web-access@0.47.0',
+$extSpecs = @('npm:pi-mcp-adapter@7.0.1', 'npm:pi-hermes-memory@0.11.0', 'npm:pi-better-openai@0.1.22', 'npm:pi-web-access@0.48.0',
               'npm:@juicesharp/rpiv-ask-user-question@2.12.0', 'npm:@juicesharp/rpiv-todo@2.12.0', 'npm:@xl0/pi-lovely-rename@0.1.5')
 
 # A Python string literal for a path (backslashes and quotes escaped).
@@ -91,7 +91,7 @@ $npmStub = $stubPrelude + @'
 if args[:2] == ['prefix', '-g']:
     print(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); sys.exit(0)
 if args[:1] == ['view']:
-    print('1.5.2'); sys.exit(0)
+    print('1.7.0'); sys.exit(0)
 if args[:1] == ['--version']:
     print('10.9.0'); sys.exit(0)
 log('NPM ' + ' '.join(args))
@@ -173,7 +173,7 @@ function Get-MachineFabricPython {
   return ''
 }
 function New-Machine {
-  param([string]$Name, [string]$PiVersion = '1.5.2', [bool]$HonestPi = $true, [string[]]$PipxList = @(), [string]$FabVersion = '1.6.1', [bool]$LogPi = $true)
+  param([string]$Name, [string]$PiVersion = '1.7.0', [bool]$HonestPi = $true, [string[]]$PipxList = @(), [string]$FabVersion = '1.6.1', [bool]$LogPi = $true)
   $d = Join-Path $t "m-$Name"
   $mHome = Join-Path $d 'home'
   $bin = Join-Path $mHome '.local\bin'
@@ -323,7 +323,7 @@ try {
     $script:sourcedWheel = [pscustomobject]@{ Package = $sourcedName; Pin = $sourcedPin; Asset = [string]$sourcedEntry.asset; Bytes = $bytes }
   }
   # The Fabric SQL runtime probe runs inside each machine's venv: a fixture pyodbc
-  # (5.3.0 metadata; drivers() honours COOP_TEST_DRIVER_MISSING) on PYTHONPATH
+  # (pinned pyodbc metadata; drivers() honours COOP_TEST_DRIVER_MISSING) on PYTHONPATH
   # answers it the same way on every platform.
   $runtimeFixture = Join-Path $t 'runtime-fixture'
   $pyodbcMetadata = Join-Path $runtimeFixture "pyodbc-$pinPyodbc.dist-info"
@@ -340,11 +340,11 @@ try {
   $m = New-Machine 'install' -PipxList @('package coop-data-doc 1.1.0', "package ms-fabric-cli $pinFab")
   $out = Invoke-Fleet 'install.ps1' @('--force')
   if ($out.Contains('8/8') -and -not $out.Contains('install/sync step(s) failed')) { Ok 'install --force runs through step 8/8 with no failed install/sync step' } else { Ko "install --force stopped early or reported a failed step (rc=$rc)" $out }
-  if (Test-Call $m 'PIPX install --force --python .+ ms-fabric-cli==1\.8\.0') { Ok 'Fabric CLI install selects a supported bootstrap Python explicitly' } else { Ko 'Fabric CLI install did not select a supported bootstrap Python explicitly' (Get-Calls $m) }
+  if (Test-Call $m 'PIPX install --force --python .+ ms-fabric-cli==1\.9\.0') { Ok 'Fabric CLI install selects a supported bootstrap Python explicitly' } else { Ko 'Fabric CLI install did not select a supported bootstrap Python explicitly' (Get-Calls $m) }
   if (Test-CallLiteral $m "PIPX install --force coop-data-doc==$pinDoc") { Ok 'install --force reinstalls a pipx tool at its exact pin' } else { Ko 'install --force did not reinstall coop-data-doc at its pin' (Get-Calls $m) }
   # Extensions are the sync child's (one `pi install` path, S2; fleet-manifest
   # asserts install.ps1 carries no `pi install` of its own): the child installed them.
-  if (Test-CallLiteral $m 'PI install npm:pi-mcp-adapter@5.4.0') { Ok 'the sync child of install installs the manifest extensions' } else { Ko 'the sync child of install did not install the extensions' (Get-Calls $m) }
+  if (Test-CallLiteral $m 'PI install npm:pi-mcp-adapter@7.0.1') { Ok 'the sync child of install installs the manifest extensions' } else { Ko 'the sync child of install did not install the extensions' (Get-Calls $m) }
   if ((Test-CallLiteral $m "PIPX inject ms-fabric-cli fabric-cicd==$pinCicd --force") -and (Test-CallLiteral $m "PIPX inject ms-fabric-cli pyodbc==$pinPyodbc --force")) { Ok 'install injects the exact fabric-cicd and pyodbc runtime pins' } else { Ko 'install did not inject the exact runtime pins' (Get-Calls $m) }
 
   # Driver auto-provisioning is Windows-only. A supported non-Windows install still
@@ -434,11 +434,11 @@ try {
   if ($llRc -eq 0) { $llOut | ForEach-Object { Write-Host $_ } } else { Ko 'data-doc-live-library fixture failed' ($llOut -join "`n") }
 
   # --- 4. NORMAL-mode drift convergence (no --force): round-2 review item #1 -------
-  # Deliberate drift: installed Pi 0.81.0 (manifest 1.5.2) and coop-data-doc 1.1.0
+  # Deliberate drift: installed Pi 0.81.0 (manifest 1.7.0) and coop-data-doc 1.1.0
   # (manifest 1.3.1); ms-fabric-cli matches its pin.
   $m2 = New-Machine 'drift' -PiVersion '0.81.0' -HonestPi $false -PipxList @('package coop-data-doc 1.1.0', "package ms-fabric-cli $pinFab")
   $out = Invoke-Fleet 'install.ps1'
-  if (-not (Test-CallLiteral $m2 'NPM install -g @earendil-works/pi-coding-agent@1.5.2')) { Ko 'drifted Pi NOT converged to manifest' (Get-Calls $m2) }
+  if (-not (Test-CallLiteral $m2 'NPM install -g @earendil-works/pi-coding-agent@1.7.0')) { Ko 'drifted Pi NOT converged to manifest' (Get-Calls $m2) }
   else { Ok 'normal install converges a drifted Pi to the manifest without --force' }
   if (-not (Test-CallLiteral $m2 'PIPX install --force coop-data-doc')) { Ko 'drifted coop-data-doc NOT force-installed' (Get-Calls $m2) }
   elseif (-not (Test-CallLiteral $m2 "PIPX install --force coop-data-doc==$pinDoc")) { Ko 'drifted coop-data-doc NOT force-installed to its manifest pin' (Get-Calls $m2) }
@@ -486,7 +486,7 @@ try {
   $out = Invoke-Fleet 'update.ps1'
   $missing = @(@("coop-data-doc==$pinDoc", "ms-fabric-cli==$pinFab") | Where-Object { -not (Test-CallLiteral $m6 $_) })
   if ($missing.Count -eq 0) { Ok 'update installs missing manifest-pinned pipx tools' } else { Ko "update did not install missing $($missing -join ', ')" (Get-Calls $m6) }
-  if (Test-Call $m6 '^PIPX install --python .+ ms-fabric-cli==1\.8\.0') { Ok 'update installs a missing Fabric CLI with an explicit supported bootstrap Python' } else { Ko 'update did not select a supported bootstrap Python for the missing Fabric CLI' (Get-Calls $m6) }
+  if (Test-Call $m6 '^PIPX install --python .+ ms-fabric-cli==1\.9\.0') { Ok 'update installs a missing Fabric CLI with an explicit supported bootstrap Python' } else { Ko 'update did not select a supported bootstrap Python for the missing Fabric CLI' (Get-Calls $m6) }
   if (Test-Call $m6 '^PIPX install --force ') { Ko 'update force-reinstalled a tool that was simply missing' (Get-Calls $m6) } else { Ok 'a missing tool is installed, not force-reinstalled' }
   # The sourced tool (a release wheel, not a PyPI spec) installs from the local
   # wheel and converges to its pin: the honest stub records the distribution

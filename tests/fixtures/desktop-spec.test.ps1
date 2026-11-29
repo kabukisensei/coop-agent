@@ -42,7 +42,7 @@ try {
   # Pi: a package under the fake npm global root, and `pi` on PATH.
   $piPkg = Join-Path $npmRoot '@earendil-works\pi-coding-agent'
   New-Item -ItemType Directory -Force -Path (Join-Path $piPkg 'dist\bundle') | Out-Null
-  [System.IO.File]::WriteAllText((Join-Path $piPkg 'package.json'), '{"name":"@earendil-works/pi-coding-agent","version":"1.5.2","bin":{"pi":"dist/bundle/cli.js"}}', $utf8)
+  [System.IO.File]::WriteAllText((Join-Path $piPkg 'package.json'), '{"name":"@earendil-works/pi-coding-agent","version":"1.7.0","bin":{"pi":"dist/bundle/cli.js"}}', $utf8)
   [System.IO.File]::WriteAllText((Join-Path $piPkg 'dist\bundle\cli.js'), "console.log('pi stub')`n", $utf8)
   Write-Shim 'pi' 'echo pi-stub' '@echo pi-stub'
   Write-Shim 'npm' "if [ `"`$1 `$2`" = 'root -g' ]; then echo '$npmRoot'; fi" "@if `"%1 %2`"==`"root -g`" echo $npmRoot"
@@ -60,8 +60,8 @@ try {
   } else { Ko 'spec args differ from launch-spec' ($r.Out + "`n" + $launch.Out + $launch.Err) }
   if ($spec -and -not @($spec.args | Where-Object { $_ -in @('-a', '--approve', '--mode', '-p', '--print') -or $_ -like '--mode=*' })) { Ok 'no --approve and no Pi mode in the spec' } else { Ko 'spec carries --approve or a mode' $r.Out }
   if ($spec) {
-    $badKeys = @($spec.env.PSObject.Properties.Name | Where-Object { $_ -notmatch '^(PI|COOP)_[A-Z0-9_]+$' })
-    if ($badKeys.Count -eq 0 -and $spec.env.PI_CODING_AGENT_DIR -and $spec.env.COOP_DIR -eq $env:COOP_DIR) { Ok 'spec env: PI_/COOP_ keys only, with the agent dir and the profile' } else { Ko "spec env keys: $($badKeys -join ', ')" $r.Out }
+    $badKeys = @($spec.env.PSObject.Properties.Name | Where-Object { $_ -notmatch '^(PI|COOP)_[A-Z0-9_]+$' -and $_ -cne 'MCP_DIRECT_TOOLS' })
+    if ($badKeys.Count -eq 0 -and $spec.env.PI_CODING_AGENT_DIR -and $spec.env.COOP_DIR -eq $env:COOP_DIR) { Ok 'spec env: PI_/COOP_ keys (and MCP_DIRECT_TOOLS) only, with the agent dir and the profile' } else { Ko "spec env keys: $($badKeys -join ', ')" $r.Out }
     $wantEntry = [System.IO.Path]::GetFullPath((Join-Path $piPkg 'dist\bundle\cli.js'))
     if ($spec.entry -eq $wantEntry -and $spec.node -eq $node) { Ok 'spec runs node on Pi''s entry from the npm global root' } else { Ko "spec entry/node: $($spec.entry) / $($spec.node)" }
     if ($spec.cwd -eq (Resolve-Path -LiteralPath $work).ProviderPath -and $spec.schema -eq 1 -and $spec.loginPresent -eq $false -and ($spec.coop -replace '\\', '/') -like '*/bin/coop.ps1') { Ok 'spec folder, schema, coop.ps1 and no stored login' } else { Ko 'spec fields' $r.Out }

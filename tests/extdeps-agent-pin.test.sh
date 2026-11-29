@@ -51,6 +51,21 @@ tree "$TMP/pinned" '{"@earendil-works/pi-ai":"0.84.3","@earendil-works/pi-tui":"
 rc=0; "$PY" "$ROOT/lib/_extdeps.py" align "$TMP/pinned" 0.84.3 --check >/dev/null || rc=$?
 [ "$rc" -eq 0 ] && ok "an agent peer at the agent's version is aligned" || ko "a pinned agent peer returned rc $rc"
 
+# Under the manifest's Pi, align also writes the manifest's security overrides
+# scoped to their major (config/extensions-lock.json needs them for npm ci);
+# under any other Pi it removes them again.
+man_pi="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["pi"]["version"])' "$ROOT/config/release-manifest.json")"
+want_sec="$("$PY" -c 'import json,sys; o=json.load(open(sys.argv[1]))["pi"].get("overrides",{}); print(" ".join("%s@^%s=%s" % (k, v.split(".")[0], v) for k, v in sorted(o.items())))' "$ROOT/config/release-manifest.json")"
+sec_of() { "$PY" -c 'import json,sys; o=json.load(open(sys.argv[1]))["overrides"]; print(" ".join("%s=%s" % (k, v) for k, v in sorted(o.items()) if "@^" in k))' "$1/npm/package.json"; }
+tree "$TMP/sec" '{}' "@earendil-works/pi-ai@$man_pi" "@earendil-works/pi-tui@$man_pi"
+"$PY" "$ROOT/lib/_extdeps.py" align "$TMP/sec" "$man_pi" >/dev/null || true
+[ -n "$want_sec" ] && [ "$(sec_of "$TMP/sec")" = "$want_sec" ] && ok "align writes the manifest's scoped security overrides under the manifest's Pi ($want_sec)" \
+  || ko "align wrote '$(sec_of "$TMP/sec")', expected '$want_sec'"
+rc=0; "$PY" "$ROOT/lib/_extdeps.py" align "$TMP/sec" "$man_pi" --check >/dev/null || rc=$?
+[ "$rc" -eq 0 ] && ok "a tree carrying the security overrides is aligned" || ko "a tree with the security overrides returned rc $rc"
+"$PY" "$ROOT/lib/_extdeps.py" align "$TMP/sec" 0.0.1 >/dev/null || true
+[ -z "$(sec_of "$TMP/sec")" ] && ok "under another Pi, align removes the security overrides" || ko "another Pi kept '$(sec_of "$TMP/sec")'"
+
 # The convergence helper writes the pin before its own npm install.
 grep -q "_extdeps.py') align \$AgentDir \$piVer" "$ROOT/lib/common.ps1" \
   && ok "Sync-CoopExtensionPins pins peers before its npm install" \

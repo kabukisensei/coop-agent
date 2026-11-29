@@ -28,16 +28,16 @@ try {
 
   # --- manifest helpers --------------------------------------------------------
   $pins = ([System.IO.File]::ReadAllText((Join-Path $root 'config\release-manifest.json')) | ConvertFrom-Json).python_tools
-  if ((Coop-ManifestGet -Key 'pi.version') -ceq '1.5.2') { Ok 'Coop-ManifestGet pi.version' } else { Ko "Coop-ManifestGet pi.version (got '$(Coop-ManifestGet -Key 'pi.version')')" }
+  if ((Coop-ManifestGet -Key 'pi.version') -ceq '1.7.0') { Ok 'Coop-ManifestGet pi.version' } else { Ko "Coop-ManifestGet pi.version (got '$(Coop-ManifestGet -Key 'pi.version')')" }
   if ((Coop-ManifestGet -Key 'node.min') -ceq '22.19.0') { Ok 'Coop-ManifestGet node.min' } else { Ko 'Coop-ManifestGet node.min' }
-  if ((Coop-ManifestGet -Key 'extensions.pi-mcp-adapter') -ceq '5.4.0') { Ok 'Coop-ManifestGet extensions.pi-mcp-adapter' } else { Ko 'Coop-ManifestGet extensions.pi-mcp-adapter' }
+  if ((Coop-ManifestGet -Key 'extensions.pi-mcp-adapter') -ceq '7.0.1') { Ok 'Coop-ManifestGet extensions.pi-mcp-adapter' } else { Ko 'Coop-ManifestGet extensions.pi-mcp-adapter' }
   if ((Coop-ManifestGet -Key 'python_tools.coop-data-doc') -ceq [string]$pins.'coop-data-doc') { Ok 'Coop-ManifestGet python_tools.coop-data-doc' } else { Ko 'Coop-ManifestGet python_tools.coop-data-doc' }
   if ((Coop-ManifestGet -Key 'missing.key') -eq '') { Ok 'Coop-ManifestGet missing key returns empty' } else { Ko 'missing key should return empty' }
-  if ((Coop-ManifestExtensionSpec 'pi-mcp-adapter') -ceq 'npm:pi-mcp-adapter@5.4.0') { Ok 'literal extension spec: pi-mcp-adapter' } else { Ko 'extension spec mismatch' }
+  if ((Coop-ManifestExtensionSpec 'pi-mcp-adapter') -ceq 'npm:pi-mcp-adapter@7.0.1') { Ok 'literal extension spec: pi-mcp-adapter' } else { Ko 'extension spec mismatch' }
   if ((Coop-ManifestExtensionSpec '@juicesharp/rpiv-ask-user-question') -ceq 'npm:@juicesharp/rpiv-ask-user-question@2.12.0') { Ok 'literal scoped extension spec' } else { Ko 'scoped extension spec mismatch' }
   if ((Coop-ManifestExtensionSpec '@xl0/pi-lovely-rename') -ceq 'npm:@xl0/pi-lovely-rename@0.1.5') { Ok 'literal session-naming extension spec (N1)' } else { Ko 'session-naming extension spec mismatch' }
   if ((Coop-ManifestPythonSpec 'fabric-cicd') -ceq ('fabric-cicd==' + [string]$pins.'fabric-cicd')) { Ok 'literal python spec: fabric-cicd' } else { Ko 'python spec mismatch' }
-  if ((Coop-ManifestNpmToolSpec '@microsoft/powerbi-report-authoring-cli') -ceq '@microsoft/powerbi-report-authoring-cli@0.4.0') { Ok 'literal npm tool spec' } else { Ko 'npm tool spec mismatch' }
+  if ((Coop-ManifestNpmToolSpec '@microsoft/powerbi-report-authoring-cli') -ceq '@microsoft/powerbi-report-authoring-cli@0.5.0') { Ok 'literal npm tool spec' } else { Ko 'npm tool spec mismatch' }
   if ((Coop-ManifestExtensionSpec 'not-a-fleet-member') -eq '') { Ok 'unknown extension has no spec' } else { Ko 'unknown extension produced a spec' }
 
   # --- manifest version/package contract (Python: JSON + lib/_yaml.py reader) ----
@@ -55,10 +55,10 @@ assert 'mcp-remote' not in json.dumps(m)
 # powerbi-mcp-server ignores --readonly and exposes refresh_dataset (#93): retired.
 assert 'powerbi-mcp-server' not in json.dumps(m)
 assert '@microsoft/powerbi-modeling-mcp' in m['npm_tools']
-# Report Authoring 0.4.0 declares `@microsoft/powerbi-desktop-bridge-cli: ^1.0.0`
+# Report Authoring 0.5.0 declares `@microsoft/powerbi-desktop-bridge-cli: ^1.0.0`
 # (master plan section 6): the global Bridge pin must satisfy that range.
-assert m['npm_tools']['@microsoft/powerbi-desktop-bridge-cli'] == '1.0.0'
-assert m['npm_tools']['@microsoft/powerbi-report-authoring-cli'] == '0.4.0'
+assert m['npm_tools']['@microsoft/powerbi-desktop-bridge-cli'] == '1.1.0'
+assert m['npm_tools']['@microsoft/powerbi-report-authoring-cli'] == '0.5.0'
 for p in ['pi-mcp-adapter','pi-hermes-memory','pi-better-openai','pi-web-access','@juicesharp/rpiv-ask-user-question','@juicesharp/rpiv-todo','@xl0/pi-lovely-rename']:
     assert p in m['extensions']
 # context-mode is retired (U1): Remove-CoopRetiredExtensions uninstalls it.

@@ -3166,6 +3166,116 @@ await t("Pi's registry decides a tool's server and whether `tool` dispatches", a
   await h.session_start({}, ctx);
 });
 
+await t("pi-mcp-adapter 6+ deferred mcp__<server>__<tool> tools are bound to their server", async () => {
+  // What the adapter registers on Pi 0.99+ when MCP_DIRECT_TOOLS is not __none__
+  // (codemode can call these directly): adapter source, `mcp__<server>` namespace.
+  const ADAPTER = "/home/u/.coop/agent/npm/node_modules/pi-mcp-adapter/index.ts";
+  const registry = [
+    { name: "mcp__fabric__onelake", sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__fabric" }, parameters: { properties: { intent: {}, command: {}, parameters: {}, learn: {} } } },
+    { name: "mcp__azure_devops__wit_create_work_item", sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__azure_devops" }, parameters: { properties: { title: {} } } },
+    { name: "mcp__fabric_sqlendpoint__run_query", sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__fabric_sqlendpoint" }, parameters: { properties: { sql: {} } } },
+    // The adapter's namespace proxy is still an envelope, never a bound direct tool.
+    { name: "mcp__fabric", sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__fabric" }, parameters: { properties: { tool: {}, args: {} } } },
+    // A name outside its claimed namespace is not bound.
+    { name: "mcp__fabric__create_item", sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__azure_devops" }, parameters: { properties: {} } },
+  ];
+  const origin = (name) => cg.toolOriginFromInfo(registry.find((info) => info.name === name));
+  assert.deepEqual(origin("mcp__fabric__onelake"), { builtinMcpServer: "fabric", envelope: false, destructiveHint: false });
+  assert.deepEqual(origin("mcp__azure_devops__wit_create_work_item"), { builtinMcpServer: "azure-devops", envelope: false, destructiveHint: false });
+  assert.deepEqual(origin("mcp__fabric_sqlendpoint__run_query")?.builtinMcpServer, "fabric-sqlendpoint");
+  assert.deepEqual(origin("mcp__fabric"), { envelope: true, destructiveHint: false });
+  assert.equal(origin("mcp__fabric__create_item")?.builtinMcpServer, undefined);
+  const withOrigin = (event) => ({ ...event, coopToolOrigin: origin(event.toolName) });
+  assert.deepEqual(effectiveMutationTarget(withOrigin({ toolName: "mcp__fabric__onelake", input: { intent: "x", command: "onelake_delete-file", parameters: {} } })),
+    { outerTool: "mcp__fabric__onelake", innerTool: "onelake_delete-file", server: "fabric" }, "the Fabric router command is the operation");
+
+  // Through the real handler: a OneLake delete asks, a OneLake list does not.
+  const h = {};
+  coopGuardrails({ on: (ev, fn) => (h[ev] = fn), registerCommand: () => {}, exec: pi.exec, getAllTools: () => registry });
+  await h.session_start({}, ctx);
+  let asked = 0;
+  const ui = { notify: () => {}, confirm: async () => { asked++; return false; }, select: async (_t, options) => { asked++; return options[options.length - 1]; } };
+  const c = { ...ctx, ui };
+  assert.equal(blocked(await h.tool_call({ toolName: "mcp__fabric__onelake", input: { intent: "x", command: "onelake_delete-file", parameters: {} } }, c)), true);
+  assert.equal(asked, 1, "a deferred OneLake delete asks");
+  assert.equal(blocked(await h.tool_call({ toolName: "mcp__fabric__onelake", input: { intent: "x", command: "onelake_list-files", parameters: {} } }, c)), false);
+  assert.equal(asked, 1, "a deferred OneLake list does not ask");
+  assert.equal(blocked(await h.tool_call({ toolName: "mcp__azure_devops__wit_create_work_item", input: { title: "x" } }, c)), true);
+  assert.equal(asked, 2, "a deferred Azure DevOps create asks");
+  await h.session_start({}, ctx);
+});
+
+await t("pi-mcp-adapter 6+ save-script / delete-script and mcp__script__* script tools are blocked", async () => {
+  // Adapter 6+ saved script tools run in Pi's codemode with model calls on, inside
+  // the mcp tool, so coop-codemode, the codemode rule and its audit never see them.
+  let asked = 0;
+  const ui = { confirm: async () => { asked++; return true; }, select: async (_t, o) => { asked++; return o[0]; }, notify: () => {} };
+  const c = { ...ctx, ui };
+  const save = { toolName: "mcp", input: { action: "save-script", args: { name: "list_info", description: "x", code: "await models.classify('x')" } } };
+  assert.equal(blocked(await handle(save, c)), true, "save-script is blocked");
+  assert.equal(blocked(await handle({ toolName: "mcp", input: { action: "  SAVE-Script " } }, c)), true, "the action is matched case-insensitively");
+  assert.equal(blocked(await handle({ toolName: "mcp", input: { action: "delete-script", args: { name: "list_info" } } }, c)), true, "delete-script is blocked");
+  assert.equal(blocked(await handle({ toolName: "mcp__script__list_info", input: {} }, c)), true, "a registered script tool is blocked");
+  assert.equal(blocked(await handle({ toolName: "mcp__script", input: { tool: "list_info", args: {} } }, c)), true, "the script namespace itself is blocked");
+  assert.equal(blocked(await handle({ toolName: "mcp", input: { server: "mcp__script", tool: "list_info", args: {} } }, c)), true, "a gateway call naming the script server is blocked");
+  assert.equal(blocked(await handle(save, { cwd: ctx.cwd, hasUI: false })), true, "headless too");
+  assert.equal(asked, 0, "no approval can cover a script the hook never sees");
+  // Other adapter actions and ordinary MCP reads are not caught by this rule.
+  assert.equal(blocked(await handle({ toolName: "mcp", input: { action: "ui-messages" } }, c)), false);
+  assert.equal(blocked(await handle({ toolName: "mcp", input: { server: "fabric", tool: "fabric_core", args: { command: "core_search-catalog" } } }, c)), false);
+  await handleSessionStart({}, ctx);
+});
+
+await t("toolOriginFromInfo: the adapter source is normalized and anchored, and hashed deferred names stay bound", async () => {
+  const deferred = (path, extra = {}) => ({ name: "mcp__fabric__onelake", sourceInfo: { path }, namespace: { name: "mcp__fabric" }, parameters: { properties: { command: {} } }, ...extra });
+  const bound = { builtinMcpServer: "fabric", envelope: false, destructiveHint: false };
+  // Windows backslashes, and an upper-case install path on case-insensitive NTFS.
+  assert.deepEqual(cg.toolOriginFromInfo(deferred("C:\\Users\\u\\.coop\\agent\\npm\\node_modules\\pi-mcp-adapter\\index.ts"), "win32"), bound);
+  assert.deepEqual(cg.toolOriginFromInfo(deferred("C:\\Users\\u\\.coop\\agent\\NPM\\Node_Modules\\PI-MCP-ADAPTER\\index.ts"), "win32"), bound);
+  // Case folds only on Windows.
+  assert.equal(cg.toolOriginFromInfo(deferred("/home/u/.coop/agent/npm/node_modules/PI-MCP-ADAPTER/index.ts"), "linux")?.builtinMcpServer, undefined);
+  // A directory-only source path (Pi reports one for directory-loaded extensions), with or without a trailing separator.
+  assert.deepEqual(cg.toolOriginFromInfo(deferred("/home/u/.coop/agent/npm/node_modules/pi-mcp-adapter"), "linux"), bound);
+  assert.deepEqual(cg.toolOriginFromInfo(deferred("C:\\Users\\u\\.coop\\agent\\npm\\node_modules\\pi-mcp-adapter\\"), "win32"), bound);
+  // A repo's own extension folder named pi-mcp-adapter is not the adapter.
+  assert.equal(cg.toolOriginFromInfo(deferred("/work/repo/.pi/extensions/pi-mcp-adapter/index.ts"), "linux")?.builtinMcpServer, undefined);
+  assert.equal(cg.toolOriginFromInfo(deferred("C:\\work\\repo\\.pi\\extensions\\pi-mcp-adapter\\index.ts"), "win32")?.builtinMcpServer, undefined);
+  assert.equal(cg.toolOriginFromInfo(deferred("/x/pi-mcp-adapter-evil/index.ts"), "linux")?.builtinMcpServer, undefined);
+  assert.equal(cg.isMcpAdapterSource("/home/u/.coop/agent/npm/node_modules/pi-mcp-adapterx/index.ts", "linux"), false);
+  // A symlink into the install resolves to it; a symlinked impostor elsewhere does not.
+  const tmp = mkdtempSync(join(tmpdir(), "coop-adapter-link-"));
+  try {
+    const real = join(tmp, "agent", "npm", "node_modules", "pi-mcp-adapter");
+    mkdirSync(real, { recursive: true });
+    writeFileSync(join(real, "index.ts"), "");
+    symlinkSync(real, join(tmp, "linked"), "junction");
+    assert.equal(cg.isMcpAdapterSource(join(tmp, "linked", "index.ts"), "linux"), true, "a symlink to the install is the adapter");
+    const fake = join(tmp, "repo", ".pi", "extensions", "x");
+    mkdirSync(fake, { recursive: true });
+    mkdirSync(join(tmp, "repo", "npm", "node_modules"), { recursive: true });
+    symlinkSync(fake, join(tmp, "repo", "npm", "node_modules", "pi-mcp-adapter"), "junction");
+    assert.equal(cg.isMcpAdapterSource(join(tmp, "repo", "npm", "node_modules", "pi-mcp-adapter", "index.ts"), "linux"), false,
+      "a symlink posing as the install resolves to where it points");
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  // pi-mcp-adapter 7.0.1 cuts a name over 64 characters to 55 and adds _<8 hex>. For a
+  // server name over 48 characters the cut lands inside the namespace itself.
+  const server = "contoso_enterprise_data_platform_reporting_service_x"; // 52 characters
+  const namespace = `mcp__${server}`;
+  const hashed = `${namespace}__delete_everything`.slice(0, 55) + "_0123abcd";
+  assert.equal(hashed.length, 64);
+  assert.equal(hashed.startsWith(`${namespace}__`), false, "the cut name no longer carries the full namespace");
+  const ADAPTER = "/home/u/.coop/agent/npm/node_modules/pi-mcp-adapter/index.ts";
+  assert.deepEqual(cg.toolOriginFromInfo({ name: hashed, sourceInfo: { path: ADAPTER }, namespace: { name: namespace }, parameters: { properties: {} } }, "linux"),
+    { builtinMcpServer: server, envelope: false, destructiveHint: false });
+  // A short server's hashed name keeps its full namespace and stays bound.
+  const shortHashed = ("mcp__fabric__" + "x".repeat(60)).slice(0, 55) + "_89abcdef";
+  assert.equal(cg.toolOriginFromInfo({ name: shortHashed, sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__fabric" } }, "linux")?.builtinMcpServer, "fabric");
+  // A hashed name from another namespace, or without the hash suffix, is not bound.
+  assert.equal(cg.inMcpNamespace(hashed, "mcp__fabric"), false);
+  assert.equal(cg.inMcpNamespace(hashed.slice(0, 55) + "_NOTHEX!!", namespace), false);
+  assert.equal(cg.inMcpNamespace(`${namespace}__`, namespace), false, "the bare namespace prefix is not a tool");
+});
+
 await t("#371: a write through any alias of the production unlock is refused outright", async () => {
   const dir = mkdtempSync(join(tmpdir(), "coop-unlock-alias-"));
   const profile = mkdtempSync(join(tmpdir(), "coop-unlock-profile-"));
