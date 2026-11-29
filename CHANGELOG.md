@@ -171,6 +171,19 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   nothing starts and nothing is written.
 
 ### Changed
+- **Dependency upgrades.** Pi 1.7.0 (undici 8.14.0 in Pi's tree), `pi-mcp-adapter`
+  7.0.1, `pi-hermes-memory` 0.11.0, `pi-web-access` 0.48.0, `coop-schema-compare`
+  0.1.15, Fabric CLI 1.9.0, pyodbc 5.5.0, Report Authoring CLI 0.5.0, Desktop
+  Bridge CLI 1.1.0, Electron 44.11.6, Fabric MCP 1.8.0 and Azure DevOps MCP
+  2.11.1; the Pi, extension and desktop lockfiles are regenerated. For the adapter's
+  6.0/7.0 changes: coop launches it with `MCP_DIRECT_TOOLS=__none__`, so every MCP
+  call stays one `{tool, args}` call to `mcp` (adapter 6 otherwise registers each
+  MCP tool as a deferred `mcp__<server>__<tool>` Pi tool that codemode can call
+  directly); coop-guardrails binds such a tool to its server if one is registered
+  anyway, so a Fabric OneLake delete through it still asks; and the generated
+  `mcp-adapter.json` no longer writes, and now drops, the removed
+  `settings.scriptMode` / `scriptSkill`, which made the adapter show a notice at
+  every start.
 - **Faster startup, per-turn standards loading, window open and streaming (no behavior changes).**
   Launch skips redundant `npm`, `python --version`, `pi --version`, `git remote` and
   Python helper spawns (combining the shared and per-folder MCP config writes into one
