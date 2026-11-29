@@ -1602,6 +1602,17 @@ export function toolOriginFromInfo(info: any): ToolOrigin | undefined {
   if (path === "builtin:mcp" && namespace.startsWith("mcp__") && namespace.length > 5) {
     return { builtinMcpServer: coopMcpServerName(namespace.slice(5)), envelope: false, destructiveHint };
   }
+  // pi-mcp-adapter 6+ on Pi 0.99+ registers each MCP tool as a deferred Pi tool in
+  // the same shape (`mcp__<server>__<tool>` in the namespace `mcp__<server>`, its
+  // arguments straight to the server), which codemode scripts can call directly.
+  // coop launches with MCP_DIRECT_TOOLS=__none__, which registers none; if one is
+  // registered anyway, it is bound to its server like the built-in shape, so the
+  // Fabric router, Warehouse SQL and per-server checks still apply.
+  const name = typeof info.name === "string" ? info.name : "";
+  if (/[\\/]pi-mcp-adapter[\\/]/.test(path) && namespace.startsWith("mcp__") && namespace.length > 5
+    && name.startsWith(`${namespace}__`) && name.length > namespace.length + 2) {
+    return { builtinMcpServer: coopMcpServerName(namespace.slice(5)), envelope: false, destructiveHint };
+  }
   // The envelope test reads the tool's own shape, not its install path, so a
   // renamed or relocated adapter still dispatches (and still asks).
   const props = info.parameters?.properties;

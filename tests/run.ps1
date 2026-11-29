@@ -478,6 +478,9 @@ print("resume verdict contract OK")
     # #165: MCP comes only from coop's agent-dir mcp-adapter.json, never a repo's .mcp.json.
     if ($jsonData.env.PI_MCP_CONFIG_MODE -eq 'exclusive') { Ok "launch spec pins MCP config to coop's agent dir (PI_MCP_CONFIG_MODE=exclusive)" }
     else { Ko 'launch spec does not set PI_MCP_CONFIG_MODE=exclusive' }
+    # pi-mcp-adapter 6+: no deferred mcp__<server>__<tool> tools, so every MCP call is one gated `mcp` call.
+    if ($jsonData.env.MCP_DIRECT_TOOLS -eq '__none__') { Ok 'launch spec keeps MCP calls in the adapter proxy (MCP_DIRECT_TOOLS=__none__)' }
+    else { Ko "launch spec does not set MCP_DIRECT_TOOLS=__none__ (got '$($jsonData.env.MCP_DIRECT_TOOLS)')" }
     # Client data isolation: Pi's /bug upload must never reach radius.pi.dev from a coop session.
     if ($jsonData.env.PI_RADIUS_GATEWAY -eq 'https://radius.coop.invalid') { Ok 'launch spec blocks the Pi /bug upload (PI_RADIUS_GATEWAY points at an unresolvable host)' }
     else { Ko "launch spec does not block the Pi /bug upload (PI_RADIUS_GATEWAY='$($jsonData.env.PI_RADIUS_GATEWAY)')" }

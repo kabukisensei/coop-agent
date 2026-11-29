@@ -3166,6 +3166,45 @@ await t("Pi's registry decides a tool's server and whether `tool` dispatches", a
   await h.session_start({}, ctx);
 });
 
+await t("pi-mcp-adapter 6+ deferred mcp__<server>__<tool> tools are bound to their server", async () => {
+  // What the adapter registers on Pi 0.99+ when MCP_DIRECT_TOOLS is not __none__
+  // (codemode can call these directly): adapter source, `mcp__<server>` namespace.
+  const ADAPTER = "/home/u/.coop/agent/npm/node_modules/pi-mcp-adapter/index.ts";
+  const registry = [
+    { name: "mcp__fabric__onelake", sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__fabric" }, parameters: { properties: { intent: {}, command: {}, parameters: {}, learn: {} } } },
+    { name: "mcp__azure_devops__wit_create_work_item", sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__azure_devops" }, parameters: { properties: { title: {} } } },
+    { name: "mcp__fabric_sqlendpoint__run_query", sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__fabric_sqlendpoint" }, parameters: { properties: { sql: {} } } },
+    // The adapter's namespace proxy is still an envelope, never a bound direct tool.
+    { name: "mcp__fabric", sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__fabric" }, parameters: { properties: { tool: {}, args: {} } } },
+    // A name outside its claimed namespace is not bound.
+    { name: "mcp__fabric__create_item", sourceInfo: { path: ADAPTER }, namespace: { name: "mcp__azure_devops" }, parameters: { properties: {} } },
+  ];
+  const origin = (name) => cg.toolOriginFromInfo(registry.find((info) => info.name === name));
+  assert.deepEqual(origin("mcp__fabric__onelake"), { builtinMcpServer: "fabric", envelope: false, destructiveHint: false });
+  assert.deepEqual(origin("mcp__azure_devops__wit_create_work_item"), { builtinMcpServer: "azure-devops", envelope: false, destructiveHint: false });
+  assert.deepEqual(origin("mcp__fabric_sqlendpoint__run_query")?.builtinMcpServer, "fabric-sqlendpoint");
+  assert.deepEqual(origin("mcp__fabric"), { envelope: true, destructiveHint: false });
+  assert.equal(origin("mcp__fabric__create_item")?.builtinMcpServer, undefined);
+  const withOrigin = (event) => ({ ...event, coopToolOrigin: origin(event.toolName) });
+  assert.deepEqual(effectiveMutationTarget(withOrigin({ toolName: "mcp__fabric__onelake", input: { intent: "x", command: "onelake_delete-file", parameters: {} } })),
+    { outerTool: "mcp__fabric__onelake", innerTool: "onelake_delete-file", server: "fabric" }, "the Fabric router command is the operation");
+
+  // Through the real handler: a OneLake delete asks, a OneLake list does not.
+  const h = {};
+  coopGuardrails({ on: (ev, fn) => (h[ev] = fn), registerCommand: () => {}, exec: pi.exec, getAllTools: () => registry });
+  await h.session_start({}, ctx);
+  let asked = 0;
+  const ui = { notify: () => {}, confirm: async () => { asked++; return false; }, select: async (_t, options) => { asked++; return options[options.length - 1]; } };
+  const c = { ...ctx, ui };
+  assert.equal(blocked(await h.tool_call({ toolName: "mcp__fabric__onelake", input: { intent: "x", command: "onelake_delete-file", parameters: {} } }, c)), true);
+  assert.equal(asked, 1, "a deferred OneLake delete asks");
+  assert.equal(blocked(await h.tool_call({ toolName: "mcp__fabric__onelake", input: { intent: "x", command: "onelake_list-files", parameters: {} } }, c)), false);
+  assert.equal(asked, 1, "a deferred OneLake list does not ask");
+  assert.equal(blocked(await h.tool_call({ toolName: "mcp__azure_devops__wit_create_work_item", input: { title: "x" } }, c)), true);
+  assert.equal(asked, 2, "a deferred Azure DevOps create asks");
+  await h.session_start({}, ctx);
+});
+
 await t("#371: a write through any alias of the production unlock is refused outright", async () => {
   const dir = mkdtempSync(join(tmpdir(), "coop-unlock-alias-"));
   const profile = mkdtempSync(join(tmpdir(), "coop-unlock-profile-"));

@@ -6,6 +6,9 @@ import { resolve, isAbsolute } from "node:path";
 import { win32, posix } from "node:path";
 
 const ENV_KEY = /^(PI|COOP)_[A-Z0-9_]{1,80}$/;
+// pi-mcp-adapter reads this one without a PI_ prefix; coop sets it to keep every MCP
+// call in the adapter's gated `mcp` proxy (bin/coop.ps1, Build-CoopPiArgs).
+const ENV_EXTRA = new Set(["MCP_DIRECT_TOOLS"]);
 
 export class SpecError extends Error {}
 
@@ -35,7 +38,7 @@ export function parseSpec(raw) {
   }
   const env = {};
   for (const [key, value] of Object.entries(spec.env || {})) {
-    if (!ENV_KEY.test(key) || typeof value !== "string" || value.includes("\0")) throw new SpecError(`launch spec environment entry ${key} is not allowed`);
+    if (!(ENV_KEY.test(key) || ENV_EXTRA.has(key)) || typeof value !== "string" || value.includes("\0")) throw new SpecError(`launch spec environment entry ${key} is not allowed`);
     env[key] = value;
   }
   return {

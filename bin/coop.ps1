@@ -949,6 +949,11 @@ function Build-CoopPiArgs {
   # this, pi-mcp-adapter also merges a work repo's .mcp.json / .pi/mcp.json and
   # other tools' configs, so a repo could add a server or redefine a coop one.
   $env:PI_MCP_CONFIG_MODE = 'exclusive'
+  # pi-mcp-adapter 6+ on Pi 1.x also registers every MCP tool as a Pi deferred tool
+  # (`mcp__<server>__<tool>`) that codemode scripts can call directly, and hands each
+  # `mcp` call to it as a nested call. `__none__` registers none of them, so every
+  # MCP call stays one `{tool, args}` call to `mcp`, the shape coop's guardrails gate.
+  $env:MCP_DIRECT_TOOLS = '__none__'
   # This launch folder's own copy of it (Initialize-CoopLaunch), when written.
   if ($script:CoopMcpConfig -and (Test-Path -LiteralPath $script:CoopMcpConfig -PathType Leaf)) {
     $piArgs += @('--mcp-config', $script:CoopMcpConfig)
@@ -1237,6 +1242,7 @@ function Get-CoopLaunchEnvMap {
   if ($env:PI_CODING_AGENT_DIR) { $envMap['PI_CODING_AGENT_DIR'] = $env:PI_CODING_AGENT_DIR }
   if ($env:PI_SKIP_VERSION_CHECK) { $envMap['PI_SKIP_VERSION_CHECK'] = $env:PI_SKIP_VERSION_CHECK }
   if ($env:PI_MCP_CONFIG_MODE)    { $envMap['PI_MCP_CONFIG_MODE']    = $env:PI_MCP_CONFIG_MODE }
+  if ($env:MCP_DIRECT_TOOLS)      { $envMap['MCP_DIRECT_TOOLS']      = $env:MCP_DIRECT_TOOLS }
   if ($env:COOP_MCP_CONFIG)       { $envMap['COOP_MCP_CONFIG']       = $env:COOP_MCP_CONFIG }
   if ($env:PI_RADIUS_GATEWAY)     { $envMap['PI_RADIUS_GATEWAY']     = $env:PI_RADIUS_GATEWAY }
   if ($env:COOP_VIBES_DIR)      { $envMap['COOP_VIBES_DIR']      = $env:COOP_VIBES_DIR }
