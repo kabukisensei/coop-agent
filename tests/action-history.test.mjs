@@ -321,6 +321,7 @@ test("restore refuses: headless, a record-only line, an unknown id, a path outsi
   setSwitch(true);
   const g = load();
   await g.fileTool("write", "docs/h.md", "1\n");
+  await settled();
   await g.fileTool("write", "docs/h.md", "2\n");
   const [e] = await lines(2);
   const headless = { cwd: repo, hasUI: false, ui: { notify: (m, level) => g.notices.push({ m, level }) }, sessionManager: { getSessionId: () => "x" } };
