@@ -183,7 +183,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   anyway, so a Fabric OneLake delete through it still asks; and the generated
   `mcp-adapter.json` no longer writes, and now drops, the removed
   `settings.scriptMode` / `scriptSkill`, which made the adapter show a notice at
-  every start.
+  every start. The managed `mcp-adapter.json` also sets
+  `settings.allowScriptToolSave: false` (and drops saved `scriptTools`), so the
+  adapter's saved script tools cannot run outside coop-codemode, and
+  `settings.semanticSearch: false`, so tool search sends nothing to an outside
+  classifier model; the guardrail blocks `save-script` / `delete-script` and
+  `mcp__script__*` tools too. Adapter-registered tools are bound to their server
+  only from coop's npm install of the adapter (Windows paths and long hashed tool
+  names included), and the extension tree's lock carries Pi's undici 8.14.0
+  security override (scoped to undici 8, so `pi-mcp-adapter` keeps undici 6).
 - **Faster startup, per-turn standards loading, window open and streaming (no behavior changes).**
   Launch skips redundant `npm`, `python --version`, `pi --version`, `git remote` and
   Python helper spawns (combining the shared and per-folder MCP config writes into one
