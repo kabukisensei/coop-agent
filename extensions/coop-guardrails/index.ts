@@ -563,6 +563,12 @@ function ensureSessionGovernance(sessionCwd: string): SessionGovernance {
   return sessionGovernance;
 }
 
+function canonicalRepoPath(p: string): string {
+  let out = resolve(p);
+  try { out = (realpathSync.native || realpathSync)(out); } catch { /* non-existent path stays resolved */ }
+  return process.platform === "win32" ? out.toLowerCase() : out;
+}
+
 /** Resolve commit policy for exactly the repository whose local_path matches,
  *  using ONLY the trusted snapshot — the working tree is never re-read here.
  *  An unmatched repository receives conservative built-ins only; repository-
@@ -570,7 +576,8 @@ function ensureSessionGovernance(sessionCwd: string): SessionGovernance {
 export function commitPolicy(repoDir: string, governance?: SessionGovernance): RepoCommitPolicy {
   const snap = governance?.loaded ? governance : ensureSessionGovernance(repoDir);
   const result: RepoCommitPolicy = { allowed: [...DEFAULT_ALLOWED_GLOBS], denied: [] };
-  const hit = snap.entries.find((e) => e.path === resolve(repoDir));
+  const target = canonicalRepoPath(repoDir);
+  const hit = snap.entries.find((e) => canonicalRepoPath(e.path) === target);
   if (hit) {
     result.allowed.push(...hit.allowed);
     result.denied.push(...hit.denied);
