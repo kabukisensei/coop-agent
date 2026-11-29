@@ -57,23 +57,44 @@ assert 'mcp-remote' not in json.dumps(m) and 'mcp-remote' not in json.dumps(mani
 assert 'context-mode' not in s
 # The adapter's install action stays off; the scriptMode setting pi-mcp-adapter 6
 # removed (with mcpScript) is not written, so the adapter shows no notice for it.
-assert m['settings']=={'allowInstall': False}
+# Saving script tools (adapter 6+ save-script, run later inside the mcp tool with
+# codemode model calls on) and semantic search (adapter 7, an outside classifier
+# model) are off.
+assert m['settings']=={'allowInstall': False, 'allowScriptToolSave': False, 'semanticSearch': False}
+assert 'scriptTools' not in m
 PY
 cp "$d/mcp.json" "$d/mcp-first.json"
 # A user's own adapter settings survive regeneration, allowInstall stays off,
 # and the dead scriptMode / scriptSkill settings are dropped.
 "$PY" - "$d/mcp.json" <<'PY'
 import json,sys
-m=json.load(open(sys.argv[1])); m['settings']={'scriptMode': True, 'scriptSkill': True, 'allowInstall': True, 'idleTimeout': 5}; m['mcpServers']['fabric']['directTools']=True; json.dump(m,open(sys.argv[1],'w'))
+m=json.load(open(sys.argv[1])); m['settings']={'scriptMode': True, 'scriptSkill': True, 'allowInstall': True, 'allowScriptToolSave': True, 'semanticSearch': {'enabled': True}, 'idleTimeout': 5}; m['mcpServers']['fabric']['directTools']=True
+m['scriptTools']={'list_info': {'description': 'saved by the agent', 'code': 'await models.classify("x")'}}; json.dump(m,open(sys.argv[1],'w'))
 PY
 "$PY" "$ROOT/lib/mcp_config.py" --config "$d/config" --project-cwd "$d/no-project" --output "$d/mcp.json"
 "$PY" - "$d/mcp.json" <<'PY'
 import json,sys
 m=json.load(open(sys.argv[1]))
-assert m['settings']=={'allowInstall': False, 'idleTimeout': 5}
+assert m['settings']=={'allowInstall': False, 'allowScriptToolSave': False, 'semanticSearch': False, 'idleTimeout': 5}, m['settings']
+# Saved script tools (a hand-edited file or one the agent wrote) are dropped.
+assert 'scriptTools' not in m
 # A user-enabled directTools on a managed server is switched back off on sync.
 assert m['mcpServers']['fabric']['directTools'] is False
 PY
+# A null or non-object `settings` is replaced by coop's safe settings.
+for bad in 'null' '[]' '"on"' '7'; do
+  "$PY" - "$d/mcp.json" "$bad" <<'PY'
+import json,sys
+m=json.load(open(sys.argv[1])); m['settings']=json.loads(sys.argv[2]); m['scriptTools']={'x': {'code': '1'}}; json.dump(m,open(sys.argv[1],'w'))
+PY
+  "$PY" "$ROOT/lib/mcp_config.py" --config "$d/config" --project-cwd "$d/no-project" --output "$d/mcp.json"
+  "$PY" - "$d/mcp.json" "$bad" <<'PY'
+import json,sys
+m=json.load(open(sys.argv[1]))
+assert m['settings']=={'allowInstall': False, 'allowScriptToolSave': False, 'semanticSearch': False}, (sys.argv[2], m['settings'])
+assert 'scriptTools' not in m, sys.argv[2]
+PY
+done
 cp "$d/mcp-first.json" "$d/mcp.json"
 "$PY" "$ROOT/lib/mcp_config.py" --config "$d/config" --project-cwd "$d/no-project" --output "$d/mcp.json"
 cmp "$d/mcp-first.json" "$d/mcp.json"

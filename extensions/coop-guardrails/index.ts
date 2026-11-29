@@ -1592,9 +1592,46 @@ export function codemodeCallsDetails(details: any, failed = false): string[] {
 }
 export const codemodeCallsDetail = (details: any): string => codemodeCallsDetails(details).join("; ");
 
+/** True when a tool's source path is pi-mcp-adapter as `pi install` lays it out
+ * (`<agent dir>/npm/node_modules/pi-mcp-adapter`, the package directory itself
+ * or a file under it). Normalized like isCoopCodemode (resolved, symlinks
+ * followed, `/` separators, case-folded on Windows) and anchored at
+ * `npm/node_modules/`, so an untrusted extension in some other folder named
+ * `pi-mcp-adapter` (a repo's `.pi/extensions/pi-mcp-adapter`) is not taken for it. */
+export function isMcpAdapterSource(path: string, platform: string = process.platform): boolean {
+  if (!path || path.startsWith("builtin:")) return false;
+  // Follow symlinks through the deepest part of the path that exists, so a link
+  // posing as the install resolves to where it points even when the file named
+  // under it does not exist; what does not exist at all compares as written.
+  let r = resolve(path);
+  let rest = "";
+  for (;;) {
+    try { r = join(realpathSync(r), rest); break; } catch { /* walk up */ }
+    const up = dirname(r);
+    if (up === r) { r = join(r, rest); break; }
+    rest = rest ? join(basename(r), rest) : basename(r);
+    r = up;
+  }
+  r = r.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (platform === "win32") r = r.toLowerCase();
+  return /(?:^|\/)npm\/node_modules\/pi-mcp-adapter(?:\/|$)/.test(r);
+}
+
+/** True when `name` is a tool name inside the adapter namespace `namespace`
+ * (`mcp__<server>`): the full `mcp__<server>__<tool>`, or the 64-character form
+ * pi-mcp-adapter 7.0.1 gives a longer name (its first 55 characters, then `_` and
+ * 8 hex digits), which for a server name over 48 characters cuts into the
+ * namespace itself. */
+export function inMcpNamespace(name: string, namespace: string): boolean {
+  if (!namespace.startsWith("mcp__") || namespace.length <= 5) return false;
+  const prefix = `${namespace}__`;
+  if (name.startsWith(prefix) && name.length > prefix.length) return true;
+  return name.length === 64 && /_[0-9a-f]{8}$/.test(name) && prefix.startsWith(name.slice(0, 55));
+}
+
 /** A registered tool's origin, from its `pi.getAllTools()` entry. Only Pi itself
  * registers tools under the `builtin:mcp` source path. */
-export function toolOriginFromInfo(info: any): ToolOrigin | undefined {
+export function toolOriginFromInfo(info: any, platform: string = process.platform): ToolOrigin | undefined {
   if (!info || typeof info !== "object") return undefined;
   const path = String(info.sourceInfo?.path ?? "");
   const namespace = typeof info.namespace?.name === "string" ? info.namespace.name : "";
@@ -1609,8 +1646,7 @@ export function toolOriginFromInfo(info: any): ToolOrigin | undefined {
   // registered anyway, it is bound to its server like the built-in shape, so the
   // Fabric router, Warehouse SQL and per-server checks still apply.
   const name = typeof info.name === "string" ? info.name : "";
-  if (/[\\/]pi-mcp-adapter[\\/]/.test(path) && namespace.startsWith("mcp__") && namespace.length > 5
-    && name.startsWith(`${namespace}__`) && name.length > namespace.length + 2) {
+  if (isMcpAdapterSource(path, platform) && inMcpNamespace(name, namespace)) {
     return { builtinMcpServer: coopMcpServerName(namespace.slice(5)), envelope: false, destructiveHint };
   }
   // The envelope test reads the tool's own shape, not its install path, so a
@@ -3797,12 +3833,33 @@ const codemodeRule: Rule = {
 // adapter, where this hook never sees them, so no MCP mutation or Warehouse SQL
 // check could apply. Coop's generated MCP config turns it off; block it too in
 // case a project or user config turns it back on.
+// Adapter 6+ replaced it with saved script tools: mcp({ action: "save-script" })
+// writes a script into the MCP config and the script then runs as
+// `mcp__script__<name>` or mcp({ tool: "<name>" }) in Pi's codemode with model
+// calls on, outside coop-codemode, the codemode rule and its audit. Coop's
+// generated config turns saving off (allowScriptToolSave: false) and drops saved
+// scripts; block saving, deleting and the script tools here too.
+const SCRIPT_TOOL_ACTIONS = new Set(["save-script", "delete-script"]);
+const isScriptTool = (tool: string) => tool === "mcp__script" || tool.startsWith("mcp__script__");
+const mcpScriptAction = (call: Call) => call.tool === "mcp"
+  && SCRIPT_TOOL_ACTIONS.has(String(call.event?.input?.action ?? "").trim().toLowerCase());
+const mcpScriptServer = (call: Call) => call.tool === "mcp"
+  && String(call.event?.input?.server ?? "").trim().toLowerCase() === "mcp__script";
 const mcpScriptRule: Rule = {
   id: "mcp-script",
-  applies: (call) => call.tool === "mcpScript",
-  check: ({ ctx }) => {
-    audit({ cwd: ctx.cwd, kind: "mcp-confirm", tool: "mcpScript", decision: "blocked", label: "MCP script", detail: "script-mode" });
-    return block("coop guardrails: blocked mcpScript. Its MCP calls run inside the adapter where coop's read-only MCP checks cannot see them. Call MCP tools one at a time with the mcp tool instead.");
+  applies: (call) => call.tool === "mcpScript" || isScriptTool(call.tool) || mcpScriptAction(call) || mcpScriptServer(call),
+  check: ({ ctx, tool, event }) => {
+    if (tool === "mcpScript") {
+      audit({ cwd: ctx.cwd, kind: "mcp-confirm", tool: "mcpScript", decision: "blocked", label: "MCP script", detail: "script-mode" });
+      return block("coop guardrails: blocked mcpScript. Its MCP calls run inside the adapter where coop's read-only MCP checks cannot see them. Call MCP tools one at a time with the mcp tool instead.");
+    }
+    const action = String(event?.input?.action ?? "").trim().toLowerCase();
+    if (tool === "mcp" && SCRIPT_TOOL_ACTIONS.has(action)) {
+      audit({ cwd: ctx.cwd, kind: "mcp-confirm", tool: "mcp", decision: "blocked", label: "MCP script tool", detail: action });
+      return block(`coop guardrails: blocked mcp ${action}. Saved MCP script tools run outside coop's codemode and its checks. Call MCP tools one at a time with the mcp tool instead.`);
+    }
+    audit({ cwd: ctx.cwd, kind: "mcp-confirm", tool: tool.slice(0, 80), decision: "blocked", label: "MCP script tool", detail: "script-tool" });
+    return block("coop guardrails: blocked an MCP script tool. Saved scripts run outside coop's codemode and its checks. Call MCP tools one at a time with the mcp tool instead.");
   },
 };
 
