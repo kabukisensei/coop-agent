@@ -255,5 +255,84 @@ await check("a live SQL row: labelled Live SQL with environment, class, objects 
   assert.ok(live.id && older.id);
 });
 
+// --- Round 2 (Neon's review) ------------------------------------------------------
+/** A repository with live rows, and the pane mounted on its History view. */
+async function mountLive(name, rows, extra = {}) {
+  const r = join(root, name);
+  mkdirSync(r, { recursive: true });
+  spawnSync("git", ["init", "-q", r]);
+  let t = Date.now() - 60_000;
+  for (const row of rows) await lib.recordLiveSql({ cwd: r, tool: "fabric-sqlendpoint/execute_query", environment: "dev", target: "DevWH", statementClass: "UPDATE", objects: ["dbo.T"], env, now: new Date(t += 1000), ...row });
+  const dom = liveDom.installLiveDom();
+  const box = new liveDom.FakeElement("div");
+  dom.body.append(box);
+  const coop = {
+    changes: async () => ({ success: true, data: { repos: [{ id: "", label: name, rel: "" }], current: "", repo: true, files: [], drafts: [], draftsDir: "" } }),
+    changeDiff: async () => ({ success: true, data: { diff: "" } }),
+    history: async () => view.historyRows(r, { on: true, env }),
+    historyDiff: async (id) => view.historyDiff(r, id, { on: true, env }),
+    copy: async () => ({ success: true }),
+    ...extra,
+  };
+  mountChanges(box, {}, { coop, cwd: () => r, setPrompt: () => {}, getPrompt: () => "", commentsOn: () => true, historyOn: () => true, historyRegistered: () => true });
+  await dom.settle();
+  dom.click(box.querySelector(".change-views").querySelectorAll("button")[1]);
+  await dom.settle();
+  return { box, dom };
+}
+const byTitle = (box, title) => box.querySelectorAll("button").find((b) => b.getAttribute("title") === title);
+
+await check("typing in Find or switching Side by side never blanks an open live SQL statement; the diff toolbar is hidden for it", async () => {
+  const sql = "UPDATE dbo.T SET a = 1;";
+  const { box, dom } = await mountLive("live-toolbar", [{ sql }]);
+  assert.equal(box.querySelector(".live-statement").textContent, sql);
+  const search = box.querySelectorAll("input").find((i) => i.getAttribute("type") === "search");
+  assert.equal(search.parentNode.hidden, true, "the find / Side by side toolbar is hidden");
+  search.value = "dbo";
+  dom.fire(search, "input");
+  dom.click(byTitle(box, "Show the diff as one column or side by side"));
+  await dom.settle();
+  assert.ok(box.querySelector(".live-statement"), "the statement is still shown");
+  assert.equal(box.querySelector(".live-statement").textContent, sql);
+});
+
+await check("Copy says Copy failed when the copy is refused, and a second click does not leave the first reset timer running", async () => {
+  const timers = [];
+  const cleared = [];
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const { box, dom } = await mountLive("live-copy", [{ sql: "UPDATE dbo.T SET a = 2;" }], { copy: async () => { throw new Error("IPC gone"); } });
+  globalThis.setTimeout = (fn, ms) => { const h = { fn, ms }; timers.push(h); return h; };
+  globalThis.clearTimeout = (h) => { cleared.push(h); };
+  try {
+    const copy = box.querySelector(".change-copy");
+    dom.click(copy);
+    await dom.settle();
+    assert.equal(copy.textContent, "Copy failed");
+    dom.click(copy);
+    await dom.settle();
+    assert.ok(cleared.includes(timers[0]), "the first reset timer was cleared");
+  } finally { globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear; }
+});
+
+await check("HTML-like characters in a statement and its objects stay text; excluded and error live rows say so", async () => {
+  const sql = "UPDATE [dbo].[<img src=x onerror=alert(1)>] SET a = '</pre><script>x()</script>';";
+  const { box, dom } = await mountLive("live-html", [
+    { sql: "ALTER LOGIN app WITH PASSWORD = 'Sup3r-s3cret!'", isError: true },
+    { sql, objects: ["[dbo].[<img src=x onerror=alert(1)>]"] },
+  ]);
+  const rows = box.querySelectorAll(".history-row");
+  assert.match(rows[0].textContent, /\[dbo\]\.\[<img src=x onerror=alert\(1\)>\]/);
+  assert.equal(box.querySelectorAll("img").length + box.querySelectorAll("script").length, 0, "no element made from the text");
+  assert.equal(box.querySelector(".live-statement").textContent, sql);
+  assert.match(rows[1].textContent, /error$/);
+  dom.click(rows[1]);
+  await dom.settle();
+  assert.equal(box.querySelector(".live-statement"), null);
+  assert.match(box.querySelector(".change-diff").textContent, /statement was not kept \(secret-looking text\)/);
+  assert.equal(box.querySelector(".change-copy"), null, "nothing to copy");
+  assert.ok(!box.textContent.includes("Sup3r"));
+});
+
 if (failed) { console.log(`  ✗ ${failed} change history pane test(s) FAILED`); process.exit(1); }
 console.log(`  ${n} change history pane tests passed`);

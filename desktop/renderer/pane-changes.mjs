@@ -343,7 +343,7 @@ export function reviewPrompt(comments) {
 export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, commentsOn: isCommentsOn, historyOn: isHistoryOn, historyRegistered: isHistoryRegistered }) {
   // `model` is the parsed diff, parsed once when the diff arrives; `ticket` names
   // the latest diff request, so a late answer for an earlier one is dropped.
-  const state = { files: [], drafts: [], draftsDir: "", selected: "", mode: "unified", query: "", active: 0, matches: [], diff: null, loading: false, repos: [], repo: null, comments: [], anchor: null, model: null, nextComment: 1, ticket: 0, lastBatch: [], lastPrompt: "" };
+  const state = { files: [], drafts: [], draftsDir: "", selected: "", mode: "unified", query: "", active: 0, matches: [], diff: null, loading: false, repos: [], repo: null, comments: [], anchor: null, model: null, nextComment: 1, ticket: 0, lastBatch: [], lastPrompt: "", live: false };
   // Diff review comments (CW3): read at every use, so a Settings change applies at once.
   const reviewing = () => { try { return typeof isCommentsOn === "function" && isCommentsOn() === true; } catch { return false; } };
   // Change history (CW2): a History view beside "Uncommitted", only while the switch is on.
@@ -459,13 +459,17 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     fill(diffBox, el("div", { class: "working" }, el("span", { class: "spinner" }), el("span", { text: "Reading the statement" })));
     const result = await coop.historyDiff(id);
     if (ticket !== state.ticket || state.selected !== `history:${id}`) return;
-    state.diff = null; state.model = null; count.textContent = "";
+    // A statement is not a diff: the find and Side by side toolbar goes while it shows.
+    state.diff = null; state.model = null; state.live = true; count.textContent = ""; toolbar.hidden = true;
     const data = result && result.success ? result.data || {} : { error: (result && result.error) || "Could not read that change." };
     if (typeof data.statement !== "string") { fill(diffBox, el("p", { class: "pane-empty", text: data.error || "Its statement was not kept." })); return; }
+    let reset = null;
     const copy = el("button", { type: "button", class: "btn change-copy", title: "Copy the statement", onclick: async () => {
-      const done = typeof coop.copy === "function" ? await coop.copy(data.statement) : null;
+      let done = null;
+      try { done = typeof coop.copy === "function" ? await coop.copy(data.statement) : null; } catch { done = null; }
       copy.textContent = done && done.success ? "Copied" : "Copy failed";
-      setTimeout(() => { copy.textContent = "Copy"; }, 1400);
+      clearTimeout(reset);
+      reset = setTimeout(() => { copy.textContent = "Copy"; }, 1400);
     } }, "Copy");
     fill(fileHead, el("code", { text: head }), copy, note);
     fill(diffBox, el("pre", { class: "live-statement" }, el("code", { text: data.statement })));
@@ -520,6 +524,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
   // The diff to show (null: none), parsed once here.
   function setDiff(diff) {
     state.diff = diff;
+    state.live = false; toolbar.hidden = false;
     const readable = Boolean(diff) && !diff.binary && !diff.tooLarge && !diff.gone && !diff.error;
     state.model = readable ? diffModel(diff.diff || "") : null;
   }
@@ -532,6 +537,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
   }
 
   function renderDiffView(scroll = false) {
+    if (state.live) return; // a live SQL statement stays as it is
     if (!state.diff) { fill(diffBox); count.textContent = ""; renderReviewBar(); return; }
     const result = state.diff;
     if (result.binary || result.tooLarge || result.gone || result.error) {
