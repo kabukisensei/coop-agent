@@ -512,6 +512,62 @@ try {
   if ($script:badFetched -or -not $badOut.Contains('could not fetch from origin')) { Ko 'an unreachable origin warns and continues with the local tags' "$($script:badFetched) / $badOut" }
   else { Ok 'unreachable origin: --check warns and reads the releases already on the machine' }
   if (-not $updatePs.Contains('$null = Invoke-CoopRepoFetchOrigin') -or ($updatePs.IndexOf('$null = Invoke-CoopRepoFetchOrigin') -gt $updatePs.IndexOf('$repoCheck = Get-CoopRepoCheckLine'))) { Ko 'update.ps1 --check must fetch (Invoke-CoopRepoFetchOrigin) before the repo line' } else { Ok 'update.ps1 --check fetches before the repo line' }
+  # 13d. --check reads the TARGET release's pins (Get-CoopFleetPlanAtRelease, #618):
+  #      a clone behind a release whose manifest changed one pin forecasts drift
+  #      for that pin only, from `git show` on the tag; HEAD and the tracked files
+  #      stay put, the manifest readers point back at the checkout's own manifest
+  #      afterwards, and a tag without a manifest gives $null (the caller then says
+  #      it shows the current pins).
+  function New-FixtureManifest([string]$Pi, [string]$B) {
+    return '{"schema_version":1,"pi":{"package":"@earendil-works/pi-coding-agent","version":"' + $Pi + '"},"extensions":{},"python_tools":{"tool-a":"1.0.0","tool-b":"' + $B + '","ms-fabric-cli":"0.5.0"},"npm_tools":{"@microsoft/powerbi-report-authoring-cli":"3.0.0"}}' + "`n"
+  }
+  $pinOrigin = Join-Path $t 'pins-origin.git'
+  $pinSeed = Join-Path $t 'pins-seed'
+  Invoke-FixtureGit @('init', '-q', '--bare', $pinOrigin)
+  Invoke-FixtureGit @('-C', $pinOrigin, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+  Invoke-FixtureGit @('init', '-q', $pinSeed)
+  Invoke-FixtureGit @('-C', $pinSeed, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+  Add-FixtureCommit $pinSeed 'p0' 'README'
+  Invoke-FixtureGit @('-C', $pinSeed, 'tag', 'v0.0.9')  # a release-shaped tag with no manifest at all
+  New-Item -ItemType Directory -Force -Path (Join-Path $pinSeed 'config') | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $pinSeed 'config\release-manifest.json'), (New-FixtureManifest '1.5.2' '2.0.0'))
+  Invoke-FixtureGit @('-C', $pinSeed, 'add', 'config')
+  Add-FixtureCommit $pinSeed 'p1' 'f1' '0.1.0'; Invoke-FixtureGit @('-C', $pinSeed, 'tag', '-a', 'v0.1.0', '-m', 'v0.1.0')
+  [System.IO.File]::WriteAllText((Join-Path $pinSeed 'config\release-manifest.json'), (New-FixtureManifest '1.7.0' '2.1.0'))
+  Invoke-FixtureGit @('-C', $pinSeed, 'add', 'config')
+  Add-FixtureCommit $pinSeed 'p2' 'f2' '0.2.0'; Invoke-FixtureGit @('-C', $pinSeed, 'tag', '-a', 'v0.2.0', '-m', 'v0.2.0')
+  Invoke-FixtureGit @('-C', $pinSeed, 'push', '-q', $pinOrigin, 'main', '--tags')
+  $null = New-FixtureClone 'pins-behind' @() $pinOrigin
+  Invoke-FixtureGit @('-C', $script:CoopRoot, 'reset', '-q', '--hard', 'v0.1.0')
+  $pinsAt = Get-At
+  $pinsCheck = Get-CoopRepoCheckLine
+  $priorManifestPath = $script:CoopReleaseManifest
+  $priorManifestEnv = $env:COOP_RELEASE_MANIFEST
+  $targetPlan = Get-CoopFleetPlanAtRelease -Tag $pinsCheck.Target
+  $noManifestPlan = Get-CoopFleetPlanAtRelease -Tag 'v0.0.9'
+  $noTagPlan = Get-CoopFleetPlanAtRelease -Tag 'v9.9.9'
+  # The checkout's own manifest at v0.1.0 is what $PLAN would read before the move.
+  $env:COOP_RELEASE_MANIFEST = Join-Path $script:CoopRoot 'config\release-manifest.json'
+  $script:CoopReleaseManifest = $env:COOP_RELEASE_MANIFEST
+  $currentPlan = Get-CoopFleetPlan
+  $script:CoopReleaseManifest = $priorManifestPath
+  if ($null -eq $priorManifestEnv) { Remove-Item Env:\COOP_RELEASE_MANIFEST -ErrorAction SilentlyContinue } else { $env:COOP_RELEASE_MANIFEST = $priorManifestEnv }
+  $pinsAfter = Get-At
+  $pinsStatus = (Get-FixtureGit @('-C', $script:CoopRoot, 'status', '--porcelain'))
+  $targetB = @($targetPlan.PythonTools | Where-Object { $_.Name -ceq 'tool-b' })
+  $targetA = @($targetPlan.PythonTools | Where-Object { $_.Name -ceq 'tool-a' })
+  $currentB = @($currentPlan.PythonTools | Where-Object { $_.Name -ceq 'tool-b' })
+  if ($pinsCheck.Target -cne 'v0.2.0' -or $pinsCheck.Line -cne 'v0.1.0  would move to release v0.2.0') { Ko 'check line: Target names the release the repo row forecasts' "$($pinsCheck.Target) / $($pinsCheck.Line)" }
+  elseif ($null -eq $targetPlan -or $targetPlan.PiPin -cne '1.7.0' -or $targetB.Count -ne 1 -or $targetB[0].Pin -cne '2.1.0' -or $targetA.Count -ne 1 -or $targetA[0].Pin -cne '1.0.0') { Ko 'the target plan carries the release v0.2.0 pins (pi 1.7.0, tool-b 2.1.0, tool-a 1.0.0)' ($targetPlan | Out-String) }
+  elseif ($currentPlan.PiPin -cne '1.5.2' -or $currentB[0].Pin -cne '2.0.0') { Ko 'fixture: the checkout manifest at v0.1.0 pins pi 1.5.2 and tool-b 2.0.0' ($currentPlan | Out-String) }
+  elseif ((Coop-ManifestStatus -Installed '1.5.2' -Expected $targetPlan.PiPin) -ceq (Coop-ManifestStatus -Installed '1.5.2' -Expected '1.5.2')) { Ko 'an installed pi 1.5.2 must read as drift against the target pin 1.7.0' }
+  elseif ((Coop-ManifestStatus -Installed '1.0.0' -Expected $targetA[0].Pin) -cne (Coop-ManifestStatus -Installed '1.0.0' -Expected '1.0.0')) { Ko 'the unchanged pin tool-a 1.0.0 must still read as matched against the target' }
+  elseif ($null -ne $noManifestPlan -or $null -ne $noTagPlan) { Ko 'a tag with no manifest, or no such tag, gives $null (the caller shows the current pins)' }
+  elseif ($pinsAt -ne $pinsAfter -or $pinsStatus) { Ko 'reading the target manifest must move nothing and dirty nothing' "$pinsAt / $pinsAfter / $pinsStatus" }
+  elseif ($script:CoopReleaseManifest -cne $priorManifestPath -or $env:COOP_RELEASE_MANIFEST -cne $priorManifestEnv) { Ko 'the manifest readers must point back at the checkout manifest afterwards' "$($script:CoopReleaseManifest) / $($env:COOP_RELEASE_MANIFEST)" }
+  else { Ok '--check reads the target release pins from the tag: drift only for the changed pin, nothing moved, readers restored' }
+  if (-not $updatePs.Contains('$targetPlan = Get-CoopFleetPlanAtRelease -Tag $repoCheck.Target') -or -not $updatePs.Contains('$checkPlan = $targetPlan') -or ($updatePs.IndexOf('Get-CoopFleetPlanAtRelease') -gt $updatePs.IndexOf('$piExp = $checkPlan.PiPin'))) { Ko 'update.ps1 --check must render the target release plan (Get-CoopFleetPlanAtRelease) when the repo row forecasts a move' } else { Ok 'update.ps1 --check renders the target release plan when the repo row forecasts a move' }
+
   $doctorPs = [System.IO.File]::ReadAllText((Join-Path (Join-Path $root 'scripts') 'doctor.ps1'))
   if (-not $doctorPs.Contains('$repoRow = Get-CoopRepoDoctorRow') -or -not $doctorPs.Contains('if ($repoRow.Level -ceq ''ok'') { D-Ok $repoRow.Message } else { D-Warn $repoRow.Message $repoRow.Hint }')) { Ko 'doctor.ps1 must dispatch Get-CoopRepoDoctorRow: ok, else warn with the hint' }
   else { Ok 'doctor.ps1 dispatches the shared repo row' }

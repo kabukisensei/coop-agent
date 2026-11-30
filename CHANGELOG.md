@@ -5,6 +5,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **`coop update --check` previews the target release's tool pins.** When the repo
+  row forecasts a move to a newer release, the expected column now comes from that
+  release's manifest (read from the tag with `git show`, nothing moved), so a tool
+  the update would change shows as drift instead of "matched" against the checkout
+  the update is about to leave; an `expected pins` line names the release. When the
+  checkout stays put the current pins are compared as before, and when the tag's
+  manifest cannot be read the table says it shows the current pins. (#618)
+
 ## [0.43.1] — 2026-11-30
 
 ### Changed
