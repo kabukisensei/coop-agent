@@ -612,7 +612,7 @@ try {
     Invoke-FixtureGit @('-C', $runSeed, 'add', '-A')
     Add-FixtureCommit $runSeed 'r2' 'f2' '0.2.0'; Invoke-FixtureGit @('-C', $runSeed, 'tag', '-a', 'v0.2.0', '-m', 'v0.2.0')
     # Tags that are not release-shaped (no forecast names them), each on a side commit.
-    $junk = [ordered]@{ 'junk-ws' = " `n"; 'junk-null' = "null`n"; 'junk-array' = "[]`n"; 'junk-empty' = "{}`n"; 'junk-scalar' = "42`n"; 'junk-nopi' = "{`"schema_version`":1}`n" }
+    $junk = [ordered]@{ 'junk-ws' = " `n"; 'junk-null' = "null`n"; 'junk-array' = "[]`n"; 'junk-empty' = "{}`n"; 'junk-scalar' = "42`n"; 'junk-nopi' = "{`"schema_version`":1}`n"; 'junk-nullschema' = "{`"schema_version`":null,`"pi`":{`"version`":`"1.0.0`"}}`n"; 'junk-wsversion' = "{`"schema_version`":1,`"pi`":{`"version`":`"   `"}}`n" }
     foreach ($name in @($junk.Keys)) {
       Invoke-FixtureGit @('-C', $runSeed, 'checkout', '-q', '--detach', 'v0.2.0')
       [System.IO.File]::WriteAllText($runManifest, $junk[$name])

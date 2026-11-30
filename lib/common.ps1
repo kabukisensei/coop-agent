@@ -3920,10 +3920,10 @@ function Get-CoopFleetPlanAtRelease {
   $text = (New-Object System.Text.UTF8Encoding $false).GetString($bytes, $skip, $bytes.Length - $skip)
   # Whitespace, `null`, `[]`, `{}` or any other JSON that is not a manifest object
   # parses without an error but would give an EMPTY plan ("expected ?" rows):
-  # only a manifest (schema_version and pi.version) counts.
+  # only a manifest (a non-null schema_version and a non-blank pi.version) counts.
   try { $doc = $text | ConvertFrom-Json -ErrorAction Stop } catch { return $null }
-  if ($doc -isnot [System.Management.Automation.PSCustomObject] -or $null -eq $doc.PSObject.Properties['schema_version'] -or $null -eq $doc.PSObject.Properties['pi']) { return $null }
-  if ($doc.pi -isnot [System.Management.Automation.PSCustomObject] -or $null -eq $doc.pi.PSObject.Properties['version'] -or -not [string]$doc.pi.version) { return $null }
+  if ($doc -isnot [System.Management.Automation.PSCustomObject] -or $null -eq $doc.PSObject.Properties['schema_version'] -or $null -eq $doc.schema_version -or $null -eq $doc.PSObject.Properties['pi']) { return $null }
+  if ($doc.pi -isnot [System.Management.Automation.PSCustomObject] -or $null -eq $doc.pi.PSObject.Properties['version'] -or [string]::IsNullOrWhiteSpace([string]$doc.pi.version)) { return $null }
   $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('coop-manifest-' + [System.IO.Path]::GetRandomFileName() + '.json')
   $priorManifest = $script:CoopReleaseManifest
   $priorEnv = $env:COOP_RELEASE_MANIFEST
