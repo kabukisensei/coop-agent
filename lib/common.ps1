@@ -3862,17 +3862,52 @@ function Write-CoopRepoStranded {
 # The repo line of `coop update --check` (#107), as @{ Line; Hint } (Hint '' when
 # none): what step 1 would do to this checkout. Local only, no fetch, so --check
 # still changes nothing.
+# `Target` is the release tag step 1 would move to ('' when the checkout stays
+# where it is), so --check can read THAT release's pins (#618).
 function Get-CoopRepoCheckLine {
   $ErrorActionPreference = 'Continue'
   if (-not (Test-Have 'git') -or -not (Test-CoopGitCheckout $script:CoopRoot)) {
-    return @{ Line = 'not a git checkout: coop update never moves it'; Hint = '' }
+    return @{ Line = 'not a git checkout: coop update never moves it'; Hint = ''; Target = '' }
   }
   $at = Get-CoopRepoDescribe; if (-not $at) { $at = 'checkout' }
   $next = Get-CoopRepoNextRelease
-  if ($next) { return @{ Line = "$at  would move to release $next"; Hint = '' } }
+  if ($next) { return @{ Line = "$at  would move to release $next"; Hint = ''; Target = $next } }
   $s = Get-CoopRepoStranded
-  if ($null -ne $s) { return @{ Line = $s.Message; Hint = $s.Hint } }
-  return @{ Line = "$at  no newer release"; Hint = '' }
+  if ($null -ne $s) { return @{ Line = $s.Message; Hint = $s.Hint; Target = '' } }
+  return @{ Line = "$at  no newer release"; Hint = ''; Target = '' }
+}
+
+# The fleet plan a release's manifest describes, read from the tag with `git show`
+# (HEAD, the index and every tracked file stay untouched): for `coop update
+# --check`, whose repo row forecasts a move to that release, so the expected tool
+# pins are the ones the real update converges to after it moves (#618; the update
+# itself re-reads the plan after step 1, #280). $null when the tag's manifest cannot
+# be read or parsed; the caller then says it is showing the current pins.
+function Get-CoopFleetPlanAtRelease {
+  param([Parameter(Mandatory = $true)][string]$Tag, [switch]$Edge, [switch]$NoFabric)
+  $ErrorActionPreference = 'Continue'
+  if (-not $Tag -or -not (Test-Have 'git') -or -not (Test-CoopGitCheckout $script:CoopRoot)) { return $null }
+  $shown = @(& git -C $script:CoopRoot show "refs/tags/${Tag}:config/release-manifest.json" 2>$null)
+  if ($LASTEXITCODE -ne 0 -or $shown.Count -eq 0) { return $null }
+  $text = ($shown | Out-String)
+  try { $null = $text | ConvertFrom-Json -ErrorAction Stop } catch { return $null }
+  $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('coop-manifest-' + [System.IO.Path]::GetRandomFileName() + '.json')
+  $priorManifest = $script:CoopReleaseManifest
+  $priorEnv = $env:COOP_RELEASE_MANIFEST
+  try {
+    [System.IO.File]::WriteAllText($tmp, $text)
+    # The manifest readers (Coop-ManifestGet and friends) read $script:CoopReleaseManifest
+    # on every call: point them at the tag's copy for this one plan, then put it back.
+    $script:CoopReleaseManifest = $tmp
+    $env:COOP_RELEASE_MANIFEST = $tmp
+    return (Get-CoopFleetPlan -Edge:$Edge -NoFabric:$NoFabric)
+  } catch {
+    return $null
+  } finally {
+    $script:CoopReleaseManifest = $priorManifest
+    if ($null -eq $priorEnv) { Remove-Item Env:\COOP_RELEASE_MANIFEST -ErrorAction SilentlyContinue } else { $env:COOP_RELEASE_MANIFEST = $priorEnv }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+  }
 }
 
 # The doctor's "coop-agent repository" row for a git checkout, as

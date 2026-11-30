@@ -156,22 +156,38 @@ if ($CHECK) {
   $repoCheck = Get-CoopRepoCheckLine
   Write-Output ('  {0,-32} {1}' -f 'repo (coop-agent)', $repoCheck.Line)
   if ($repoCheck.Hint) { Write-Output ('  {0,-32} {1}' -f '', $repoCheck.Hint) }
+  # When the repo row forecasts a move, the real update converges the tools to
+  # THAT release's pins (it re-reads the plan after step 1, #280), so the expected
+  # column must come from that release's manifest, read from the tag without moving
+  # anything; otherwise every tool shows "matched" against the checkout the update is
+  # about to leave (#618). When the manifest at the tag cannot be read, the table
+  # says it shows the current pins instead of passing them off as the target's.
+  $checkPlan = $PLAN
+  if ($repoCheck.Target) {
+    $targetPlan = Get-CoopFleetPlanAtRelease -Tag $repoCheck.Target -Edge:$EDGE -NoFabric:$NO_FABRIC
+    if ($null -ne $targetPlan) {
+      $checkPlan = $targetPlan
+      Write-Output ('  {0,-32} {1}' -f 'expected pins', "release $($repoCheck.Target) (the release this update would move to)")
+    } else {
+      Write-Output ('  {0,-32} {1}' -f 'expected pins', "this checkout (v$($script:CoopVersion)); the manifest of release $($repoCheck.Target) could not be read, so the update may change more than shown")
+    }
+  }
   $piCur = if (Test-Have 'pi') { $v = Get-CoopPiVersion; if ($v) { $v } else { '?' } } else { 'not installed' }
-  $piExp = $PLAN.PiPin; if (-not $piExp) { $piExp = '?' }
+  $piExp = $checkPlan.PiPin; if (-not $piExp) { $piExp = '?' }
   # The version-table rows go to STDOUT (Write-Output), so
   # `coop update --check > versions.txt` captures the table; status lines are stderr.
-  Write-Output ('  {0,-32} current {1,-13} expected {2,-13} status {3}' -f "pi ($($PLAN.PiPackage))", $piCur, $piExp, (Coop-ManifestStatus -Installed $piCur -Expected $piExp))
+  Write-Output ('  {0,-32} current {1,-13} expected {2,-13} status {3}' -f "pi ($($checkPlan.PiPackage))", $piCur, $piExp, (Coop-ManifestStatus -Installed $piCur -Expected $piExp))
   # The same probes the convergence units use (Get-CoopPipxToolVersion from one
   # `pipx list`, Get-CoopNpmToolVersion from `npm ls -g`).
   $pipxList = if (Test-CoopPipxAvailable) { Get-CoopPipxOutput @('list') } else { '' }
-  $checkTools = @($PLAN.PythonTools); if ($PLAN.Fabric) { $checkTools += $PLAN.Fabric }
+  $checkTools = @($checkPlan.PythonTools); if ($checkPlan.Fabric) { $checkTools += $checkPlan.Fabric }
   foreach ($tool in $checkTools) {
     $tv = $tool.Pin; if (-not $tv) { $tv = '?' }
     $cur = Get-CoopPipxToolVersion -Package $tool.Name -ListText $pipxList
     if (-not $cur) { $cur = 'not installed' }
     Write-Output ('  {0,-32} current {1,-13} expected {2,-13} status {3}' -f $tool.Name, $cur, $tv, (Coop-ManifestStatus -Installed $cur -Expected $tv))
   }
-  foreach ($tool in $PLAN.NpmTools) {
+  foreach ($tool in $checkPlan.NpmTools) {
     $tv = $tool.Pin; if (-not $tv) { $tv = '?' }
     $cur = Get-CoopNpmToolVersion $tool.Name
     if (-not $cur) { $cur = 'not installed' }
