@@ -1,0 +1,376 @@
+// Change history (CW2): live SQL writes, run against the real code paths: the
+// REAL coop-guardrails handlers (bundled) with Warehouse SQL calls through
+// tool_call and tool_result, the store (lib/action-history.mjs), its live day
+// folders and their retention, and the window's read path
+// (desktop/lib/history-view.mjs).
+//   COOP_TEST_DIST=<bundled extensions> node --test tests/action-history-live.test.mjs
+import { test } from "node:test";
+import { strict as assert } from "node:assert";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const root = realpathSync(mkdtempSync(join(tmpdir(), "coop-cw2-live-")));
+const HOME = join(root, "home");
+const AGENT = join(root, "agent");
+Object.assign(process.env, { HOME, USERPROFILE: HOME, COOP_DIR: HOME, PI_CODING_AGENT_DIR: AGENT, COOP_ROOT: ROOT });
+delete process.env.COOP_NO_GUARDRAILS;
+delete process.env.COOP_MCP_CONFIG;
+mkdirSync(join(HOME, ".coop"), { recursive: true });
+mkdirSync(AGENT, { recursive: true });
+const PROFILE = join(HOME, ".coop");
+const HISTORY = join(PROFILE, "history");
+const CONFIG = join(PROFILE, "config");
+const AUDIT = join(AGENT, "guardrails-audit.jsonl");
+const MANAGED = join(AGENT, "mcp-adapter.json");
+
+const lib = await import(pathToFileURL(join(ROOT, "lib", "action-history.mjs")).href);
+const view = await import(pathToFileURL(join(ROOT, "desktop", "lib", "history-view.mjs")).href);
+const cg = await import(pathToFileURL(`${process.env.COOP_TEST_DIST}/coop-guardrails.mjs`).href);
+
+const repo = join(root, "client");
+mkdirSync(repo, { recursive: true });
+spawnSync("git", ["init", "-q", repo]);
+
+const setConfig = (data) => writeFileSync(CONFIG, JSON.stringify(data));
+const setSwitch = (on, extra = {}) => setConfig({ features: { history: on }, ...extra });
+/** coop's managed Warehouse entry: dev (or another environment), named DevWH. */
+const managed = (environment = "dev") => writeFileSync(MANAGED, JSON.stringify({
+  mcpServers: { "fabric-sqlendpoint": { _coop_target: { environment, item_name: "DevWH" } } },
+  _coop: { managed_servers: ["fabric-sqlendpoint"] },
+}));
+const store = () => lib.storeFor(repo).store;
+const reset = () => { rmSync(HISTORY, { recursive: true, force: true }); rmSync(AUDIT, { force: true }); };
+const all = async () => { await cg.historySettled(); return lib.readEntries(store(), { limit: Infinity }); };
+const sqlCall = (query) => ({ server: "fabric-sqlendpoint", tool: "execute_query", args: JSON.stringify({ query }) });
+
+/** A fresh guardrails instance. `pick`: what a select dialog answers ("once", "session", "decline"). */
+function load({ pick = "once", confirm = true, hasUI = true } = {}) {
+  const handlers = {};
+  const commands = {};
+  const notices = [];
+  let asked = 0;
+  const pi = { on: (ev, h) => { handlers[ev] = h; }, registerCommand: (name, spec) => { commands[name] = spec; }, exec: async () => ({ stdout: "", stderr: "", code: 0 }) };
+  cg.default(pi);
+  const ui = {
+    confirm: async () => { asked++; return confirm; },
+    select: async (_t, options) => { asked++; return pick === "session" ? options[1] : pick === "decline" ? options[2] : options[0]; },
+    input: async () => undefined,
+    notify: (m, level) => notices.push({ m, level }),
+  };
+  const ctx = { cwd: repo, hasUI, ui: hasUI ? ui : { notify: ui.notify }, sessionManager: { getSessionId: () => "sess-live" } };
+  let n = 0;
+  async function sql(query, { isError = false } = {}) {
+    const toolCallId = `live-${++n}-${Math.random().toString(16).slice(2, 8)}`;
+    const input = sqlCall(query);
+    const decision = await handlers.tool_call({ type: "tool_call", toolName: "mcp", toolCallId, input }, ctx);
+    if (decision && decision.block) return { blocked: true, decision };
+    await handlers.tool_result({ type: "tool_result", toolName: "mcp", toolCallId, input, content: [], isError }, ctx);
+    return { blocked: false, toolCallId };
+  }
+  return { handlers, commands, notices, ctx, sql, asked: () => asked, start: () => handlers.session_start({ type: "session_start" }, ctx) };
+}
+
+test("a dev write that rides a session approval (no prompt) is recorded with every field", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load({ pick: "session" });
+  await g.start();
+  assert.equal((await g.sql("INSERT INTO dbo.T (a) VALUES (1)")).blocked, false);
+  const before = g.asked();
+  const r = await g.sql("UPDATE dbo.Customer SET a = 2 WHERE id = 1");
+  assert.equal(r.blocked, false);
+  assert.equal(g.asked(), before, "the second write asked nothing (auto-allowed)");
+  const rows = await all();
+  assert.equal(rows.length, 2);
+  const e = rows[0];
+  assert.equal(e.kind, "live-sql");
+  assert.equal(e.toolCallId, r.toolCallId);
+  assert.equal(e.session, "sess-live");
+  assert.equal(e.tool, "fabric-sqlendpoint/execute_query");
+  assert.equal(e.environment, "dev");
+  assert.equal(e.target, "DevWH");
+  assert.equal(e.class, "UPDATE");
+  assert.deepEqual(e.objects, ["dbo.Customer"]);
+  assert.equal(e.approval, "session-grant");
+  assert.equal(e.result, "ok");
+  assert.match(e.day, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(lib.liveStatement(store(), e), "UPDATE dbo.Customer SET a = 2 WHERE id = 1");
+  assert.ok(existsSync(join(store(), "live", e.day, "log.jsonl")), "the row is in today's live day folder");
+  assert.equal(readdirSync(store()).filter(lib.validMonth).length, 0, "no month folder: live rows never go in the file-change log");
+  assert.match(lib.notRestorable(e), /cannot undo a live database change/);
+});
+
+test("a prompted write is recorded once: the live row, not also the old label-only row", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load({ pick: "once" });
+  await g.start();
+  await g.sql("DELETE FROM dbo.T WHERE id = 1");
+  assert.equal(g.asked(), 1);
+  const rows = await all();
+  assert.equal(rows.length, 1, "one row for one write");
+  assert.equal(rows[0].kind, "live-sql");
+  assert.equal(rows[0].approval, "asked-once");
+  assert.equal(rows[0].class, "DELETE");
+});
+
+test("reads are not recorded; ambiguous SQL that ran is recorded as a write", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load({ pick: "once" });
+  await g.start();
+  await g.sql("SELECT TOP 5 * FROM dbo.T");
+  await g.sql("SELECT a FROM dbo.T WHERE id = 1");
+  // A read this fixture's target cannot vouch for still asks, and an asked call
+  // keeps its label-only row as before; it is never a live SQL row.
+  const reads = await all();
+  assert.equal(reads.filter((e) => e.kind === "live-sql").length, 0, "reads leave no live SQL row");
+  assert.ok(reads.every((e) => e.kind === "record-only" && e.target === "live read"), "only today's label rows for asked reads");
+  await g.sql("DBCC CHECKIDENT ('dbo.T')");
+  const rows = (await all()).filter((e) => e.kind === "live-sql");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].class, "other");
+});
+
+test("blocked and declined writes are not recorded", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const declined = load({ pick: "decline", confirm: false });
+  await declined.start();
+  assert.equal((await declined.sql("DROP TABLE dbo.T")).blocked, true);
+  const headless = load({ hasUI: false });
+  await headless.start();
+  assert.equal((await headless.sql("UPDATE dbo.T SET a = 1")).blocked, true);
+  // No managed entry: the target is unconfirmed, treated as production, and refused.
+  rmSync(MANAGED, { force: true });
+  const unconfirmed = load();
+  await unconfirmed.start();
+  assert.equal((await unconfirmed.sql("UPDATE dbo.T SET a = 1")).blocked, true);
+  assert.equal((await all()).length, 0);
+  assert.equal(existsSync(HISTORY) && existsSync(join(store(), "live")), false, "no live folder");
+});
+
+test("an error result is recorded as an error", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load();
+  await g.start();
+  await g.sql("INSERT INTO dbo.Missing (a) VALUES (1)", { isError: true });
+  const [e] = await all();
+  assert.equal(e.result, "error");
+  assert.equal(e.class, "INSERT");
+  assert.match(lib.historyLines([e])[0], /Live SQL dev\s+INSERT dbo\.Missing\s+on DevWH\s+\[asked-once\]\s+error\s+\(coop cannot undo a live change\)/);
+});
+
+test("secret-looking statement text is never stored; the row still is", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load();
+  await g.start();
+  const secrets = [
+    "UPDATE dbo.Cfg SET conn = 'Server=tcp:x.database.windows.net;Initial Catalog=db;Password=hunter2;' WHERE id = 1",
+    "ALTER LOGIN app WITH PASSWORD = 'Sup3r-s3cret!'",
+    "INSERT INTO dbo.Tok (v) VALUES ('Bearer abcdefghijklmnopqrstuvwxyz0123')",
+  ];
+  for (const q of secrets) await g.sql(q);
+  const rows = await all();
+  assert.equal(rows.length, 3);
+  for (const e of rows) {
+    assert.equal(e.excluded, "secret-looking text");
+    assert.equal(e.statement, null);
+    assert.equal(lib.liveStatement(store(), e), null);
+  }
+  const day = rows[0].day;
+  assert.equal(existsSync(join(store(), "live", day, "blobs")), false, "no blob was written");
+  const log = readFileSync(join(store(), "live", day, "log.jsonl"), "utf8");
+  for (const word of ["hunter2", "Sup3r-s3cret", "abcdefghijklmnopqrstuvwxyz0123"]) assert.ok(!log.includes(word), `${word} is not in the log`);
+});
+
+test("a statement over 8 KB is cut with a marker naming its true length; CRLF is kept byte for byte", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load();
+  await g.start();
+  const long = `INSERT INTO dbo.Big (a) VALUES ${Array.from({ length: 2000 }, (_, i) => `(${i})`).join(", ")}`;
+  assert.ok(Buffer.byteLength(long) > 8192);
+  await g.sql(long);
+  const crlf = "CREATE TABLE dbo.Crlf (\r\n  a int\r\n);\r\n";
+  await g.sql(crlf);
+  const rows = await all();
+  const big = rows.find((e) => e.objects.includes("dbo.Big"));
+  assert.equal(big.truncated, true);
+  assert.equal(big.statementBytes, Buffer.byteLength(long));
+  const text = lib.liveStatement(store(), big);
+  assert.ok(text.startsWith(long.slice(0, 8192)));
+  assert.match(text, new RegExp(`truncated at 8 KB; its full length was ${Buffer.byteLength(long)} bytes`));
+  assert.ok(Buffer.byteLength(text) < 8192 + 200);
+  const small = rows.find((e) => e.objects.includes("dbo.Crlf"));
+  assert.equal(small.class, "CREATE");
+  assert.equal(small.truncated, undefined);
+  assert.equal(lib.liveStatement(store(), small), crlf, "the blob holds the statement exactly, CRLF included");
+});
+
+test("the audit file never contains the statement", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load();
+  await g.start();
+  await g.sql("UPDATE dbo.AuditProbe SET marker = 'zq-live-sql-marker-7731' WHERE id = 1");
+  assert.equal((await all()).length, 1);
+  const audit = readFileSync(AUDIT, "utf8");
+  assert.match(audit, /governed-live-write/, "the write was audited");
+  assert.ok(!audit.includes("zq-live-sql-marker-7731"), "raw SQL is never in the audit file");
+  assert.ok(!audit.includes("AuditProbe"), "not even the object name");
+});
+
+test("history off: a live write records nothing and no live cleanup runs", async () => {
+  reset(); setSwitch(false); managed("dev");
+  const old = join(store(), "live", lib.dayOf(new Date(Date.now() - 40 * 86_400_000)));
+  mkdirSync(old, { recursive: true });
+  writeFileSync(join(old, "log.jsonl"), "");
+  const g = load();
+  await g.start();
+  assert.equal((await g.sql("UPDATE dbo.T SET a = 1")).blocked, false);
+  await cg.historySettled();
+  assert.deepEqual(readdirSync(join(store(), "live")), [lib.dayOf(new Date(Date.now() - 40 * 86_400_000))], "nothing written, nothing removed");
+  assert.equal(g.commands.history, undefined);
+  // On: the same start removes it (so the check above can fail).
+  setSwitch(true);
+  const on = load();
+  await on.start();
+  await cg.historySettled();
+  assert.equal(existsSync(old), false);
+});
+
+test("/history lists live rows with the retention line once; the window's read path shows the statement, no diff, no restore", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load();
+  await g.start();
+  const file = join(repo, "a.sql");
+  writeFileSync(file, "x\n");
+  const f1 = await lib.recordFileChange({ file, tool: "write", before: null, now: new Date(Date.now() - 3000) });
+  await g.sql("MERGE INTO dbo.M AS t USING dbo.S AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = s.a;");
+  writeFileSync(file, "y\n");
+  const f2 = await lib.recordFileChange({ file, tool: "edit", before: Buffer.from("x\n"), now: new Date(Date.now() + 3000) });
+  await g.handlers.session_start({ type: "session_start" }, g.ctx);
+  await g.commands.history.handler("", g.ctx);
+  const text = g.notices.at(-1).m;
+  const lines = text.split("\n");
+  assert.match(lines[2], /Live SQL dev\s+MERGE dbo\.M\s+on DevWH .*ok\s+\(coop cannot undo a live change\)/);
+  assert.equal(lines.filter((l) => /Live SQL rows are kept for 30 days/.test(l)).length, 1, "said once");
+  const rows = view.historyRows(repo, { on: true });
+  assert.deepEqual(rows.data.entries.map((e) => e.kind), ["file", "live-sql", "file"]);
+  assert.deepEqual([rows.data.entries[0].id, rows.data.entries[2].id], [f2.id, f1.id]);
+  const live = rows.data.entries[1];
+  assert.equal(live.environment, "dev");
+  assert.equal(live.class, "MERGE");
+  assert.equal(rows.data.liveNote, "Live SQL rows are kept for 30 days.");
+  const d = view.historyDiff(repo, live.id, { on: true });
+  assert.equal(d.data.statement, "MERGE INTO dbo.M AS t USING dbo.S AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = s.a;");
+  assert.equal(d.data.diff, undefined);
+  assert.equal(lib.entryDiff(store(), lib.findEntry(store(), live.id)), null);
+  // /history restore refuses it.
+  await g.commands.history.handler(`restore ${live.id}`, g.ctx);
+  assert.match(g.notices.at(-1).m, /cannot undo a live database change/);
+});
+
+// --- Retention (store level) -------------------------------------------------
+const daysAgo = (n, now = new Date()) => lib.dayOf(new Date(now.getTime() - n * 86_400_000));
+const makeDay = (s, day) => { const d = join(s, "live", day); mkdirSync(join(d, "blobs"), { recursive: true }); writeFileSync(join(d, "log.jsonl"), ""); return d; };
+
+test("retention: a 31-day-old day folder goes, an 8-day-old one stays, month folders are untouched", async () => {
+  reset();
+  const s = store();
+  const old = makeDay(s, daysAgo(31));
+  const recent = makeDay(s, daysAgo(8));
+  const month = join(s, "2020-01");
+  mkdirSync(month, { recursive: true });
+  writeFileSync(join(month, "log.jsonl"), "");
+  const removed = await lib.pruneLiveDays(HISTORY, { days: 30 });
+  assert.deepEqual(removed.map((r) => r.day), [daysAgo(31)]);
+  assert.equal(existsSync(old), false);
+  assert.equal(existsSync(recent), true);
+  assert.equal(existsSync(month), true, "a month folder is the file-change history's, not the live limit's");
+  // cleanup.days 7: the 8-day-old one goes too.
+  await lib.pruneLiveDays(HISTORY, { days: 7 });
+  assert.equal(existsSync(recent), false);
+});
+
+test("retention days: 30 by default, min(cleanup.days, 30), cleanup off keeps 30", () => {
+  const cfg = join(root, "cfg-test");
+  rmSync(cfg, { force: true });
+  assert.equal(lib.configuredLiveRetentionDays(cfg), 30, "no config");
+  for (const [days, want] of [[7, 7], [45, 30], [30, 30], [0, 30], ["x", 30], [1, 1]]) {
+    writeFileSync(cfg, JSON.stringify({ cleanup: { days } }));
+    assert.equal(lib.configuredLiveRetentionDays(cfg), want, `cleanup.days ${days}`);
+  }
+  writeFileSync(cfg, "{broken");
+  assert.equal(lib.configuredLiveRetentionDays(cfg), 30);
+});
+
+test("retention never follows a link named like a day folder, or a linked live folder", { skip: process.platform === "win32" ? "symlinks need privileges; junctions are covered by Dirent.isSymbolicLink" : false }, async () => {
+  reset();
+  const s = store();
+  const outside = join(root, "outside-day");
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, "keep.txt"), "keep\n");
+  mkdirSync(join(s, "live"), { recursive: true });
+  symlinkSync(outside, join(s, "live", daysAgo(60)), "dir");
+  await lib.pruneLiveDays(HISTORY, { days: 30 });
+  assert.equal(existsSync(join(outside, "keep.txt")), true, "nothing deleted through the link");
+  assert.equal(existsSync(join(s, "live", daysAgo(60))), true, "the link itself is left alone");
+  // A linked live folder: nothing in it is read or removed.
+  const s2 = join(HISTORY, "other-12345678");
+  const outsideLive = join(root, "outside-live");
+  mkdirSync(join(outsideLive, daysAgo(60)), { recursive: true });
+  writeFileSync(join(outsideLive, daysAgo(60), "log.jsonl"), "");
+  mkdirSync(s2, { recursive: true });
+  symlinkSync(outsideLive, join(s2, "live"), "dir");
+  await lib.pruneLiveDays(HISTORY, { days: 30 });
+  await lib.enforceCap(HISTORY, 0);
+  assert.equal(existsSync(join(outsideLive, daysAgo(60), "log.jsonl")), true);
+  assert.equal(lib.readEntries(s2).length, 0);
+});
+
+test("the 1 GB cap counts live day folders too, oldest first, never today", async () => {
+  reset();
+  const s = store();
+  const now = new Date();
+  const oldDay = makeDay(s, "2001-02-03");
+  writeFileSync(join(oldDay, "blobs", "x.gz"), Buffer.alloc(4000));
+  const month = join(s, "2001-03");
+  mkdirSync(month, { recursive: true });
+  writeFileSync(join(month, "log.jsonl"), Buffer.alloc(4000));
+  const today = makeDay(s, lib.dayOf(now));
+  writeFileSync(join(today, "blobs", "y.gz"), Buffer.alloc(4000));
+  const removed = await lib.enforceCap(HISTORY, 6000, { now });
+  assert.deepEqual(removed.map((r) => r.day || r.month), ["2001-02-03", "2001-03"]);
+  assert.equal(existsSync(today), true);
+  const st = await lib.historyStatus(HISTORY);
+  assert.equal(st.liveDays, 1);
+});
+
+test("two writers appending to one day lose nothing", async () => {
+  reset();
+  const script = `import { recordLiveSql } from ${JSON.stringify(pathToFileURL(join(ROOT, "lib", "action-history.mjs")).href)};
+for (let i = 0; i < 120; i++) await recordLiveSql({ cwd: ${JSON.stringify(repo)}, tool: "t", sql: "UPDATE dbo.T SET a = " + (i % 7) + " -- p" + process.pid, statementClass: "UPDATE", environment: "dev" });`;
+  const run = () => new Promise((done) => spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "inherit", env: process.env }).on("exit", done));
+  assert.deepEqual(await Promise.all([run(), run()]), [0, 0]);
+  const rows = lib.readEntries(store(), { limit: Infinity });
+  assert.equal(rows.length, 240);
+  for (const e of rows) assert.ok(lib.liveStatement(store(), e), "every statement blob is readable");
+});
+
+test("support bundles (coop support, --incident, --export) never include the history folder", async () => {
+  reset();
+  await lib.recordLiveSql({ cwd: repo, tool: "t", sql: "UPDATE dbo.SupportProbe SET v = 'zq-support-marker-5521'", statementClass: "UPDATE", environment: "dev" });
+  const out = join(root, "bundle.json");
+  const r = spawnSync(process.execPath, [join(ROOT, "lib", "support-center-cli.mjs"), "--json", "--incident", "--export", out], { encoding: "utf8", env: process.env, timeout: 60_000 });
+  const texts = [r.stdout || "", r.stderr || "", existsSync(out) ? readFileSync(out, "utf8") : ""];
+  const support = join(PROFILE, "support");
+  if (existsSync(support)) for (const f of readdirSync(support, { recursive: true })) {
+    try { texts.push(readFileSync(join(support, String(f)), "utf8")); } catch { /* a folder */ }
+  }
+  assert.ok(existsSync(out), `the bundle was written (${r.stderr})`);
+  for (const t of texts) {
+    assert.ok(!t.includes("zq-support-marker-5521"), "no statement text");
+    assert.ok(!t.includes("SupportProbe"), "no object name");
+    assert.ok(!/[\\/]history[\\/]/.test(t), "no history folder path");
+  }
+});

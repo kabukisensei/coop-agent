@@ -44,7 +44,7 @@ import { appendFileSync, existsSync, lstatSync, readFileSync, readlinkSync, real
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
-import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache } from "../../lib/action-history.mjs";
+import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache } from "../../lib/action-history.mjs";
 import { featureEnabled } from "../../lib/features.mjs";
 
 declare const Buffer: { from(value: string, encoding: "base64url"): { length: number; toString(encoding: "utf8" | "base64url"): string } };
@@ -2465,20 +2465,24 @@ export function managedSqlEnvironment(deps: LiveReadResolverDeps): string {
  *  executor). A call's own words never feed it (2026-11-11: a dev write whose SQL
  *  mentioned "prod" was titled a PRODUCTION call while the config said dev). */
 export function sqlWriteTargetText(event: any, deps: LiveReadResolverDeps, contract: ContractSqlScope | null, environment: string): string {
+  const item = sqlWriteItem(event, deps, contract);
+  return `${environment} Warehouse${item ? ` ${item}` : ""} (the project file labels it ${environment})`;
+}
+
+/** The Warehouse or database name a SQL write lands in, from coop's trusted config
+ *  only and checked as safe display text (never a connection string), or null. */
+export function sqlWriteItem(event: any, deps: LiveReadResolverDeps, contract: ContractSqlScope | null): string | null {
   const target = effectiveMutationTarget(event);
   const name = target.innerTool || target.outerTool;
-  let item: string | null = null;
   if (name === FABRIC_SQL_FALLBACK_TOOL && contract?.configured) {
     const requested = event?.input?.environment;
     const entry = requested === undefined ? contract.target : typeof requested === "string" ? contract.entries?.[requested] ?? null : null;
-    item = strictResolvedText(entry?.database);
-  } else {
-    try {
-      const mcp = JSON.parse(deps.readText(managedMcpConfigPath(deps.agentDir)));
-      item = strictResolvedText(mcp?.mcpServers?.[MANAGED_SQL_SERVER]?._coop_target?.item_name);
-    } catch { item = null; }
+    return strictResolvedText(entry?.database);
   }
-  return `${environment} Warehouse${item ? ` ${item}` : ""} (the project file labels it ${environment})`;
+  try {
+    const mcp = JSON.parse(deps.readText(managedMcpConfigPath(deps.agentDir)));
+    return strictResolvedText(mcp?.mcpServers?.[MANAGED_SQL_SERVER]?._coop_target?.item_name);
+  } catch { return null; }
 }
 
 /** Why coop cannot confirm a Warehouse write's target as dev or test, and what the
@@ -2661,17 +2665,26 @@ const SQL_EFFECT_WORD: Record<string, string> = {
 /** One line saying what a SQL write does, from its executable text only (comments
  *  and string contents never count): "updates rows in dbo.Customer; drops table
  *  dbo.Old". Statements coop cannot name are counted. Empty when nothing is found. */
-export function sqlWriteEffect(sql: string): string {
+/** Each write the executable SQL text names, in order: { verb, kind, object }. */
+function sqlWriteParts(sql: string): { masked: string; parts: Array<{ verb: string; kind: string; object: string }> } {
   const masked = sqlWithoutComments(String(sql ?? ""), true);
   // Quoted identifiers survive masking as placeholders; the originals are read back in order.
   const brackets = [...String(sql ?? "").matchAll(/\[[^\]]*\]/g)].map((m) => m[0]);
   let bracketIndex = 0;
   const unmask = (name: string) => name.replace(/\s+/g, "").replace(/__coop_bracket_identifier__/g, () => brackets[bracketIndex++] ?? "[?]");
-  const effects: string[] = [];
+  const parts: Array<{ verb: string; kind: string; object: string }> = [];
   for (const m of masked.matchAll(SQL_EFFECT)) {
     const [, ddl, kind, ddlObject, ins, insObject, upd, updObject, del, delObject, mrg, mrgObject, exec, execObject, perm, sel, selObject] = m;
     const verb = (ddl || ins || upd || del || mrg || exec || perm || sel || "").toUpperCase().replace(/\s+OR\s+ALTER/, "");
-    const object = unmask(ddlObject || insObject || updObject || delObject || mrgObject || execObject || selObject || "");
+    parts.push({ verb, kind: kind || "", object: unmask(ddlObject || insObject || updObject || delObject || mrgObject || execObject || selObject || "") });
+  }
+  return { masked, parts };
+}
+
+export function sqlWriteEffect(sql: string): string {
+  const { masked, parts } = sqlWriteParts(sql);
+  const effects: string[] = [];
+  for (const { verb, kind, object } of parts) {
     const word = SQL_EFFECT_WORD[verb] || verb.toLowerCase();
     effects.push(kind ? `${word} ${kind.toLowerCase()} ${object}` : object ? `${word} ${object}` : word);
   }
@@ -2679,6 +2692,27 @@ export function sqlWriteEffect(sql: string): string {
   const unique = [...new Set(effects)];
   const more = statements > unique.length ? ` (${statements} statements in all)` : "";
   return unique.length ? `${unique.join("; ")}${more}` : "";
+}
+
+// --- Change history: live SQL writes (CW2) ------------------------------------
+const LIVE_SQL_CLASS = /\b(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|MERGE|TRUNCATE|EXEC(?:UTE)?|GRANT|REVOKE|DENY)\b/i;
+
+/** What a history row says about a live SQL write, or null for anything that is
+ *  not one (a read, a non-SQL call, a call with no statement). Environment and
+ *  target come from coop's trusted config only; the class and objects from the
+ *  executable text (comments and strings never count). */
+export function liveSqlWriteRecord(event: any, deps: LiveReadResolverDeps, contract: ContractSqlScope | null) {
+  const risk = sqlMcpRisk(event);
+  if (!risk || risk.kind === "row-data") return null;
+  const sql = callSqlText(event);
+  if (!sql.trim()) return null;
+  const written = trustedWriteEnvironment(event, deps, contract);
+  const environment = written === "dev" || written === "test" ? written : written === "production" ? "prod" : "unknown";
+  const { masked, parts } = sqlWriteParts(sql);
+  const word = (LIVE_SQL_CLASS.exec(masked)?.[1] || "").toUpperCase();
+  const statementClass = word === "EXECUTE" ? "EXEC" : word === "REVOKE" || word === "DENY" ? "GRANT" : word || "other";
+  const objects = [...new Set(parts.map((p) => p.object).filter(Boolean))];
+  return { tool: mutationName(effectiveMutationTarget(event)), environment, target: sqlWriteItem(event, deps, contract) || "", statementClass, objects, sql };
 }
 
 // --- Session edit approvals (#156) ---------------------------------------------
@@ -4637,9 +4671,12 @@ class HistoryRecorder {
     clearGitIgnoredCache();
     // The 1 GB cap, oldest month folders first (never this month); asynchronous,
     // so it never holds up the start.
-    const job: Promise<void> = enforceCap()
+    // Live SQL rows first: whole day folders past their own retention.
+    const job: Promise<void> = pruneLiveDays(undefined, { days: configuredLiveRetentionDays() })
+      .catch((error: unknown) => this.failed(ctx, error))
+      .then(() => enforceCap())
       .then((removed: any[]) => {
-        if (removed.length) notifyQuiet(ctx, `Change history: removed the ${removed.length} oldest month folder(s) (${sizeText(removed.reduce((n: number, m: any) => n + m.bytes, 0))}) to stay under 1 GB.`, "info");
+        if (removed.length) notifyQuiet(ctx, `Change history: removed the ${removed.length} oldest folder(s) (${sizeText(removed.reduce((n: number, m: any) => n + m.bytes, 0))}) to stay under 1 GB.`, "info");
       })
       .catch((error: unknown) => this.failed(ctx, error))
       .finally(() => { this.writes.delete(job); });
@@ -4657,6 +4694,12 @@ class HistoryRecorder {
         const file = resolve(ctx.cwd || ".", path === "~" || /^~[/\\]/.test(path) ? join(coopHomeDir(), path.slice(1)) : path);
         const prep = prepareFile(file, { isSecretPath });
         this.pending.set(id, { kind: "file", file, prep, tool, approval: this.session.callApproval, before: prep.excluded ? null : readNow(prep.full) });
+        return;
+      }
+      // A live SQL write: its own row, prompted or not (and not also a label-only row).
+      const live = liveSqlWriteRecord(event, this.session.liveReadDeps, this.session.governance(ctx).sqlContract);
+      if (live) {
+        this.pending.set(id, { kind: "live-sql", ...live, approval: this.session.callApproval, cwd: ctx.cwd });
       } else if (this.session.callApproval !== "none-needed") {
         this.pending.set(id, { kind: "call", tool, approval: this.session.callApproval, label: this.session.callLabel || tool, cwd: ctx.cwd });
       }
@@ -4678,6 +4721,7 @@ class HistoryRecorder {
     const job: Promise<void> = new Promise<void>((done) => setImmediate(done))
       .then(async () => {
         if (item.kind === "file") await recordFileChange({ ...item, after, toolCallId: id, session: sessionId, isError, isSecretPath });
+        else if (item.kind === "live-sql") await recordLiveSql({ ...item, toolCallId: id, session: sessionId, isError });
         else await recordCallOnly({ cwd: item.cwd, tool: item.tool, toolCallId: id, session: sessionId, approval: item.approval, label: item.label, isError });
       })
       .catch((error) => this.failed(ctx, error))
@@ -4740,7 +4784,8 @@ function registerHistoryCommand(pi: ExtensionAPI, session: Session, history: His
         const entries = stores.flatMap((s) => readEntries(s.store).map((e: any) => ({ ...e, target: stores.length > 1 && s.rel ? `${s.rel}/${e.target}` : e.target })))
           .sort((x: any, y: any) => String(y.ts).localeCompare(String(x.ts))).slice(0, 20);
         const where = stores.length === 1 ? stores[0].repoRoot : `${stores[0]?.repoRoot ?? ctx.cwd} and ${stores.length - 1} repositor${stores.length === 2 ? "y" : "ies"} inside it`;
-        say([`Change history for ${where} (newest first; /history restore <id> puts a file back):`, ...historyLines(entries)].join("\n"));
+        const live = entries.some((e: any) => e.kind === "live-sql") ? [liveRetentionText(configuredLiveRetentionDays())] : [];
+        say([`Change history for ${where} (newest first; /history restore <id> puts a file back):`, ...historyLines(entries), ...live].join("\n"));
         return;
       }
       if (words[0] !== "restore" || words.length < 2) { say("Usage: /history [list [repo]] | /history restore <id> [repo]", "warning"); return; }

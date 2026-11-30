@@ -66,6 +66,8 @@ async function drive(g) {
     ["bash", { command: "ls ~/.coop/*" }],
     ["bash", { command: "rm -rf build" }],
     ["powershell", { command: "Get-ChildItem $env:USERPROFILE\\.coop\\history" }],
+    // A live Warehouse SQL write (Change history records these when on).
+    ["mcp", { server: "fabric-sqlendpoint", tool: "execute_query", args: JSON.stringify({ query: "UPDATE dbo.T SET a = 1" }) }],
   ];
   for (const [toolName, input] of calls) {
     const toolCallId = `c${++n}`;
@@ -87,7 +89,7 @@ await off.handlers.session_shutdown({ type: "session_shutdown" }, off.ctx);
 assert.deepEqual(globalThis.__historyCalls, [], "off: no history code ran");
 assert.equal(off.commands.history, undefined);
 assert.ok(offReasons.every((r) => !/change history/.test(r)), "off: nothing is blocked as the change history");
-console.log("  ✓ off: write, edit, read, bash and PowerShell calls make no call into lib/action-history.mjs");
+console.log("  ✓ off: write, edit, read, bash, PowerShell and live SQL calls make no call into lib/action-history.mjs");
 
 // On: the stub is wired (calls are counted), the folder is blocked, and the glob
 // false positive is gone.
