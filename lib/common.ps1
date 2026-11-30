@@ -3887,11 +3887,37 @@ function Get-CoopFleetPlanAtRelease {
   param([Parameter(Mandatory = $true)][string]$Tag, [switch]$Edge, [switch]$NoFabric)
   $ErrorActionPreference = 'Continue'
   if (-not $Tag -or -not (Test-Have 'git') -or -not (Test-CoopGitCheckout $script:CoopRoot)) { return $null }
-  $shown = @(& git -C $script:CoopRoot show "refs/tags/${Tag}:config/release-manifest.json" 2>$null)
-  if ($LASTEXITCODE -ne 0 -or $shown.Count -eq 0) { return $null }
+  # The blob's raw bytes, decoded here as UTF-8: `& git` would decode stdout with
+  # [Console]::OutputEncoding, which stays an ANSI/OEM code page on Windows
+  # PowerShell 5.1 with no console (CI, Task Scheduler, the desktop's child
+  # processes), turning a BOM or any non-ASCII text into mojibake. The repo is the
+  # working directory, so no path needs quoting; a tag name cannot hold a space or
+  # a backslash, only a `"` needs escaping.
+  try {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = [string](Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $psi.Arguments = 'show "refs/tags/' + $Tag.Replace('"', '\"') + ':config/release-manifest.json"'
+    $psi.WorkingDirectory = $script:CoopRoot
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    try {
+      $null = $p.StandardError.ReadToEndAsync()   # drained, so a full stderr pipe cannot stall git
+      $buf = New-Object System.IO.MemoryStream
+      $p.StandardOutput.BaseStream.CopyTo($buf)
+      $p.WaitForExit()
+      if ($p.ExitCode -ne 0) { return $null }
+    } finally { $p.Dispose() }
+    $bytes = $buf.ToArray()
+  } catch { return $null }
   # `git show` keeps a UTF-8 BOM (Get-Content -Raw on disk drops it), and
-  # ConvertFrom-Json rejects one on 5.1 and 7: strip it.
-  $text = ($shown | Out-String).TrimStart([char]0xFEFF)
+  # ConvertFrom-Json rejects one on 5.1 and 7: skip it.
+  $skip = 0
+  if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $skip = 3 }
+  if ($bytes.Length -le $skip) { return $null }
+  $text = (New-Object System.Text.UTF8Encoding $false).GetString($bytes, $skip, $bytes.Length - $skip)
   # Whitespace, `null`, `[]`, `{}` or any other JSON that is not a manifest object
   # parses without an error but would give an EMPTY plan ("expected ?" rows):
   # only a manifest (schema_version and pi.version) counts.
@@ -3902,7 +3928,9 @@ function Get-CoopFleetPlanAtRelease {
   $priorManifest = $script:CoopReleaseManifest
   $priorEnv = $env:COOP_RELEASE_MANIFEST
   try {
-    [System.IO.File]::WriteAllText($tmp, $text)
+    # With a BOM, so the readers' Get-Content (no -Encoding) reads it as UTF-8 on
+    # 5.1 too, not as the ANSI code page.
+    [System.IO.File]::WriteAllText($tmp, $text, (New-Object System.Text.UTF8Encoding $true))
     # The manifest readers (Coop-ManifestGet and friends) read $script:CoopReleaseManifest
     # on every call: point them at the tag's copy for this one plan, then put it back.
     $script:CoopReleaseManifest = $tmp

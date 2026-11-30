@@ -623,6 +623,12 @@ try {
     [System.IO.File]::WriteAllText($runManifest, (New-RunManifest '1.8.0' '2.2.0' '3.2.0'), (New-Object System.Text.UTF8Encoding $true))
     Invoke-FixtureGit @('-C', $runSeed, 'commit', '-q', '-a', '-m', 'bom')
     Invoke-FixtureGit @('-C', $runSeed, 'tag', 'bom-ok')
+    # A manifest with non-ASCII UTF-8 (no BOM): it must come back unchanged.
+    $utf8Pin = '1.9.0-r' + [char]0x00E9 + [char]0x4E2D
+    Invoke-FixtureGit @('-C', $runSeed, 'checkout', '-q', '--detach', 'v0.2.0')
+    [System.IO.File]::WriteAllText($runManifest, (New-RunManifest $utf8Pin '2.2.0' '3.2.0'), (New-Object System.Text.UTF8Encoding $false))
+    Invoke-FixtureGit @('-C', $runSeed, 'commit', '-q', '-a', '-m', 'utf8')
+    Invoke-FixtureGit @('-C', $runSeed, 'tag', 'utf8-ok')
     Invoke-FixtureGit @('-C', $runSeed, 'checkout', '-q', 'main')
     Invoke-FixtureGit @('-C', $runSeed, 'push', '-q', $runOrigin, 'main', '--tags')
     $script:runClone = New-FixtureClone 'run-behind' @() $runOrigin
@@ -633,10 +639,21 @@ try {
 
     $junkPlans = @(foreach ($name in @($junk.Keys)) { if ($null -ne (Get-CoopFleetPlanAtRelease -Tag $name)) { $name } })
     $bomPlan = Get-CoopFleetPlanAtRelease -Tag 'bom-ok'
+    # The same reads with stdout decoding forced to Latin-1, as on Windows
+    # PowerShell 5.1 with no console (the code page stays ANSI/OEM there): the read
+    # must not depend on [Console]::OutputEncoding on any host.
+    $priorOut = [Console]::OutputEncoding
+    try {
+      [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding('iso-8859-1')
+      $bomPlanLatin = Get-CoopFleetPlanAtRelease -Tag 'bom-ok'
+      $utf8Plan = Get-CoopFleetPlanAtRelease -Tag 'utf8-ok'
+    } finally { [Console]::OutputEncoding = $priorOut }
     if ($junkPlans.Count -gt 0) { Ko 'a tag whose manifest is whitespace, null, [], {}, a scalar or lacks pi.version must give $null, not an empty plan' ($junkPlans -join ', ') }
     else { Ok 'Get-CoopFleetPlanAtRelease: whitespace, null, [], {}, a scalar or no pi.version gives $null' }
     if ($null -eq $bomPlan -or $bomPlan.PiPin -cne '1.8.0') { Ko 'a tag manifest with a UTF-8 BOM must still be read (pi 1.8.0)' ($bomPlan | Out-String) }
     else { Ok 'Get-CoopFleetPlanAtRelease reads a tag manifest that starts with a UTF-8 BOM' }
+    if ($null -eq $utf8Plan -or $utf8Plan.PiPin -cne $utf8Pin -or $null -eq $bomPlanLatin -or $bomPlanLatin.PiPin -cne '1.8.0') { Ko 'tag manifests with non-ASCII UTF-8 or a BOM must read unchanged whatever the console encoding' (($utf8Plan | Out-String) + ($bomPlanLatin | Out-String)) }
+    else { Ok 'Get-CoopFleetPlanAtRelease round-trips non-ASCII UTF-8 and a BOM whatever the console encoding' }
 
     $outTarget = Invoke-UpdateCheck @('--check')
     $outNoFabric = Invoke-UpdateCheck @('--check', '--no-fabric')
