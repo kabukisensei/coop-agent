@@ -507,3 +507,15 @@ test("another MCP server's execute_query is not recorded as coop's Warehouse", a
   assert.equal(cg.sqlWriteItem(ev, deps({ mcpServers: { "fabric-sqlendpoint": entry, fabric_sqlendpoint: entry }, _coop: { managed_servers: ["fabric-sqlendpoint"] } }), null), null, "an alias collision");
   assert.equal(cg.sqlWriteItem({ toolName: "mcp", input: { server: "other-sql", tool: "execute_query", args: "{}" } }, deps({ mcpServers: { "fabric-sqlendpoint": entry }, _coop: { managed_servers: ["fabric-sqlendpoint"] } }), null), null, "another server");
 });
+
+test("the History view's retention line reads the config of the env its rows come from", async () => {
+  reset(); setSwitch(true); // this process's config: no cleanup.days, so 30
+  const home2 = join(root, "home2");
+  mkdirSync(join(home2, ".coop"), { recursive: true });
+  writeFileSync(join(home2, ".coop", "config"), JSON.stringify({ cleanup: { days: 7 } }));
+  const env2 = { ...process.env, HOME: home2, USERPROFILE: home2, COOP_DIR: home2 };
+  await lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", sql: "UPDATE dbo.T SET a = 1", env: env2 });
+  const rows = view.historyRows(repo, { on: true, env: env2 });
+  assert.equal(rows.data.entries.length, 1);
+  assert.equal(rows.data.liveNote, "Live SQL rows are kept for 7 days.");
+});

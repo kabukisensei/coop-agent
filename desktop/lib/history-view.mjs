@@ -3,6 +3,7 @@
 // store lib/action-history.mjs keeps under <profile dir>/history. Nothing here
 // writes; Restore in the pane only fills the prompt with /history restore <id>.
 import { configuredLiveRetentionDays, entryDiff, findEntry, liveRetentionText, liveStatement, readEntries, storeFor } from "../../lib/action-history.mjs";
+import { configPath } from "../../lib/paths.mjs";
 
 export const HISTORY_ROWS = 200;
 const OFF = "Change history is off for this client (Settings, Features).";
@@ -21,7 +22,7 @@ export function historyRows(dir, { on, env = process.env, limit = HISTORY_ROWS }
       ? { id, ts, session, tool, target, approval, result, kind, excluded: excluded || "", created: false, environment: environment || "unknown", class: statementClass || "other", objects: Array.isArray(objects) ? objects : [], truncated: truncated === true }
       : { id, ts, session, tool, target, approval, result, kind, excluded: excluded || "", created: before === "absent" });
   // Said once for the list, not on every row.
-  const liveNote = entries.some((e) => e.kind === "live-sql") ? liveRetentionText(configuredLiveRetentionDays()) : "";
+  const liveNote = entries.some((e) => e.kind === "live-sql") ? liveRetentionText(configuredLiveRetentionDays(configPath(env))) : "";
   return { success: true, data: { repoRoot, entries, liveNote } };
 }
 
