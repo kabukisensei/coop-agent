@@ -1,6 +1,7 @@
 // Client instructions (CW1) off is today's behaviour exactly. The bundled
 // coop-tools runs on a fake Pi in a client repository that HAS a .coop/rules/
-// folder; with the switch off (absent, false, or anything but a literal true) the
+// folder; with the switch off (false, anything but a literal true, or a config
+// that does not parse; absent is on, the default) the
 // session sees the same tools with the same metadata, the same slash commands,
 // the same session-start notices and the same first-turn hidden context as the
 // 03600165 bundle (before CW1), recorded in tests/fixtures/cw1-off-golden.json by
@@ -45,16 +46,20 @@ const config = join(fx.home, ".coop", "config");
 let n = 0;
 const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); };
 
-await t("Client instructions is in this version (it can be turned on), and starts off", () => {
+await t("Client instructions is in this version, starts on (the default) and can be turned off", () => {
   const f = FEATURES.find((x) => x.key === "instructions");
   assert.equal(f.available, true);
+  assert.equal(f.defaultOn, true);
   assert.equal(f.takesEffect, "after /new");
 });
 
+// The golden predates the Features list: the other switches (on by default) are
+// pinned off so the session-start "Features on" line does not differ for them.
+const OTHERS_OFF = { history: false, comments: false, docs_refresh: false };
 for (const [label, write] of [
-  ["no ~/.coop/config", () => rmSync(config, { force: true })],
-  ["features.instructions false", () => writeFileSync(config, JSON.stringify({ schema_version: 1, features: { instructions: false } }))],
-  ["features.instructions \"true\" (a string, not true)", () => writeFileSync(config, JSON.stringify({ schema_version: 1, features: { instructions: "true" } }))],
+  ["a ~/.coop/config that does not parse (fail safe)", () => writeFileSync(config, '{"features": {"instructions": tru')],
+  ["features.instructions false", () => writeFileSync(config, JSON.stringify({ schema_version: 1, features: { ...OTHERS_OFF, instructions: false } }))],
+  ["features.instructions \"true\" (a string, not true)", () => writeFileSync(config, JSON.stringify({ schema_version: 1, features: { ...OTHERS_OFF, instructions: "true" } }))],
 ]) {
   await t(`off (${label}): tools, commands, session-start notices and first-turn context match the 03600165 golden (sha256 ${golden.sha256.slice(0, 12)})`, async () => {
     write();
@@ -64,6 +69,16 @@ for (const [label, write] of [
     assert.equal(digest(cap), golden.sha256);
   });
 }
+
+await t("no ~/.coop/config (on by default): client_rules is registered and the loader reads .coop/rules/", async () => {
+  rmSync(config, { force: true });
+  publishRules(fx.project);
+  const cap = normalized(await traceCapture({ project: fx.project }), fx.root);
+  assert.ok(touched.some((x) => x.call === "readFileSync" && IN_RULES.test(x.path)), "default: the trace sees the loader read .coop/rules/");
+  assert.notEqual(digest(cap), golden.sha256);
+  assert.equal(cap.tools.filter((x) => x.name === "client_rules").length, 1);
+  assert.ok(cap.notices.some(([m]) => /^Client instructions: /.test(m)));
+});
 
 await t("on: the same capture differs (client_rules, /correct, the session line, the note)", async () => {
   writeFileSync(config, JSON.stringify({ schema_version: 1, features: { instructions: true } }));

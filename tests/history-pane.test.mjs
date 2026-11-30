@@ -56,6 +56,27 @@ await check("the main process's read path: off answers nothing; on lists newest 
   for (const v of [undefined, {}, { ok: false, features: [{ key: "history", on: true }] }, { ok: true, features: [{ key: "history", on: "true" }] }]) assert.equal(view.historyOnIn(v), false);
 });
 
+await check("the window's feature view (desktop/main.mjs: listFeatures) agrees with Node: no config on, explicit false off, a broken config off", async () => {
+  const { listFeatures } = await import("../lib/features.mjs");
+  const cfgDir = join(root, "features-view", ".coop");
+  mkdirSync(cfgDir, { recursive: true });
+  const cfg = join(cfgDir, "config");
+  const asWindow = () => { const l = listFeatures({ file: cfg }); return { ok: l.ok, features: l.features }; };
+  const on = (v, key) => v.ok !== false && v.features.some((f) => f.key === key && f.on === true);
+  let v = asWindow();
+  assert.equal(view.historyOnIn(v), true, "no config: Change history on (the default)");
+  assert.equal(on(v, "comments"), true, "no config: Diff review comments on (the default)");
+  assert.equal(on(v, "sql-source"), false, "no config: SQL source control off (the default)");
+  writeFileSync(cfg, JSON.stringify({ features: { history: false, comments: false } }));
+  v = asWindow();
+  assert.equal(view.historyOnIn(v), false, "explicit false: Change history off");
+  assert.equal(on(v, "comments"), false, "explicit false: Diff review comments off");
+  writeFileSync(cfg, "{broken");
+  v = asWindow();
+  assert.equal(v.ok, false);
+  assert.equal(view.historyOnIn(v), false, "a broken config: off (fail safe)");
+});
+
 function pane(on, { registered = true, repos = [{ id: "", label: "w", rel: "" }], current = "" } = {}) {
   const dom = liveDom.installLiveDom();
   const box = new liveDom.FakeElement("div");

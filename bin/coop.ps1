@@ -410,7 +410,7 @@ function Invoke-CoopStartup {
 }
 
 # `coop settings [--json] | set <key> on|off` (FEATURES-DESIGN, the Features
-# list): this client's feature switches, all off unless turned on, and its other
+# list): this client's feature switches (each on or off by its default until set), and its other
 # settings. New, so `coop config` stays Pi's command. Every change goes through
 # the one ~/.coop/config writer, lib\features.mjs (Invoke-CoopFeaturesCli); the
 # window's Settings call the same module directly.
@@ -447,7 +447,7 @@ function Invoke-CoopSettings {
   if ($reply.Error -or $null -eq $list) { Coop-Die "could not read the settings: $($reply.Error)" }
   Write-Host "Settings for this client ($($list.file))"
   Write-Host ''
-  Write-Host 'Features (all off unless you turn them on)'
+  Write-Host 'Features (SQL source control starts off, the others on; coop settings set <key> on|off)'
   foreach ($f in @($list.features)) {
     $state = if ($f.on -eq $true) { 'on' } else { 'off' }
     $note = if ($f.available -eq $true) { '' } else { '  (not in this version yet)' }
@@ -670,7 +670,7 @@ $(Coop-Bold)Usage$(Coop-Rst)
   coop project home [folder]
                             Show or set this Windows user's client folder (and its project file), where coop opens every time
   coop settings [set <key> on|off]
-                            This client's features (all off unless you turn them on) and other settings
+                            This client's features (on by default; SQL source control off) and other settings
   coop folders              Show the three places coop uses: this machine, this client, the repository
   coop startup on|off       Open coop when you sign in to Windows: update, Azure sign-in, then the window
   coop cleanup [now|days N|off]  Old sessions, backups and drafts: what is there, remove them now, or change the 45-day age
@@ -1223,7 +1223,7 @@ function Invoke-LaunchPi {
 
   $piArgs = Build-CoopPiArgs
   $allArgs = @($piArgs + $PassArgs)
-  # The Daily lineage refresh (off by default): scheduled now that the launch
+  # The Daily lineage refresh (on by default): scheduled now that the launch
   # checks are done, 20 minutes out, in a detached waiter (Pi then runs in this
   # console until it exits). The waiter never gets the launch token or the
   # first-run marker (scripts\docs-refresh.ps1 Start-CoopDocsRefreshWaiter).
@@ -1456,7 +1456,7 @@ function Invoke-CoopDesktop {
     Remove-Item Env:COOP_FABRIC_MCP_TOKEN -ErrorAction SilentlyContinue
     Remove-Item Env:COOP_FIRST_RUN -ErrorAction SilentlyContinue
   }
-  # The Daily lineage refresh (off by default): scheduled now the window is
+  # The Daily lineage refresh (on by default): scheduled now the window is
   # open, once the token and the launch spec have left this environment.
   [void](Start-CoopDocsRefreshAtLaunch)
 }

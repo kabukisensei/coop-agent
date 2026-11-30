@@ -1695,6 +1695,8 @@ await check("Settings, Features: re-read when Settings opens; a toggle is disabl
   const row = (label, control) => el("label", {}, el("span", { text: label }), control);
   const { el } = await import("../desktop/renderer/ui.mjs");
   const group = fs.featuresGroup(row, { coop, info: { features: view(false) }, toast: (m, l) => toasts.push([m, l]) });
+  assert.match(group.textContent, /SQL source control starts off, the others on/, "the hint states the defaults");
+  assert.doesNotMatch(group.textContent, /All off unless/, "no longer claims every feature starts off");
   let events = 0;
   dom.window.addEventListener("coop:features", () => { events += 1; });
   const [comments, history] = group.querySelectorAll("input");

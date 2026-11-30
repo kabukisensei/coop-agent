@@ -41,6 +41,12 @@ process.env.USERPROFILE = process.env.HOME;
 process.env.COOP_DIR = process.env.HOME;
 process.env.COOP_ROOT = fileURLToPath(new URL("..", import.meta.url));
 fs.mkdirSync(process.env.HOME, { recursive: true });
+// The rules gates do not depend on any feature switch. Change history (on by
+// default) records an edited file's bytes after the gates allow the edit, which
+// is not the gates reading the rules; this test pins it off so the trace below
+// sees only the gates, exactly as it did when every feature started off.
+fs.mkdirSync(join(process.env.HOME, ".coop"), { recursive: true });
+fs.writeFileSync(join(process.env.HOME, ".coop", "config"), JSON.stringify({ schema_version: 1, features: { history: false } }));
 
 const repo = join(root, "client");
 const git = (...args) => {
@@ -435,7 +441,7 @@ try {
 
   await t("the guardrails never read a file under .coop/rules/ (content reads traced across every commit above)", async () => {
     assert.ok(touched.some((x) => x.call === "readFileSync" && x.path.endsWith("project.yml")), "the trace sees the guardrails' own reads (the project file)");
-    assert.deepEqual(touched.filter((x) => IN_RULES.test(x.path) && CONTENT_CALLS.has(x.call)), []);
+    assert.deepEqual(touched.filter((x) => IN_RULES.test(x.path) && CONTENT_CALLS.has(x.call)), [], JSON.stringify(touched.filter((x) => IN_RULES.test(x.path) && CONTENT_CALLS.has(x.call))));
     const meta = touched.filter((x) => IN_RULES.test(x.path) && !CONTENT_CALLS.has(x.call));
     assert.ok(meta.every((x) => ["lstatSync", "existsSync", "statSync", "realpathSync"].includes(x.call)), JSON.stringify(meta));
   });

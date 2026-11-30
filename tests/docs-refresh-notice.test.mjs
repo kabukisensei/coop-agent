@@ -2,7 +2,7 @@
 // background run's one line from ~/.coop/docs-refresh/state.json, through the
 // bundled coop-tools on a fake Pi (tests/cw1-capture.mjs). On: "Docs refreshed
 // 08:21, 3 files changed." as info, a skip or failure as a warning; a run more
-// than a day old, or none, says nothing. Off (the switch absent or false): no
+// than a day old, or none, says nothing. Absent is on (the default). Off (the switch false): no
 // line even with a state file there, and the state file is not read at all.
 //   COOP_TEST_DIST=<bundled extensions> node tests/docs-refresh-notice.test.mjs
 import fs from "node:fs";
@@ -55,9 +55,15 @@ await t("on: a run over a day old, an unreadable state, or none says nothing", a
   assert.deepEqual(lines(await captureSession(dist, { project: fx.project })), []);
 });
 
-for (const [label, value] of [["absent", undefined], ["false", false], ['"true" (a string)', "true"]]) {
+await t("absent (on by default): the last run's line at session start", async () => {
+  writeFileSync(config, JSON.stringify({ schema_version: 1, features: {} }));
+  writeState({ result: "ok", finished: ago(1), line: "Docs refreshed 08:21, 3 files changed." });
+  assert.deepEqual(lines(await captureSession(dist, { project: fx.project })), [["Docs refreshed 08:21, 3 files changed.", "info"]]);
+});
+
+for (const [label, value] of [["false", false], ['"true" (a string)', "true"], ["null", null]]) {
   await t(`off (${label}): no line, and state.json is not read`, async () => {
-    writeFileSync(config, JSON.stringify({ schema_version: 1, features: value === undefined ? {} : { docs_refresh: value } }));
+    writeFileSync(config, JSON.stringify({ schema_version: 1, features: { docs_refresh: value } }));
     writeState({ result: "ok", finished: ago(1), line: "Docs refreshed 08:21, 3 files changed." });
     reads.length = 0;
     const got = lines(await captureSession(dist, { project: fx.project }));

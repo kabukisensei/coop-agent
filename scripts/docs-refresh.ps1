@@ -1,8 +1,8 @@
 ﻿#!/usr/bin/env pwsh
 #
 # scripts/docs-refresh.ps1 - the daily lineage refresh (FEATURES-DESIGN CW6), the
-# "Daily lineage refresh" feature: off by default, `coop settings set docs-refresh
-# on` turns it on for this client (~/.coop/config features.docs_refresh).
+# "Daily lineage refresh" feature: on by default, `coop settings set docs-refresh
+# off` turns it off for this client (~/.coop/config features.docs_refresh).
 #
 # When it runs (Aaron, 2026-11-26): at most once per calendar day, 20 minutes
 # after Windows sign-in or 20 minutes after coop starts, whichever comes first,
@@ -12,9 +12,10 @@
 #     update wait counts toward them);
 #   - bin/coop.ps1, once Pi or the window is started: due 20 minutes after that
 #     coop process started.
-# Off (the default), each looks at the config's text and stops there (a
-# few milliseconds; this file is not even loaded): nothing starts and nothing is
-# written. When the text may say "docs_refresh": true, each loads this file and
+# Switched off, each looks at the config's text and stops there (a few
+# milliseconds; this file is not even loaded): nothing starts and nothing is
+# written. Otherwise (Test-CoopDocsRefreshMaybeOn in lib\common.ps1: no config,
+# or text that does not say "docs_refresh": false) each loads this file and
 # calls Start-CoopDocsRefresh, which reads the switch properly; on, it does nothing when
 # today's run is claimed, passes an earlier due to a waiter that is already
 # waiting (pending.json), and otherwise starts this file as the waiter in the
@@ -76,14 +77,23 @@ function ConvertFrom-CoopDocsRefreshUnix([long]$Seconds) { return [System.DateTi
 function Get-CoopDocsRefreshDay([datetime]$Time) { return $Time.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) }
 function Get-CoopDocsRefreshDir([string]$ProfileDir) { return (Join-Path $ProfileDir 'docs-refresh') }
 
-# On only when ~/.coop/config says features.docs_refresh is exactly true, as
-# lib\features.mjs reads it; missing, unreadable or anything else is off.
+# The switch as lib\features.mjs reads it (on by default): no config, an empty
+# one, or one without features.docs_refresh is on; exactly true is on; false or
+# anything else is off; a config that cannot be read or is not a JSON object is
+# off (a broken config never switches it on).
 function Test-CoopDocsRefreshOn([string]$ProfileDir) {
   $file = Join-Path $ProfileDir 'config'
-  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $true }
   try {
-    $cfg = [System.IO.File]::ReadAllText($file) | ConvertFrom-Json
-    $value = $cfg.features.docs_refresh
+    $text = [System.IO.File]::ReadAllText($file)
+    if (-not $text.Trim()) { return $true }
+    $cfg = $text | ConvertFrom-Json -ErrorAction Stop
+    if ($cfg -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+    $block = $cfg.PSObject.Properties['features']
+    if ($null -eq $block -or $block.Value -isnot [System.Management.Automation.PSCustomObject]) { return $true }
+    $prop = $block.Value.PSObject.Properties['docs_refresh']
+    if ($null -eq $prop) { return $true }
+    $value = $prop.Value
     return (($value -is [bool]) -and $value)
   } catch { return $false }
 }

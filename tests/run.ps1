@@ -40,7 +40,11 @@ if (-not $psExe) { $psExe = 'pwsh' }
 # Launches sign in to Azure automatically (H2). No test may reach a runner's or a
 # developer's real Azure CLI; the sign-in fixture opts back in with a fake az.
 $priorSkipAz = $env:COOP_SKIP_AZ
+$priorNoDocsRefresh = $env:COOP_NO_DOCS_REFRESH
 $env:COOP_SKIP_AZ = '1'
+# The Daily lineage refresh is on by default: no launch fixture may leave a
+# waiter behind (the docs-refresh fixtures clear this to test it).
+$env:COOP_NO_DOCS_REFRESH = '1'
 
 # Bounded child-exit propagation probe. The normal suite invokes this mode with
 # a deliberately failing Fabric fixture and proves a later success cannot erase
@@ -533,7 +537,7 @@ print("resume verdict contract OK")
     } catch {
       Ko "context-budget --json did not parse as JSON: $_"
     }
-    # Two totals (FEATURES-DESIGN): default-off (a fresh install) and all-on
+    # Two totals (FEATURES-DESIGN): default-off (every feature off) and all-on
     # (plus every tool behind a `// coop:feature` switch); the gate is on all-on.
     try {
       $switched = @($cbData.categories.native_tools.switched)
@@ -669,7 +673,7 @@ print("resume verdict contract OK")
   $fixtures = @(
     @{ Name = 'sync-knowledge-timeout'; Lane = 'extended'; Head = 'knowledge git timeout (PowerShell)' },
     @{ Name = 'cleanup';                Lane = 'gate';     Head = 'cleanup of old sessions, backups and drafts' },
-    @{ Name = 'settings';               Lane = 'gate';     Head = 'coop settings: the Features list, all off by default, through the one ~/.coop/config writer' },
+    @{ Name = 'settings';               Lane = 'gate';     Head = 'coop settings: the Features list, four on and SQL source control off by default, through the one ~/.coop/config writer' },
     @{ Name = 'client-rules';           Lane = 'gate';     Head = 'client instructions (CW1): coop settings set instructions on, and the doctor row from the one loader' },
     @{ Name = 'history';                Lane = 'gate';     Head = 'change history (CW2): coop settings set history on, whole-month cleanup, and the doctor row' },
     @{ Name = 'docs-refresh';           Lane = 'gate';     Head = 'daily lineage refresh (CW6): the real sign-in and launcher start one waiter, replayed against a fake clock; off starts nothing' },
@@ -794,6 +798,7 @@ finally {
   $env:PATH = $priorPath
   if ($priorHomeVars) { foreach ($name in $priorHomeVars.Keys) { [Environment]::SetEnvironmentVariable($name, $priorHomeVars[$name]) } }
   if ($null -eq $priorSkipAz) { Remove-Item Env:\COOP_SKIP_AZ -ErrorAction SilentlyContinue } else { $env:COOP_SKIP_AZ = $priorSkipAz }
+  if ($null -eq $priorNoDocsRefresh) { Remove-Item Env:\COOP_NO_DOCS_REFRESH -ErrorAction SilentlyContinue } else { $env:COOP_NO_DOCS_REFRESH = $priorNoDocsRefresh }
   if ($null -eq $priorCoopDir) { Remove-Item Env:\COOP_DIR -ErrorAction SilentlyContinue } else { $env:COOP_DIR = $priorCoopDir }
   if ($null -eq $priorCoopAgentDir) { Remove-Item Env:\COOP_AGENT_DIR -ErrorAction SilentlyContinue } else { $env:COOP_AGENT_DIR = $priorCoopAgentDir }
   if ($null -eq $priorPiAgentDir) { Remove-Item Env:\PI_CODING_AGENT_DIR -ErrorAction SilentlyContinue } else { $env:PI_CODING_AGENT_DIR = $priorPiAgentDir }

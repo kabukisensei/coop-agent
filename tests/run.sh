@@ -27,6 +27,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." >/dev/null 2>&1 && pwd)"
 export COOP_ROOT="$ROOT"
+# The Daily lineage refresh is on by default: no launch fixture may leave a
+# waiter behind (the docs-refresh fixtures clear this to test it).
+export COOP_NO_DOCS_REFRESH=1
 # Launches sign in to Azure automatically (H2). No test may reach a runner's or a
 # developer's real Azure CLI; the sign-in fixtures opt back in with a fake az.
 export COOP_SKIP_AZ=1

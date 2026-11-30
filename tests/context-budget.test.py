@@ -3,7 +3,7 @@
 
 scripts/context-budget.py reads a `// coop:feature <key>` comment on the line
 directly above a native tool's pi.registerTool call and reports two totals:
-default-off (everything not behind a switch: what a fresh install sends) and
+default-off (everything not behind a switch: every feature switched off) and
 all-on (plus every switched tool). estimated_fixed_total_tokens is the all-on
 total, the one scripts/check-context-budget.ps1 gates against 8,000 (the gate's
 failure above the ceiling is checked in tests/run.ps1). Every marker names a

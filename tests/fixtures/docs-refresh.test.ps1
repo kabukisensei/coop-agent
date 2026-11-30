@@ -9,6 +9,8 @@
 # (_docs-refresh.ps1): lib\live_docs.py answers from a sitecustomize.py and
 # records every request, except in the "real live_docs.py" cases, where it is
 # the real helper against a fake az and a fake coop-data-doc.
+#   - the switch read like lib\features.mjs (on by default; explicit false off;
+#     a broken config off), and COOP_NO_DOCS_REFRESH=1 schedules nothing;
 #   - off: sign-in and coop start nothing new (the recorder's calls are counted),
 #     write nothing, and no docs-refresh folder appears;
 #   - sign-in alone, coop alone (coop closed before the 20 minutes), both
@@ -46,7 +48,59 @@ try {
   function Test-DrWaiterEnvClean { return (@(Get-DrWaiterEnv | Where-Object { @($_.private).Count -gt 0 }).Count -eq 0) }
   function Get-DrUnix([double]$Minutes) { return [string]([System.DateTimeOffset](Get-DrNow).AddMinutes($Minutes)).ToUnixTimeSeconds() }
 
-  # --- off: exactly today ------------------------------------------------------------------
+  # --- the switch, read as lib\features.mjs reads it ----------------------------------------
+  # Test-CoopDocsRefreshOn (the proper read) and Test-CoopDocsRefreshMaybeOn (the
+  # launch's quick look): never off where the proper read is on.
+  $parityDir = Join-Path $t 'parity'
+  New-Item -ItemType Directory -Force -Path $parityDir | Out-Null
+  $parityCfg = Join-Path $parityDir 'config'
+  $parityCases = @(
+    @{ Name = 'no config'; Text = $null; On = $true },
+    @{ Name = 'empty file'; Text = ''; On = $true },
+    @{ Name = '{}'; Text = '{}'; On = $true },
+    @{ Name = 'BOM {}'; Text = ([char]0xFEFF + '{}'); On = $true },
+    @{ Name = 'other keys only'; Text = '{"client":{"platform":"fabric"},"features":{"comments":false}}'; On = $true },
+    @{ Name = 'features not an object'; Text = '{"features":"x"}'; On = $true },
+    @{ Name = 'true'; Text = '{"features":{"docs_refresh":true}}'; On = $true },
+    @{ Name = 'false'; Text = '{"features":{"docs_refresh":false}}'; On = $false },
+    @{ Name = 'null'; Text = '{"features":{"docs_refresh":null}}'; On = $false },
+    @{ Name = '"true" (a string)'; Text = '{"features":{"docs_refresh":"true"}}'; On = $false },
+    @{ Name = 'corrupt'; Text = '{"features": {"docs_refresh": tru'; On = $false },
+    @{ Name = 'an array'; Text = '[1, 2]'; On = $false })
+  $common = Join-Path $drRoot 'lib\common.ps1'
+  foreach ($case in $parityCases) {
+    Remove-Item -LiteralPath $parityCfg -Force -ErrorAction SilentlyContinue
+    if ($null -ne $case.Text) { [System.IO.File]::WriteAllText($parityCfg, $case.Text, $utf8) }
+    $probe = ". '$($common -replace "'", "''")'; . '$($drScript -replace "'", "''")'; [string](Test-CoopDocsRefreshOn '$($parityDir -replace "'", "''")') + ',' + [string](Test-CoopDocsRefreshMaybeOn '$($parityCfg -replace "'", "''")')"
+    $got = (Invoke-Native { & $psExe -NoProfile -Command $probe 2>&1 } | Out-String).Trim()
+    $node = (Invoke-Native { & node (Join-Path $drRoot 'lib\features.mjs') show --json --file $parityCfg 2>&1 } | Out-String)
+    $nodeOn = $null; try { $nodeOn = [bool](@(($node | ConvertFrom-Json).features | Where-Object { $_.key -ceq 'docs-refresh' })[0].on) } catch { }
+    $want = [string]$case.On
+    $maybeOk = ($got -split ',')[1] -ceq 'True' -or -not $case.On
+    if (($got -split ',')[0] -ceq $want -and $maybeOk -and $nodeOn -eq $case.On) { Ok "switch, $($case.Name): $(if ($case.On) { 'on' } else { 'off' }) in PowerShell and lib\features.mjs alike" } else { Ko "switch, $($case.Name): PowerShell $got, node $nodeOn, want $want" $node }
+  }
+  Remove-Item -LiteralPath $parityCfg -Force -ErrorAction SilentlyContinue
+
+  # --- no config: on by default, and COOP_NO_DOCS_REFRESH=1 schedules nothing ----------------
+  $cfgFile = Join-Path $drProfile 'config'
+  Remove-Item -LiteralPath $cfgFile -Force -ErrorAction SilentlyContinue
+  $env:COOP_NO_DOCS_REFRESH = '1'
+  try {
+    $null = Invoke-DrSignIn
+    $null = Invoke-DrCoop
+    $null = Wait-DrCalls 3
+    if (@(Get-DrWaiterCalls).Count -eq 0 -and -not (Test-Path -LiteralPath $drDir)) { Ok 'COOP_NO_DOCS_REFRESH=1: no config, yet sign-in and coop start schedule nothing' } else { Ko 'COOP_NO_DOCS_REFRESH=1 still scheduled a refresh' ((Get-DrCalls | ForEach-Object { @($_) -join ' ' }) -join "`n") }
+  } finally { Remove-Item Env:\COOP_NO_DOCS_REFRESH -ErrorAction SilentlyContinue }
+  $probe = ". '$($drScript -replace "'", "''")'; Start-CoopDocsRefresh -ProfileDir '$($drProfile -replace "'", "''")' -From coop -StartedAt (Get-Date)"
+  $started = (Invoke-Native { & $psExe -NoProfile -Command $probe 2>&1 } | Out-String).Trim()
+  $defaultWaiters = @(Wait-DrWaiterCalls 1)
+  if ($started -ceq 'started' -and $defaultWaiters.Count -eq 1) { Ok 'no config: on by default, the starter starts one waiter' } else { Ko "no config: the starter said '$started', $($defaultWaiters.Count) waiter(s)" }
+  # Back to a clean slate for the off cases: the recorded calls, the note and the folder.
+  Clear-DrCalls
+  Remove-Item -LiteralPath $drDir -Recurse -Force -ErrorAction SilentlyContinue
+
+  # --- off (an explicit false): exactly today --------------------------------------------
+  [System.IO.File]::WriteAllText($cfgFile, '{"features":{"docs_refresh":false}}', $utf8)
   $r = Invoke-DrSignIn
   $calls = @(Wait-DrCalls 3)
   $kinds = @($calls | ForEach-Object { $a = @($_); if ($a -contains '-Command') { 'azure' } elseif (@($a | Where-Object { ([string]$_).EndsWith('coop-desktop.ps1') }).Count) { 'window' } elseif ($a -contains 'update') { 'update' } else { 'other: ' + ($a -join ' ') } })

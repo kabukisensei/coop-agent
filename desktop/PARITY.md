@@ -223,7 +223,8 @@ Notify in the background).
 The window's own additions, read from this client's `~/.coop/config` like the
 terminal's `coop settings`. Settings has a "Features (this client)" group with
 the same five rows (Client instructions, Change history, Diff review comments,
-Daily lineage refresh, SQL source control), all off unless turned on; the main
+Daily lineage refresh, SQL source control), SQL source control off and the
+others on until changed; the main
 process reads and writes them through `lib/features.mjs`, the one writer of that
 file, with no PowerShell start per click, and each row says when a change takes
 effect. With Diff review comments on (at once, in every tab), the Changes pane

@@ -4,7 +4,7 @@
 # Runs the same Python measurement script and checks the same thresholds.
 #
 # Two totals (FEATURES-DESIGN, context budget): the default-off total (what a
-# fresh install sends) and the all-on total (plus every native tool behind a
+# client with every feature switched off sends) and the all-on total (plus every native tool behind a
 # `// coop:feature <key>` switch). The ceiling gates the ALL-ON total, so turning
 # every feature on can never overflow it. Both are printed.
 #
