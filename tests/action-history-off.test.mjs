@@ -24,6 +24,8 @@ delete process.env.COOP_NO_GUARDRAILS;
 mkdirSync(join(HOME, ".coop", "history", "x"), { recursive: true });
 mkdirSync(process.env.PI_CODING_AGENT_DIR, { recursive: true });
 const CONFIG = join(HOME, ".coop", "config");
+// coop's managed dev Warehouse entry, so the live SQL write below runs (not blocked).
+writeFileSync(join(process.env.PI_CODING_AGENT_DIR, "mcp-adapter.json"), JSON.stringify({ mcpServers: { "fabric-sqlendpoint": { _coop_target: { environment: "dev", item_name: "DevWH" } } }, _coop: { managed_servers: ["fabric-sqlendpoint"] } }));
 
 // The stub: every function the real module exports, counted.
 const real = await import(pathToFileURL(join(ROOT, "lib", "action-history.mjs")).href);
@@ -48,6 +50,7 @@ function load() {
   const pi = { on: (ev, h) => { handlers[ev] = h; }, registerCommand: (name, spec) => { commands[name] = spec; }, exec: async () => ({ stdout: "", stderr: "", code: 0 }) };
   cg.default(pi);
   const ui = { confirm: async () => true, select: async () => undefined, input: async () => undefined, notify: () => {} };
+  ui.select = async (_title, options) => (Array.isArray(options) ? options[0] : undefined); // approve once: the live SQL write runs
   const ctx = { cwd: repo, hasUI: true, ui, sessionManager: { getSessionId: () => "s" } };
   return { handlers, commands, ctx };
 }
@@ -89,7 +92,9 @@ await off.handlers.session_shutdown({ type: "session_shutdown" }, off.ctx);
 assert.deepEqual(globalThis.__historyCalls, [], "off: no history code ran");
 assert.equal(off.commands.history, undefined);
 assert.ok(offReasons.every((r) => !/change history/.test(r)), "off: nothing is blocked as the change history");
-console.log("  ✓ off: write, edit, read, bash, PowerShell and live SQL calls make no call into lib/action-history.mjs");
+console.log("  ✓ off: write, edit, read, bash and PowerShell calls make no call into lib/action-history.mjs");
+assert.equal(offReasons[9], "", "off: the live SQL write ran (it was not blocked before history)");
+console.log("  ✓ off: a live SQL write that ran makes no call into lib/action-history.mjs");
 
 // On: the stub is wired (calls are counted), the folder is blocked, and the glob
 // false positive is gone.
@@ -105,4 +110,7 @@ assert.match(onReasons[3], /change history/);
 assert.match(onReasons[5], /change history/);
 assert.match(onReasons[6], /change history/);
 assert.match(onReasons[8], /change history/);
+assert.equal(onReasons[9], "", "on: the live SQL write ran");
+assert.ok(globalThis.__historyCalls.includes("recordLiveSql"), "on: the live SQL write reached HistoryRecorder.call and was recorded");
 console.log("  ✓ on: the same calls reach the history module; the folder is blocked, ls ~/.coop/*.json is not");
+console.log("  ✓ on: a live SQL write that ran is recorded (recordLiveSql)");
