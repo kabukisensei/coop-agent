@@ -519,3 +519,87 @@ test("the History view's retention line reads the config of the env its rows com
   assert.equal(rows.data.entries.length, 1);
   assert.equal(rows.data.liveNote, "Live SQL rows are kept for 7 days.");
 });
+
+test("executeSQL and the native fabric_sql_query fallback (project file sql_targets) are recorded too", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load({ pick: "once" });
+  await g.start();
+  const r1 = await callWith(g, { server: "fabric-sqlendpoint", tool: "executeSQL", args: JSON.stringify({ query: "UPDATE dbo.A SET a = 1" }) });
+  assert.equal(r1.blocked, false, r1.reason);
+  const contractDir = join(repo, ".coop");
+  mkdirSync(contractDir, { recursive: true });
+  writeFileSync(join(contractDir, "project.yml"), ["profile:", "  client: Contoso", "sql_targets:", "  default_environment: dev", "  dev:", "    kind: azure_sql", '    server: "contoso-dev.database.windows.net"', "    database: ContosoDevDW", ""].join("\n"));
+  try {
+    const n = load({ pick: "once" });
+    await n.start();
+    const r2 = await callWith(n, { query: "INSERT INTO dbo.B (a) VALUES (1)" }, "fabric_sql_query");
+    assert.equal(r2.blocked, false, r2.reason);
+    const rows = await all();
+    const a = rows.find((e) => e.objects.includes("dbo.A"));
+    assert.equal(a.tool, "fabric-sqlendpoint/executeSQL");
+    assert.equal(a.target, "DevWH");
+    assert.equal(a.environment, "dev");
+    const b = rows.find((e) => e.objects.includes("dbo.B"));
+    assert.equal(b.tool, "fabric_sql_query");
+    assert.equal(b.target, "ContosoDevDW");
+    assert.equal(b.environment, "dev");
+    assert.equal(b.class, "INSERT");
+  } finally { rmSync(contractDir, { recursive: true, force: true }); }
+});
+
+test("a prod write approved under a prod unlock is recorded as prod; a dev write that mentions prod stays dev", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load({ pick: "once" });
+  await g.start();
+  await g.sql("UPDATE dbo.T SET note = 'copied from prod' WHERE env = 'production'");
+  const [dev] = await all();
+  assert.equal(dev.environment, "dev");
+  managed("production");
+  const unlock = join(PROFILE, "prod-unlock.json");
+  const now = Date.now();
+  writeFileSync(unlock, JSON.stringify({ schema_version: 1, id: "a1b2c3d4", client: "Contoso", minutes: 30, created_at: new Date(now).toISOString(), expires_at: new Date(now + 30 * 60_000).toISOString() }));
+  try {
+    const p = load({ confirm: true });
+    await p.start();
+    const r = await p.sql("ALTER VIEW dbo.V AS SELECT 1 AS x");
+    assert.equal(r.blocked, false, r.decision && r.decision.reason);
+    const e = (await all()).find((x) => x.toolCallId === r.toolCallId);
+    assert.equal(e.environment, "prod");
+    assert.equal(e.approval, "production-desk");
+    assert.equal(e.class, "ALTER");
+  } finally { rmSync(unlock, { force: true }); managed("dev"); }
+});
+
+test("a multibyte statement over 8 KB is cut on a character boundary", async () => {
+  reset(); setSwitch(true);
+  const sql = `INSERT INTO dbo.U (t) VALUES (N'${"é€😀".repeat(1200)}')`;
+  assert.ok(Buffer.byteLength(sql) > 8192);
+  const e = rowOf(await lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", sql }));
+  assert.equal(e.truncated, true);
+  const text = lib.liveStatement(store(), e);
+  assert.ok(!text.includes("�"), "no broken character");
+  const kept = text.slice(0, text.indexOf("\n-- [coop: statement truncated"));
+  assert.ok(sql.startsWith(kept));
+  assert.ok(Buffer.byteLength(kept) <= 8192 && Buffer.byteLength(kept) > 8192 - 4);
+});
+
+test("the model is blocked from live/<day>/log.jsonl and its blobs/", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load();
+  await g.start();
+  await g.sql("UPDATE dbo.T SET a = 1");
+  const [e] = await all();
+  const dayDir = join(store(), "live", e.day);
+  const tries = [
+    ["read", { path: join(dayDir, "log.jsonl") }],
+    ["read", { path: join(dayDir, "blobs", `${e.statement}.gz`) }],
+    ["bash", { command: `cat ${join(dayDir, "log.jsonl")}` }],
+    ["bash", { command: `ls ~/.coop/history/*/live/${e.day}/blobs/` }],
+    ["write", { path: join(dayDir, "log.jsonl"), content: "x" }],
+  ];
+  for (const [tool, input] of tries) {
+    const r = await callWith(g, input, tool);
+    assert.equal(r.blocked, true, `${tool} ${JSON.stringify(input)}`);
+    assert.match(r.reason, /change history/);
+  }
+});
