@@ -463,3 +463,47 @@ test("a statement blob that inflates past the cap is not read (bounded gunzip)",
   writeFileSync(join(store(), "live", row.day, "blobs", `${row.statement}.gz`), gzipSync(Buffer.alloc(64 * 1024 * 1024, 0x41)));
   assert.equal(lib.liveStatement(store(), row), null);
 });
+
+/** One call with its own input through tool_call and tool_result. */
+async function callWith(g, input, toolName = "mcp") {
+  const toolCallId = `w-${Math.random().toString(16).slice(2, 10)}`;
+  const d = await g.handlers.tool_call({ type: "tool_call", toolName, toolCallId, input }, g.ctx);
+  if (d && d.block) return { blocked: true, reason: String(d.reason) };
+  await g.handlers.tool_result({ type: "tool_result", toolName, toolCallId, input, content: [], isError: false }, g.ctx);
+  return { blocked: false, toolCallId };
+}
+
+test("/history restore refuses a live SQL row before reading its target as a file", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load();
+  await g.start();
+  await g.sql("UPDATE dbo.T SET a = 1");
+  const [e] = await all();
+  assert.equal(e.target, "DevWH");
+  writeFileSync(join(repo, "DevWH"), Buffer.alloc(6 * 1024 * 1024, 0x41)); // a file named like the Warehouse, over 5 MB
+  try {
+    await g.commands.history.handler(`restore ${e.id}`, g.ctx);
+    assert.match(g.notices.at(-1).m, /cannot undo a live database change/);
+    assert.doesNotMatch(g.notices.at(-1).m, /over 5 MB/);
+  } finally { rmSync(join(repo, "DevWH"), { force: true }); }
+});
+
+test("another MCP server's execute_query is not recorded as coop's Warehouse", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load({ pick: "once" });
+  await g.start();
+  const r = await callWith(g, { server: "other-sql", tool: "execute_query", args: JSON.stringify({ query: "UPDATE dbo.T SET a = 1" }) });
+  assert.equal(r.blocked, false, r.reason);
+  const [e] = await all();
+  assert.equal(e.kind, "live-sql");
+  assert.notEqual(e.target, "DevWH", "not named as the managed Warehouse");
+  assert.equal(e.environment, "unknown", "not given the managed entry's environment");
+  // The Warehouse name needs the same managed checks as the environment.
+  const deps = (mcp) => ({ readText: () => JSON.stringify(mcp), agentDir: AGENT, token: () => undefined });
+  const ev = { toolName: "mcp", input: sqlCall("UPDATE dbo.T SET a = 1") };
+  const entry = { _coop_target: { environment: "dev", item_name: "DevWH" } };
+  assert.equal(cg.sqlWriteItem(ev, deps({ mcpServers: { "fabric-sqlendpoint": entry }, _coop: { managed_servers: ["fabric-sqlendpoint"] } }), null), "DevWH");
+  assert.equal(cg.sqlWriteItem(ev, deps({ mcpServers: { "fabric-sqlendpoint": entry }, _coop: { managed_servers: [] } }), null), null, "not in managed_servers");
+  assert.equal(cg.sqlWriteItem(ev, deps({ mcpServers: { "fabric-sqlendpoint": entry, fabric_sqlendpoint: entry }, _coop: { managed_servers: ["fabric-sqlendpoint"] } }), null), null, "an alias collision");
+  assert.equal(cg.sqlWriteItem({ toolName: "mcp", input: { server: "other-sql", tool: "execute_query", args: "{}" } }, deps({ mcpServers: { "fabric-sqlendpoint": entry }, _coop: { managed_servers: ["fabric-sqlendpoint"] } }), null), null, "another server");
+});

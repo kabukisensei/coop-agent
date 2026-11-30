@@ -44,7 +44,7 @@ import { appendFileSync, existsSync, lstatSync, readFileSync, readlinkSync, real
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
-import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache } from "../../lib/action-history.mjs";
+import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache } from "../../lib/action-history.mjs";
 import { featureEnabled } from "../../lib/features.mjs";
 
 declare const Buffer: { from(value: string, encoding: "base64url"): { length: number; toString(encoding: "utf8" | "base64url"): string } };
@@ -2484,9 +2484,24 @@ export function sqlWriteItem(event: any, deps: LiveReadResolverDeps, contract: C
     const entry = requested === undefined ? contract.target : typeof requested === "string" ? contract.entries?.[requested] ?? null : null;
     return strictResolvedText(entry?.database);
   }
+  return managedSqlCall(event) ? managedSqlItem(deps) : null;
+}
+
+/** True when the call goes to coop's own managed Warehouse SQL server (not another
+ *  MCP server that happens to expose execute_query). */
+function managedSqlCall(event: any): boolean {
+  return String(effectiveMutationTarget(event).server || "").replace(/_/g, "-") === MANAGED_SQL_SERVER;
+}
+
+/** The managed entry's Warehouse name, under the same alias and managed_servers
+ *  checks as managedSqlEnvironment, or null. */
+function managedSqlItem(deps: LiveReadResolverDeps): string | null {
   try {
     const mcp = JSON.parse(deps.readText(managedMcpConfigPath(deps.agentDir)));
-    return strictResolvedText(mcp?.mcpServers?.[MANAGED_SQL_SERVER]?._coop_target?.item_name);
+    const aliases = Object.keys(mcp?.mcpServers || {}).filter((name) => name.replace(/-/g, "_") === "fabric_sqlendpoint");
+    if (aliases.length !== 1 || aliases[0] !== MANAGED_SQL_SERVER) return null;
+    if (!Array.isArray(mcp?._coop?.managed_servers) || !mcp._coop.managed_servers.includes(MANAGED_SQL_SERVER)) return null;
+    return strictResolvedText(mcp.mcpServers[MANAGED_SQL_SERVER]?._coop_target?.item_name);
   } catch { return null; }
 }
 
@@ -2711,7 +2726,9 @@ export function liveSqlWriteRecord(event: any, deps: LiveReadResolverDeps, contr
   if (!risk || risk.kind === "row-data") return null;
   const sql = callSqlText(event);
   if (!sql.trim()) return null;
-  const written = trustedWriteEnvironment(event, deps, contract);
+  const native = (effectiveMutationTarget(event).innerTool || effectiveMutationTarget(event).outerTool) === FABRIC_SQL_FALLBACK_TOOL;
+  // Another MCP server's execute_query is not coop's Warehouse: its environment is unknown.
+  const written = native || managedSqlCall(event) ? trustedWriteEnvironment(event, deps, contract) : "";
   const environment = written === "dev" || written === "test" ? written : written === "production" ? "prod" : "unknown";
   const { masked, parts } = sqlWriteParts(sql);
   const word = (LIVE_SQL_CLASS.exec(masked)?.[1] || "").toUpperCase();
@@ -4802,6 +4819,8 @@ function registerHistoryCommand(pi: ExtensionAPI, session: Session, history: His
       if (!found.length) return refusal(`no change ${words[1]} in this repository's history (/history lists them)`);
       if (found.length > 1) return refusal(`change ${words[1]} is in more than one repository's history; name it: /history restore ${words[1]} <repo folder>`);
       const { repoRoot, store, entry } = found[0];
+      // A live SQL row (or any row that is not a file edit) is refused before its target is read as a path.
+      if (entry.kind !== "file") return refusal(notRestorable(entry));
       const file = realPath(resolve(repoRoot, String(entry.target || "")));
       const rel = relative(repoRoot, file);
       if (!rel || rel.startsWith("..") || isAbsolute(rel)) return refusal(`${entry.target} is outside this repository, so coop does not restore it`);
