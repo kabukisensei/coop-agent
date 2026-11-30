@@ -640,6 +640,7 @@ try {
 
     $outTarget = Invoke-UpdateCheck @('--check')
     $outNoFabric = Invoke-UpdateCheck @('--check', '--no-fabric')
+    $outEdge = Invoke-UpdateCheck @('--check', '--edge')
     # A newer release whose manifest is only whitespace: --check must say it cannot
     # read it and keep this checkout's pins.
     [System.IO.File]::WriteAllText($runManifest, " `n")
@@ -656,6 +657,8 @@ try {
     else { Ok 'update.ps1 --check (run for real) names the target release and expects its pins' }
     if ((Get-ExpectedPin $outNoFabric 'ms-fabric-cli') -or (Get-ExpectedPin $outNoFabric $pi) -cne '1.7.0' -or (Get-ExpectedPin $outNoFabric 'tool-b') -cne '2.1.0') { Ko 'update.ps1 --check --no-fabric must drop the Fabric CLI row and still expect the target pins' $outNoFabric }
     else { Ok 'update.ps1 --check --no-fabric drops the Fabric CLI row and expects the target pins' }
+    if ($outEdge.Contains('the release this update would move to') -or -not $outEdge.Contains('--edge follows the head of main and the newest upstream versions, not a release')) { Ko 'update.ps1 --check --edge must say it follows main and upstream latest, not claim a release move' $outEdge }
+    else { Ok 'update.ps1 --check --edge says it follows main and upstream latest instead of claiming a release move' }
     if (-not $outUnreadable.Contains('the manifest of release v0.3.0 could not be read') -or (Get-ExpectedPin $outUnreadable $pi) -cne '1.5.2' -or (Get-ExpectedPin $outUnreadable 'tool-b') -cne '2.0.0') { Ko 'update.ps1 --check must say a release manifest it cannot read is unreadable and keep the checkout pins (pi 1.5.2)' $outUnreadable }
     else { Ok 'update.ps1 --check: an unreadable release manifest is named and the checkout pins are kept' }
     if ($leftover.Count -gt 0) { Ko 'no coop-manifest-*.json temp file may be left behind' (($leftover | ForEach-Object { $_.Name }) -join ', ') }
