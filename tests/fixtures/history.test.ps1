@@ -152,6 +152,40 @@ try {
     [System.IO.Directory]::Delete($hroot)
   } else { Ok 'a history folder that is itself a link is never followed (no link could be made here; skipped)' }
   Move-Item -LiteralPath $realHistory -Destination $hroot
+
+  # --- live SQL rows: their own day folders and a 30-day limit ---------------------------
+  $liveRoot = Join-Path $store 'live'
+  function New-Day([string]$Name) {
+    $dir = Join-Path $liveRoot $Name
+    New-Item -ItemType Directory -Force -Path (Join-Path $dir 'blobs') | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $dir 'log.jsonl'), 'x')
+    [System.IO.File]::WriteAllText((Join-Path $dir 'blobs\bb.gz'), 'x')
+    return $dir
+  }
+  $d8 = New-Day ($now.AddDays(-8).ToString('yyyy-MM-dd'))
+  $d31 = New-Day ($now.AddDays(-31).ToString('yyyy-MM-dd'))
+  $dBad = New-Day '2026-02-30'
+  if ((Get-CoopLiveHistoryDays -Days 45) -eq 30 -and (Get-CoopLiveHistoryDays -Days 7) -eq 7 -and (Get-CoopLiveHistoryDays -Days 0) -eq 30) { Ok 'the live limit is 30 days, or cleanup.days when shorter' } else { Ko 'live limit days' }
+  $listed = @(Get-CoopStaleHistoryLiveDayDirs -Days 45 -Now $now)
+  if ($listed.Count -eq 1 -and $listed[0] -eq $d31) { Ok 'a 31-day-old live day folder is listed, an 8-day-old one and a day that does not exist are not' } else { Ko 'stale live days' ($listed -join "`n") }
+  $listed7 = @(Get-CoopStaleHistoryLiveDayDirs -Days 7 -Now $now)
+  if ($listed7.Count -eq 2 -and ($listed7 -contains $d8)) { Ok 'cleanup.days 7: the 8-day-old live day folder is listed too' } else { Ko 'stale live days at 7' ($listed7 -join "`n") }
+  # Off: the daily cleanup removes nothing it did not remove before.
+  Set-Content -LiteralPath $cfg -Value '{"features":{"history":false}}' -Encoding ASCII
+  $offTargets = @(Get-CoopCleanupTargets -Days 45 -Now $now | Where-Object { $_.Name -ceq 'old live SQL history' })
+  $null = Invoke-CoopCleanup -Days 45 -Now $now
+  if ($offTargets.Count -eq 0 -and (Test-Path -LiteralPath $d31)) { Ok 'history off: no live SQL target, the old day folder stays' } else { Ko 'history off removed a live day folder' }
+  Set-Content -LiteralPath $cfg -Value '{"features":{"history":true}}' -Encoding ASCII
+  $dayLink = Join-Path $liveRoot ($now.AddDays(-60).ToString('yyyy-MM-dd'))
+  $outside3 = Join-Path $t 'outside3'
+  New-Item -ItemType Directory -Force -Path $outside3 | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $outside3 'precious.txt'), 'x')
+  $linkMade = New-Link $dayLink $outside3
+  $null = Invoke-CoopCleanup -Days 45 -Now $now
+  if (-not (Test-Path -LiteralPath $d31) -and (Test-Path -LiteralPath (Join-Path $d8 'blobs\bb.gz')) -and (Test-Path -LiteralPath $nov) -and (Test-Path -LiteralPath $oct)) { Ok 'the daily cleanup removes the old live day folder whole; recent days and the month folders stay' } else { Ko 'live day cleanup: the wrong folders went or stayed' }
+  if ($linkMade) {
+    if (Test-Path -LiteralPath (Join-Path $outside3 'precious.txt')) { Ok 'a link named like a live day folder is not followed' } else { Ko 'the cleanup removed a file through a linked live day folder' }
+  } else { Ok 'a link named like a live day folder is not followed (no link could be made here; skipped)' }
 } finally {
   Restore-Env $saved
   Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue

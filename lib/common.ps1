@@ -2481,7 +2481,72 @@ function Get-CoopCleanupTargets {
   foreach ($month in @(Get-CoopStaleHistoryMonthDirs -Days $Days -Now $Now)) {
     $targets += [pscustomobject]@{ Name = 'old change history'; Root = $month; Filter = @('*'); Entries = @(); Days = 0; Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $true; DropEmptyRoot = $true }
   }
+  # Live SQL rows (Aaron 2026-11-30: not kept forever): their own day folders go
+  # whole after 30 days, or cleanup.days when that is shorter. Only while Change
+  # history is on: off removes nothing it did not remove before.
+  if (Test-CoopHistoryOn) {
+    foreach ($day in @(Get-CoopStaleHistoryLiveDayDirs -Days $Days -Now $Now)) {
+      $targets += [pscustomobject]@{ Name = 'old live SQL history'; Root = $day; Filter = @('*'); Entries = @(); Days = 0; Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $true; DropEmptyRoot = $true }
+    }
+  }
   return $targets
+}
+
+# Live SQL rows are kept 30 days, or cleanup.days when that is shorter
+# (lib\action-history.mjs liveRetentionDays). 0 (cleanup off) keeps 30.
+$script:CoopLiveHistoryDays = 30
+function Get-CoopLiveHistoryDays {
+  param([int]$Days = (Get-CoopCleanupDays))
+  if ($Days -gt 0 -and $Days -lt $script:CoopLiveHistoryDays) { return $Days }
+  return $script:CoopLiveHistoryDays
+}
+
+# Change history's switch as lib\features.mjs reads it: on unless the config says
+# features.history false; a config that does not parse is off (fail safe).
+function Test-CoopHistoryOn {
+  $f = Get-CoopConfigFile
+  if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $true }
+  try {
+    $raw = Get-Content -LiteralPath $f -Raw -Encoding UTF8
+    if ($null -eq $raw -or -not $raw.Trim()) { return $true }
+    $cfg = $raw | ConvertFrom-Json
+    if ($null -eq $cfg -or $cfg -is [array]) { return $false }
+    if (-not $cfg.PSObject.Properties['features'] -or $null -eq $cfg.features) { return $true }
+    if (-not $cfg.features.PSObject.Properties['history']) { return $true }
+    return ($cfg.features.history -is [bool] -and $cfg.features.history)
+  } catch { return $false }
+}
+
+# The live SQL day folders (<profile dir>\history\<repo>-<hash8>\live\<yyyy-MM-dd>)
+# older than the live limit. Links and junctions are never followed: the history
+# folder, a store, its live folder or a day folder. A name that is no real day is
+# left alone; today never goes.
+function Get-CoopStaleHistoryLiveDayDirs {
+  param([int]$Days = (Get-CoopCleanupDays), [datetime]$Now = [datetime]::UtcNow)
+  $stale = @()
+  if ($Days -le 0) { return $stale }
+  $keep = Get-CoopLiveHistoryDays -Days $Days
+  $root = Join-Path (Get-CoopProfileDir) 'history'
+  if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $stale }
+  $rootItem = $null
+  try { $rootItem = Get-Item -LiteralPath $root -Force -ErrorAction Stop } catch { return $stale }
+  if (Test-CoopReparsePoint $rootItem) { return $stale }
+  $cutoff = $Now.ToUniversalTime().AddDays(-1 * $keep).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+  foreach ($store in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+    if (Test-CoopReparsePoint $store) { continue }
+    $live = Join-Path $store.FullName 'live'
+    if (-not (Test-Path -LiteralPath $live -PathType Container)) { continue }
+    $liveItem = $null
+    try { $liveItem = Get-Item -LiteralPath $live -Force -ErrorAction Stop } catch { continue }
+    if (Test-CoopReparsePoint $liveItem) { continue }
+    foreach ($d in @(Get-ChildItem -LiteralPath $live -Directory -Force -ErrorAction SilentlyContinue)) {
+      if ((Test-CoopReparsePoint $d) -or $d.Name -notmatch '^\d{4}-\d{2}-\d{2}$') { continue }
+      $parsed = [datetime]::MinValue
+      if (-not [datetime]::TryParseExact($d.Name, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)) { continue }
+      if ([string]::CompareOrdinal($d.Name, $cutoff) -lt 0) { $stale += $d.FullName }
+    }
+  }
+  return $stale
 }
 
 # The change history's month folders (<profile dir>\history\<repo>-<hash8>\<yyyy-MM>)
