@@ -5,6 +5,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **Change history records live SQL writes.** Every Warehouse SQL write coop runs, asked about or not, gets a "Live SQL" History row with its environment, target, statement class, objects, ok/error and the statement text (capped at 8 KB, never secret-looking text), shown by `/history` and the Changes pane's History view with a Copy button and no Restore. These rows are kept for 30 days (or `cleanup.days` when shorter) in their own day folders. Reads, declined and blocked calls are not recorded, and the audit log still never holds SQL.
+
 ### Changed
 - **New tool pins:** coop-data-doc 1.6.4, coop-schema-compare 0.1.16, coop-sql-source-control 1.0.21. The data-doc setup now asks about layers, schemas and Power BI mappings for live-snapshot estates; schema-compare restores triggers on rebuilt tables correctly; sqlsc handles CRLF migrations like LF ones.
 
