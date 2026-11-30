@@ -1339,7 +1339,7 @@ await check("review comments: off (or an unreadable setting) is ED1 byte for byt
   assert.deepEqual(await reviewCases.renderAll(join(ROOT, "desktop", "renderer")), ed1Golden.renderDiff, "renderDiff draws ED1's DOM when comments are off");
   assert.deepEqual(await reviewCases.renderAll(join(ROOT, "desktop", "renderer"), { comments: false }), ed1Golden.renderDiff);
   // The pane keeps ED1's click path whenever the setting is not on.
-  const pane = readFileSync(join(ROOT, "desktop", "renderer", "pane-changes.mjs"), "utf8");
+  const pane = readFileSync(join(ROOT, "desktop", "renderer", "pane-changes.mjs"), "utf8").replace(/\r\n/g, "\n");
   assert.match(pane, /if \(reviewing\(\)\) \{ commentClick\(event\); return; \}\n    const selection = window\.getSelection \? String\(window\.getSelection\(\)\) : "";\n    if \(selection\) return;\n    const row = event\.target\.closest\("\[data-line\]"\);\n    if \(row && diffBox\.contains\(row\)\) openFixForm\(row\);/);
   assert.match(pane, /if \(event\.shiftKey && reviewing\(\) && event\.target\.closest/, "a shift-click is a range only while comments are on");
   assert.match(pane, /try \{ return typeof isCommentsOn === "function" && isCommentsOn\(\) === true; \} catch \{ return false; \}/, "a failing read is off");
@@ -1383,7 +1383,7 @@ await check("review comments: new, removed and range comments make one numbered 
   const odd = { repoLabel: "sql", path: "a.sql", side: "old", from: 3, to: 3, text: ["  SELECT `x`,\t y  "], note: "keep" };
   assert.equal(reviewPrompt([odd]).split("\n")[1], "1. a.sql line 3 (removed) `SELECT 'x', y`: keep", "a removed line names its text like ED1 does");
   assert.match(reviewPrompt([odd, { ...odd, repoLabel: "pbi" }]), /^Review comments on the Changes pane \(repos sql, pbi\):/);
-  const pane = readFileSync(join(ROOT, "desktop", "renderer", "pane-changes.mjs"), "utf8");
+  const pane = readFileSync(join(ROOT, "desktop", "renderer", "pane-changes.mjs"), "utf8").replace(/\r\n/g, "\n");
   assert.match(pane, /state\.lastPrompt = reviewPrompt\(batch\);\n    setPrompt\(state\.lastPrompt\);/, "the batch goes to the composer");
   assert.ok(!/coop\.command\(/.test(pane), "the pane never sends a prompt itself");
   assert.match(pane, /`Send to coop \(\$\{waiting\} \$\{waiting === 1 \? "comment" : "comments"\}\)`/);
@@ -1726,7 +1726,7 @@ await check("streaming turn: every patched frame serializes exactly as a fresh r
   frames.forEach((f, i) => assert.equal(f.patched, f.fresh, `frame ${i} differs`));
   const tail = frames.filter((f) => f.streaming).slice(-20);
   assert.ok(tail.reduce((n, f) => n + f.patchedCreated, 0) < tail.reduce((n, f) => n + f.freshCreated, 0), "unchanged prose is kept, not rebuilt");
-  const app = readFileSync(join(ROOT, "desktop", "renderer", "app.mjs"), "utf8");
+  const app = readFileSync(join(ROOT, "desktop", "renderer", "app.mjs"), "utf8").replace(/\r\n/g, "\n");
   assert.match(app, /turn\.some\(\(item\) => item\.streaming\) \? patchTurn\(old, turn, app\.tl, app\.prefs\)\n\s*: renderTurn\(turn, app\.tl, app\.prefs\)/, "flush patches only a streaming turn over its old node");
 });
 
