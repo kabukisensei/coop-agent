@@ -1484,7 +1484,7 @@ const isSchemaCompareRepo = (value: unknown): boolean => typeof value === "strin
 const SQL_MUTATION_VERB = /\b(ALTER|CREATE|DBCC|DELETE|DENY|DISABLE|DROP|ENABLE|EXEC|EXECUTE|GRANT|IDENTITY_INSERT|INSERT|KILL|MERGE|RECONFIGURE|RENAME|REPLACE|REVOKE|SETUSER|TRUNCATE|UPDATE|UPSERT)\b/i;
 const SQL_MUTATING_INTO = /\b(?:SELECT|COPY)\b[\s\S]*?\bINTO\b/i;
 
-function sqlWithoutComments(sql: string, preserveBracketIdentifiers = false): string {
+function sqlWithoutComments(sql: string, preserveBracketIdentifiers = false, brackets?: string[]): string {
   // Lex rather than regex-replace: comment delimiters inside SQL strings and
   // quoted identifiers are data, not comments. Literal/identifier contents are
   // blanked too, so words such as 'DELETE' do not create false mutations.
@@ -1504,7 +1504,10 @@ function sqlWithoutComments(sql: string, preserveBracketIdentifiers = false): st
         state = "bracket";
         // Scope checks need an opaque identifier token so [db].[schema].[table]
         // cannot disappear before cross-database detection. Never retain its text.
-        out += preserveBracketIdentifiers ? "__coop_bracket_identifier__" : " ";
+        // With a collector each real quoted identifier gets a numbered placeholder
+        // and its text is kept by number (never a [...] in a comment or string).
+        out += brackets ? `__coop_bracket_identifier_${brackets.length}__` : preserveBracketIdentifiers ? "__coop_bracket_identifier__" : " ";
+        if (brackets) brackets.push("[");
         i += 1; continue;
       }
       out += ch; i += 1; continue;
@@ -1523,8 +1526,10 @@ function sqlWithoutComments(sql: string, preserveBracketIdentifiers = false): st
       out += ch === "\r" || ch === "\n" ? ch : " "; i += 1; continue;
     }
     const closing = state === "single" ? "'" : state === "double" ? '"' : "]";
-    if (ch === closing && next === closing) { out += "  "; i += 2; continue; }
-    if (ch === closing) { state = "normal"; out += " "; i += 1; continue; }
+    const inBracket = state === "bracket" && brackets && brackets.length > 0;
+    if (ch === closing && next === closing) { if (inBracket) brackets[brackets.length - 1] += "]]"; out += "  "; i += 2; continue; }
+    if (ch === closing) { if (inBracket) brackets[brackets.length - 1] += "]"; state = "normal"; out += " "; i += 1; continue; }
+    if (inBracket) brackets[brackets.length - 1] += ch;
     out += ch === "\r" || ch === "\n" ? ch : " "; i += 1;
   }
   return out;
@@ -2667,11 +2672,11 @@ const SQL_EFFECT_WORD: Record<string, string> = {
  *  dbo.Old". Statements coop cannot name are counted. Empty when nothing is found. */
 /** Each write the executable SQL text names, in order: { verb, kind, object }. */
 function sqlWriteParts(sql: string): { masked: string; parts: Array<{ verb: string; kind: string; object: string }> } {
-  const masked = sqlWithoutComments(String(sql ?? ""), true);
-  // Quoted identifiers survive masking as placeholders; the originals are read back in order.
-  const brackets = [...String(sql ?? "").matchAll(/\[[^\]]*\]/g)].map((m) => m[0]);
-  let bracketIndex = 0;
-  const unmask = (name: string) => name.replace(/\s+/g, "").replace(/__coop_bracket_identifier__/g, () => brackets[bracketIndex++] ?? "[?]");
+  // Quoted identifiers survive masking as placeholders; the masker collects each
+  // one's text in order, so a [...] in a comment or string is never read back.
+  const brackets: string[] = [];
+  const masked = sqlWithoutComments(String(sql ?? ""), true, brackets);
+  const unmask = (name: string) => name.replace(/\s+/g, "").replace(/__coop_bracket_identifier_(\d+)__/g, (_m, n) => brackets[Number(n)] ?? "[?]");
   const parts: Array<{ verb: string; kind: string; object: string }> = [];
   for (const m of masked.matchAll(SQL_EFFECT)) {
     const [, ddl, kind, ddlObject, ins, insObject, upd, updObject, del, delObject, mrg, mrgObject, exec, execObject, perm, sel, selObject] = m;

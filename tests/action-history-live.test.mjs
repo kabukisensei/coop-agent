@@ -9,6 +9,7 @@ import { strict as assert } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { gzipSync } from "node:zlib";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -373,4 +374,92 @@ test("support bundles (coop support, --incident, --export) never include the his
     assert.ok(!t.includes("SupportProbe"), "no object name");
     assert.ok(!/[\\/]history[\\/]/.test(t), "no history folder path");
   }
+});
+
+// --- Round 2 (Neon's review) ------------------------------------------------------
+const logText = (e) => readFileSync(join(store(), "live", e.day, "log.jsonl"), "utf8");
+/** A row as the readers return it (with its day folder). */
+const rowOf = (e) => lib.readEntries(store(), { limit: Infinity }).find((r) => r.id === e.id);
+
+test("a [...] in a comment or string never becomes an object name; a secret-looking statement keeps no object names", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load({ pick: "once" });
+  await g.start();
+  const leaky = [
+    "-- [Password=hunter2]\nUPDATE [dbo].[Cfg] SET a = 1",
+    "UPDATE dbo.T SET v = '[Bearer eyJabcdefghij.klmnopqrstu.vwxyz012345]' WHERE id = 1; UPDATE [dbo].[T2] SET a = 1",
+    "CREATE LOGIN [Password=hunter2] WITH PASSWORD = 'x'",
+  ];
+  for (const q of leaky) assert.equal((await g.sql(q)).blocked, false, q);
+  const rows = await all();
+  assert.equal(rows.length, 3);
+  for (const e of rows) {
+    assert.equal(e.excluded, "secret-looking text");
+    assert.deepEqual(e.objects, [], "no object names from excluded text");
+  }
+  const log = logText(rows[0]);
+  for (const word of ["hunter2", "Bearer", "eyJabcdefghij"]) assert.ok(!log.includes(word), `${word} is not in log.jsonl`);
+});
+
+test("object names come from real quoted identifiers only, in their own order", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const g = load({ pick: "once" });
+  await g.start();
+  await g.sql("INSERT INTO [dbo].[T] ([col1]) VALUES (1); UPDATE [dbo].[T2] SET a = 1");
+  await g.sql("-- see [ticket 12]\nUPDATE [dbo].[Cfg] SET b = '[x]' WHERE [id] = 1");
+  await g.sql("UPDATE [dbo].[odd]]name] SET a = 1");
+  const rows = await all();
+  const byObj = (o) => rows.find((e) => e.objects.includes(o));
+  assert.deepEqual(byObj("[dbo].[T]").objects, ["[dbo].[T]", "[dbo].[T2]"]);
+  assert.deepEqual(byObj("[dbo].[Cfg]").objects, ["[dbo].[Cfg]"]);
+  assert.deepEqual(byObj("[dbo].[odd]]name]").objects, ["[dbo].[odd]]name]"]);
+});
+
+// Each one stored its text before (Neon's review, finding 2).
+const BYPASSES = [
+  ["a comment between PASSWORD and =", "ALTER LOGIN app WITH PASSWORD /* c */ = 'Sup3r-s3cret!'"],
+  ["a line comment between PASSWORD and =", "ALTER LOGIN app WITH PASSWORD -- c\n= 'Sup3r-s3cret!'"],
+  ["a comment between SECRET and =", "CREATE DATABASE SCOPED CREDENTIAL c WITH IDENTITY = 'x', SECRET /* c */ = 'Sup3r-s3cret!'"],
+  ["a comment between IDENTIFIED and BY", "CREATE LOGIN app IDENTIFIED /* c */ BY 'Sup3r-s3cret!'"],
+  ["PASSWORD with no =", "CREATE USER app WITH PASSWORD 'Sup3r-s3cret!'"],
+  ["SECRET with no =", "ALTER DATABASE SCOPED CREDENTIAL c WITH IDENTITY = 'x', SECRET N'Sup3r-s3cret!'"],
+  ["OLD_PASSWORD alone", "ALTER LOGIN app WITH OLD_PASSWORD = 'Sup3r-s3cret!'"],
+  ["sp_addlogin", "EXEC sp_addlogin 'app', 'Sup3r-s3cret!'"],
+  ["sp_password", "EXEC sp_password 'old', 'Sup3r-s3cret!', 'app'"],
+  ["sp_addlinkedsrvlogin @rmtpassword", "EXEC sp_addlinkedsrvlogin @rmtsrvname='s', @rmtpassword='Sup3r-s3cret!'"],
+  ["sp_setapprole", "EXEC sp_setapprole 'r', 'Sup3r-s3cret!'"],
+  ["a @...token parameter", "EXEC dbo.SetCfg @AppToken = 'Sup3r-s3cret!'"],
+  ["a @...key parameter", "EXEC dbo.SetCfg @MasterKey = 'Sup3r-s3cret!'"],
+  ["ENCRYPTBYPASSPHRASE", "UPDATE dbo.T SET c = ENCRYPTBYPASSPHRASE('Sup3r-s3cret!', c)"],
+  ["DECRYPTBYPASSPHRASE", "SELECT DECRYPTBYPASSPHRASE('Sup3r-s3cret!', c) AS v INTO dbo.X FROM dbo.T"],
+  ["KEY_SOURCE", "CREATE SYMMETRIC KEY k WITH KEY_SOURCE = 'Sup3r-s3cret!', ALGORITHM = AES_256 ENCRYPTION BY CERTIFICATE c"],
+  ["HTTP Basic", "INSERT INTO dbo.Hdr VALUES ('Authorization: Basic dXNlcjpwYXNz')"],
+  ["a URL-encoded SAS signature", "INSERT INTO dbo.U VALUES ('https://a.blob.core.windows.net/c?sv=2022&sig%3DSup3rs3cret')"],
+];
+for (const [name, sql] of BYPASSES) {
+  test(`secret-looking text is not stored: ${name}`, async () => {
+    reset(); setSwitch(true);
+    const e = rowOf(await lib.recordLiveSql({ cwd: repo, tool: "fabric-sqlendpoint/execute_query", environment: "dev", target: "DevWH", statementClass: "other", objects: ["dbo.T"], sql }));
+    assert.equal(e.excluded, "secret-looking text");
+    assert.equal(e.statement, null);
+    assert.equal(existsSync(join(store(), "live", e.day, "blobs")), false, "no blob was written");
+    assert.ok(!logText(e).includes("Sup3r") && !logText(e).includes("dXNlcjpwYXNz"), "the secret is not in log.jsonl");
+  });
+}
+
+test("ordinary statements are still stored (the secret rules do not catch everyday SQL)", async () => {
+  reset(); setSwitch(true);
+  for (const sql of ["UPDATE dbo.Users SET PasswordHash = HASHBYTES('SHA2_256', s) WHERE id = 1", "EXEC dbo.Load @Day = '2026-11-30', @Batch = 3", "INSERT INTO dbo.Notes (t) VALUES ('Basic plan')"]) {
+    const e = rowOf(await lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", sql }));
+    assert.equal(e.excluded, undefined, sql);
+    assert.equal(lib.liveStatement(store(), e), sql);
+  }
+});
+
+test("a statement blob that inflates past the cap is not read (bounded gunzip)", async () => {
+  reset(); setSwitch(true);
+  const row = rowOf(await lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", sql: "UPDATE dbo.T SET a = 1" }));
+  assert.equal(lib.liveStatement(store(), row), "UPDATE dbo.T SET a = 1");
+  writeFileSync(join(store(), "live", row.day, "blobs", `${row.statement}.gz`), gzipSync(Buffer.alloc(64 * 1024 * 1024, 0x41)));
+  assert.equal(lib.liveStatement(store(), row), null);
 });
