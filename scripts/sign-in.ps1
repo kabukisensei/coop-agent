@@ -17,7 +17,7 @@
 #      be minted and never prints or logs one; the window's launch then reuses
 #      the result (the .az-ok marker, 30 minutes);
 #   3. opens the coop window on the recorded client folder;
-#   4. with the Daily lineage refresh on (off by default), schedules today's
+#   4. with the Daily lineage refresh on (the default), schedules today's
 #      refresh 20 minutes after this sign-in started, the update wait included
 #      (scripts\docs-refresh.ps1); off, it only looks at the config text.
 # The steps run in this order on purpose: the installer replaces the folder az,
@@ -185,13 +185,13 @@ function Invoke-CoopSignIn {
       Start-Process -FilePath $ps -WorkingDirectory $HOME -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$launcher`"", 'desktop')
     }
     Write-CoopSignInLine 'opened the coop window'
-    # 4. The daily lineage refresh. Off (the default) costs one look at the
-    #    config's text (lib\common.ps1 Start-CoopDocsRefreshAtLaunch makes the
-    #    same check); the starter is loaded only when it may be on.
+    # 4. The daily lineage refresh (on by default). The starter reads the
+    #    switch (scripts\docs-refresh.ps1 Test-CoopDocsRefreshOn, the same
+    #    reader the launch uses) and returns 'off' without starting or writing
+    #    anything while it is off. COOP_NO_DOCS_REFRESH=1 schedules nothing.
     #    Its own try: nothing here may turn a good sign-in into a failed one.
     try {
-      $settings = Join-Path $profileDir 'config'
-      if ((Test-Path -LiteralPath $settings -PathType Leaf) -and ([System.IO.File]::ReadAllText($settings) -match '"docs_refresh"\s*:\s*true')) {
+      if ($env:COOP_NO_DOCS_REFRESH -ne '1') {
         . (Join-Path $PSScriptRoot 'docs-refresh.ps1')
         $refresh = Start-CoopDocsRefresh -ProfileDir $profileDir -From 'signin' -StartedAt $start -PowerShell $PowerShellPath
         if ($refresh -ne 'off') { Write-CoopSignInLine "daily lineage refresh: $(Get-CoopSignInRefreshLine $refresh)" }

@@ -18,8 +18,8 @@ Classification:
 - A native tool registered only while a feature switch is on carries the marker
   comment `// coop:feature <key>` on the line directly above its
   pi.registerTool call. Two totals follow (FEATURES-DESIGN, context budget):
-  the default-off total (everything not behind a switch: what a fresh install
-  sends) and the all-on total (plus every switched tool). The all-on total is
+  the default-off total (everything not behind a switch: what a client with
+  every feature switched off sends) and the all-on total (plus every switched tool). The all-on total is
   estimated_fixed_total_tokens, the number scripts/check-context-budget.ps1
   gates, so turning every feature on can never pass the ceiling.
 - Prompt template bodies are NOT counted in fixed total because Pi expands them
@@ -515,7 +515,7 @@ def main() -> int:
     )
     # All-on: every native tool, switched ones included (the gated total).
     total_chars = base_chars + native_tools["schema_chars"]
-    # Default-off: only the tools not behind a feature switch (a fresh install).
+    # Default-off: only the tools not behind a feature switch (every feature off).
     default_off_chars = base_chars + native_tools["default_off_schema_chars"]
 
     measurement = {
@@ -624,7 +624,7 @@ def main() -> int:
     for e in extensions["entries"]:
         print(f"  {e['name']:<24} {e['registered_tools']} tool(s), {e['registered_commands']} cmd(s)")
     print("")
-    print(f"Estimated fixed total, default-off ~{estimate_tokens(default_off_chars):,} tokens   (every feature off: what a fresh install sends)")
+    print(f"Estimated fixed total, default-off ~{estimate_tokens(default_off_chars):,} tokens   (every feature switched off)")
     print(f"Estimated fixed total, all-on      ~{estimate_tokens(total_chars):,} tokens   (every feature on: the gated total)")
     print(f"Total measured chars               {total_chars:,} all-on, {default_off_chars:,} default-off")
     print("")

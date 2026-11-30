@@ -104,9 +104,9 @@ const settled = () => cg.historySettled();
 const blobCount = (s = store()) => readdirSync(s).filter((m) => /^\d{4}-\d{2}$/.test(m)).reduce((n, m) => n + (existsSync(join(s, m, "blobs")) ? readdirSync(join(s, m, "blobs")).length : 0), 0);
 const reset = () => { rmSync(HISTORY, { recursive: true, force: true }); lib.clearGitIgnoredCache(); };
 
-test("off (the default): no history folder, no /history, the write goes through as today", async () => {
+test("off (an explicit false): no history folder, no /history, the write goes through as today", async () => {
   reset();
-  rmSync(CONFIG, { force: true });
+  setSwitch(false);
   const g = load();
   assert.equal(g.commands.history, undefined, "/history is registered only while the switch is on");
   const r = await g.fileTool("write", "docs/off.md", "off\n");
@@ -114,11 +114,24 @@ test("off (the default): no history folder, no /history, the write goes through 
   assert.equal(r.result, undefined, "tool_result changes nothing");
   await settled();
   assert.equal(existsSync(HISTORY), false, "off makes no folder");
-  setSwitch(false);
+  writeFileSync(CONFIG, "{broken");
   const g2 = load();
+  assert.equal(g2.commands.history, undefined, "a config that does not parse is off: no /history");
   await g2.fileTool("write", "docs/off.md", "still off\n");
   await settled();
-  assert.equal(existsSync(HISTORY), false, "an explicit false is off too");
+  assert.equal(existsSync(HISTORY), false, "a broken config is off too (fail safe)");
+});
+
+test("on by default: no config registers /history and records the write", async () => {
+  reset();
+  rmSync(CONFIG, { force: true });
+  const g = load();
+  assert.ok(g.commands.history, "/history is registered with no config (the default)");
+  const r = await g.fileTool("write", "docs/default.md", "default\n");
+  assert.equal(r.blocked, false);
+  await settled();
+  assert.equal(existsSync(HISTORY), true, "the default records into the history folder");
+  rmSync(CONFIG, { force: true });
 });
 
 test("on: one line per write with every field, the store keyed by slug + hash of the real root", async () => {

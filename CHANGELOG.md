@@ -5,6 +5,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **Client instructions, Change history, Diff review comments and Daily lineage
+  refresh are on by default.** When `~/.coop/config` does not set one of them (or
+  there is no file yet), it is on; SQL source control stays off by default. Each
+  still turns off with `coop settings set <key> off` or the window's Settings, and
+  an explicit `false` behaves exactly as before. A config that cannot be read or
+  parsed still turns every feature off. `lib/features.mjs` carries each feature's
+  `defaultOn`, and the PowerShell daily-refresh check reads the switch the same way.
+
 ## [0.43.0] — 2026-11-29
 
 ### Added

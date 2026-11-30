@@ -24,6 +24,7 @@
 #   Invoke-DrDesktop                the real `coop desktop --app <fake window>`
 #   Invoke-DrWaiter <argv>          the waiter, run to its end in this process' child
 #   Set-DrFeature on|off            through the one writer (coop settings)
+#   Clear-DrCalls                   forget the recorded starts
 #
 # Fakes: the built-in powershell.exe is a recorder (sign-in.ps1 -PowerShellPath,
 # and COOP_BUILTIN_POWERSHELL for coop's starter); with -Forward (the process
@@ -44,7 +45,7 @@ $coop = Join-Path $drRoot 'bin\coop.ps1'
 $t = Join-Path ([System.IO.Path]::GetTempPath()) ('coop-cw6-' + [guid]::NewGuid().ToString('N'))
 $drSaved = Save-Env @('PATH', 'HOME', 'USERPROFILE', 'COOP_DIR', 'COOP_AGENT_DIR', 'PI_CODING_AGENT_DIR', 'COOP_NO_ISOLATE', 'COOP_MACHINE_DIR',
   'COOP_SKIP_AZ', 'COOP_AZ_BIN', 'COOP_SKIP_EXT_CHECK', 'COOP_NO_MODEL_LOGIN', 'NO_COLOR', 'PYTHONPATH', 'TEMP', 'TMP', 'TMPDIR',
-  'COOP_BUILTIN_POWERSHELL', 'COOP_DOCS_REFRESH_CLOCK', 'COOP_DOCS_REFRESH_POLL_MS', 'COOP_DOCS_REFRESH_LIMIT_SECONDS', 'APPDATA', 'COOP_DATA_DOC_BIN', 'COOP_TEST_DR_REAL', 'COOP_TEST_DR_GRANDCHILD',
+  'COOP_BUILTIN_POWERSHELL', 'COOP_NO_DOCS_REFRESH', 'COOP_DOCS_REFRESH_CLOCK', 'COOP_DOCS_REFRESH_POLL_MS', 'COOP_DOCS_REFRESH_LIMIT_SECONDS', 'APPDATA', 'COOP_DATA_DOC_BIN', 'COOP_TEST_DR_REAL', 'COOP_TEST_DR_GRANDCHILD',
   'COOP_DATA_DOC_ACCESS_TOKEN', 'COOP_DESKTOP_SPEC', 'COOP_DESKTOP_DATA', 'COOP_FIRST_RUN', 'COOP_PRIME_MODEL_LOGIN',
   'COOP_TEST_DR_CALLS', 'COOP_TEST_DR_LOG', 'COOP_TEST_DR_TOKEN', 'COOP_TEST_DR_REFRESH', 'COOP_TEST_DR_BUILD', 'COOP_TEST_DR_SLEEP', 'COOP_PROJECT_YML', 'COOP_FABRIC_MCP_TOKEN')
 
@@ -65,6 +66,8 @@ $env:COOP_AZ_BIN = Join-Path $t 'nonexistent-az'
 $env:COOP_SKIP_EXT_CHECK = '1'
 $env:COOP_NO_MODEL_LOGIN = '1'
 $env:NO_COLOR = '1'
+# The runners set COOP_NO_DOCS_REFRESH for every other fixture; this one tests the refresh.
+Remove-Item Env:\COOP_NO_DOCS_REFRESH -ErrorAction SilentlyContinue
 foreach ($n in @('PI_CODING_AGENT_DIR', 'COOP_NO_ISOLATE', 'COOP_DOCS_REFRESH_LIMIT_SECONDS', 'COOP_TEST_DR_TOKEN', 'COOP_TEST_DR_REFRESH', 'COOP_TEST_DR_BUILD', 'COOP_TEST_DR_SLEEP', 'COOP_PROJECT_YML', 'COOP_FABRIC_MCP_TOKEN',
   'COOP_DATA_DOC_BIN', 'COOP_TEST_DR_REAL', 'COOP_TEST_DR_GRANDCHILD', 'COOP_DATA_DOC_ACCESS_TOKEN', 'COOP_DESKTOP_SPEC', 'COOP_DESKTOP_DATA', 'COOP_FIRST_RUN', 'COOP_PRIME_MODEL_LOGIN')) { Remove-Item -LiteralPath "Env:\$n" -ErrorAction SilentlyContinue }
 $drProfile = Join-Path $drHome '.coop'
@@ -180,6 +183,8 @@ function Read-DrJsonLines([string]$File) {
   return @(Get-Content -LiteralPath $File -Encoding UTF8 | Where-Object { $_ } | ForEach-Object { , ($_ | ConvertFrom-Json) })
 }
 function Get-DrCalls { return @(Read-DrJsonLines $env:COOP_TEST_DR_CALLS) }
+# Forget every recorded start (the calls, their environments, the waiters' pids).
+function Clear-DrCalls { foreach ($f in @($env:COOP_TEST_DR_CALLS, ($env:COOP_TEST_DR_CALLS + '.env'), ($env:COOP_TEST_DR_CALLS + '.waiters'))) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
 function Get-DrWaiterCalls { return @(Get-DrCalls | Where-Object { @($_ | Where-Object { ([string]$_).ToLower().EndsWith('docs-refresh.ps1') }).Count -gt 0 }) }
 function Get-DrHelperCalls { return @(Read-DrJsonLines $env:COOP_TEST_DR_LOG | Where-Object { $_.PSObject.Properties['request'] }) }
 function Get-DrStateDoc { if (Test-Path -LiteralPath $drState) { return (Get-Content -LiteralPath $drState -Raw -Encoding UTF8 | ConvertFrom-Json) } return $null }

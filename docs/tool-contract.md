@@ -486,7 +486,7 @@ pin after the tool converges; a failed inject is said on the unit line and does 
 fail it) and the ODBC Driver 18. The committed `catalog_snapshot` below is a
 separate feature and is unchanged.
 
-**The Daily lineage refresh** (Features, `docs-refresh`, off by default) runs the
+**The Daily lineage refresh** (Features, `docs-refresh`, on by default) runs the
 same helper once a day without a session: `scripts/docs-refresh.ps1`, started 20
 minutes after Windows sign-in or coop's start (whichever comes first), reads the
 client folder from `~/.coop/client.json`, gives the child `COOP_PROJECT_YML` (its
@@ -509,6 +509,11 @@ The result is `~/.coop/docs-refresh/state.json` (`day`, `from`, `started`,
 the log), `files_changed`, `objects_changed`, `sources`, and the one `line`
 doctor and the next session start show: what happened and where to fix it, no
 code). `~/.coop/logs/docs-refresh.log` has the line with `[<result>: <detail>]`.
+`coop settings set docs-refresh off` turns it off for the client; an
+explicit `false`, or a `~/.coop/config` that does not parse, starts nothing.
+`COOP_NO_DOCS_REFRESH=1` in the environment of `coop` or the sign-in schedules
+nothing from that process (the test runners set it so no launch fixture leaves
+a waiter behind).
 
 ### `catalog_snapshot` (committed dev catalog snapshot)
 

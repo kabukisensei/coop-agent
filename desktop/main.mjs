@@ -47,7 +47,8 @@ import { createCompanionServer, DEFAULT_PORT } from "./lib/companion-server.mjs"
 import { tailnetOrigin } from "./lib/companion-tailscale.mjs";
 import { createPushSender, loadVapid } from "./lib/companion-push.mjs";
 import { configPath, draftsDirFor, folderPlaces, profileDir } from "../lib/paths.mjs";
-import { changedText, featureFor, listFeatures, setFeature } from "../lib/features.mjs";
+import { changedText, featureFor, setFeature } from "../lib/features.mjs";
+import { featureViewFor } from "./lib/features-view.mjs";
 import { historyDiff, historyOnIn, historyRows } from "./lib/history-view.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -288,12 +289,7 @@ function featureFile(state) {
   return configPath(toolEnv(state));
 }
 function featureView(state) {
-  try {
-    const list = listFeatures({ file: featureFile(state) });
-    return { ok: list.ok, error: list.error, errorKind: list.errorKind, file: list.file, features: list.features };
-  } catch (error) {
-    return { ok: false, error: error && error.message ? error.message : String(error), file: "", features: [] };
-  }
+  return featureViewFor(featureFile(state));
 }
 
 // The terminal rotates a vibe under its splash and on its working line; the

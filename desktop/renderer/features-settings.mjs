@@ -34,7 +34,7 @@ export async function refreshFeatures({ coop, info, changed }) {
 
 /** The message under the heading: the hint, or why the switches cannot change. */
 function headHint(view) {
-  if (view.ok !== false) return "All off unless you turn them on. Saved for this Windows user (coop settings in a terminal shows the same list).";
+  if (view.ok !== false) return "SQL source control starts off, the others on; turn any of them off or on here. Saved for this Windows user (coop settings in a terminal shows the same list).";
   if (!view.file) return "The feature switches could not be read.";
   // Only a file that does not parse is "not valid JSON"; a file coop could not
   // open (a lock, a permission) is not the person's to fix by deleting it.

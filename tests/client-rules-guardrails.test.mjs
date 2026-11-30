@@ -11,6 +11,9 @@
 //     are synced to the trace before the bundle loads. Metadata calls (lstat,
 //     exists) on a path the shell command itself names are the secret-link check
 //     every command gets; they never see the contents.
+//   - With Change history on (the default; its own guardrails instance), a denied
+//     edit or a non-edit call still reads nothing under .coop/rules/; only an
+//     approved edit is snapshotted, after the gate allows it.
 //   COOP_TEST_DIST=<bundled extensions> node tests/client-rules-guardrails.test.mjs
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -41,6 +44,14 @@ process.env.USERPROFILE = process.env.HOME;
 process.env.COOP_DIR = process.env.HOME;
 process.env.COOP_ROOT = fileURLToPath(new URL("..", import.meta.url));
 fs.mkdirSync(process.env.HOME, { recursive: true });
+// The rules gates do not depend on any feature switch. Change history (on by
+// default) records an edited file's bytes after the gates allow the edit, which
+// is not the gates reading the rules; this test pins it off so the trace below
+// sees only the gates, exactly as it did when every feature started off. One
+// check runs with it on (the default) to prove a denied edit or a non-edit call
+// still reads nothing under .coop/rules/.
+fs.mkdirSync(join(process.env.HOME, ".coop"), { recursive: true });
+fs.writeFileSync(join(process.env.HOME, ".coop", "config"), JSON.stringify({ schema_version: 1, features: { history: false } }));
 
 const repo = join(root, "client");
 const git = (...args) => {
@@ -420,6 +431,46 @@ try {
     assert.equal(cg.isClientCorrectionsPath(".coop/rules/corrections.md.bak"), false);
   });
 
+  await t("Change history on (the default): a denied edit or a non-edit call still reads nothing under .coop/rules/; only an approved edit snapshots the file", async () => {
+    resetHard();
+    const config = join(process.env.HOME, ".coop", "config");
+    const pinned = fs.readFileSync(config, "utf8");
+    fs.rmSync(config); // no config: every default, Change history on
+    // Change history is wired when the guardrails load (/history registered), so
+    // this check gets its own instance, loaded with the switch on.
+    const onHandlers = {};
+    cg.default({ ...pi, on: (ev, h) => { onHandlers[ev] = h; } });
+    const call = async (event, ctx) => { tracing = true; try { return await onHandlers.tool_call(event, ctx); } finally { tracing = false; } };
+    const file = (tool, path, ctx = ctxUi) => call({ toolName: tool, toolCallId: `c${++calls}`, input: tool === "write" ? { path, content: "x\n" } : tool === "read" ? { path } : { path, oldText: "a", newText: "b" } }, ctx);
+    const shell = (command, ctx = ctxUi) => call({ toolName: "bash", toolCallId: `c${++calls}`, input: { command } }, ctx);
+    const start = touched.length;
+    const contentReads = () => touched.slice(start).filter((x) => IN_RULES.test(x.path) && CONTENT_CALLS.has(x.call));
+    try {
+      confirms = []; confirmAnswer = true;
+      assert.equal(blocked(await file("write", ".coop/rules/corrections.md")), true, "the corrections log: blocked");
+      assert.equal(blocked(await file("edit", ".coop/rules/corrections.md")), true);
+      confirmAnswer = false;
+      assert.equal(blocked(await file("write", ".coop/rules/AGENTS.md")), true, "AGENTS.md declined");
+      assert.equal(blocked(await file("edit", ".coop/rules/AGENTS.md", ctxHeadless)), true, "AGENTS.md headless");
+      assert.equal(blocked(await shell("echo x >> .coop/rules/corrections.md")), true, "a shell write to the log");
+      assert.equal(blocked(await shell("cp x .coop/rules/AGENTS.md")), true, "a shell write declined");
+      confirms = []; confirmAnswer = true;
+      assert.equal(blocked(await file("read", ".coop/rules/corrections.md")), false, "a read is not gated");
+      assert.equal(blocked(await shell("cat .coop/rules/AGENTS.md")), false);
+      assert.equal(blocked(await shell("git status")), false);
+      assert.deepEqual(contentReads(), [], JSON.stringify(contentReads()));
+      // The positive control: Change history really is on in this instance, so
+      // an approved edit of AGENTS.md is snapshotted once the gate allows it.
+      assert.equal(blocked(await file("write", ".coop/rules/AGENTS.md")), false, "approved");
+      assert.ok(contentReads().some((x) => x.path.endsWith("AGENTS.md")), `Change history snapshots the approved edit: ${JSON.stringify(contentReads())}`);
+    } finally {
+      touched.length = start; // the approved snapshot is not the gates reading the rules (the trace check below)
+      fs.writeFileSync(config, pinned);
+      cg.resetSessionGovernance();
+      resetHard();
+    }
+  });
+
   await t("a project deny glob over .coop/rules/ blocks instead of asking", async () => {
     // The trusted snapshot is per session: start a new one so the edited contract is read.
     fs.writeFileSync(join(repo, ".coop", "project.yml"), "schema_version: 1\nrepositories:\n  client:\n    local_path: .\n    agent_never_commit:\n      - .coop/rules/**\n");
@@ -435,7 +486,7 @@ try {
 
   await t("the guardrails never read a file under .coop/rules/ (content reads traced across every commit above)", async () => {
     assert.ok(touched.some((x) => x.call === "readFileSync" && x.path.endsWith("project.yml")), "the trace sees the guardrails' own reads (the project file)");
-    assert.deepEqual(touched.filter((x) => IN_RULES.test(x.path) && CONTENT_CALLS.has(x.call)), []);
+    assert.deepEqual(touched.filter((x) => IN_RULES.test(x.path) && CONTENT_CALLS.has(x.call)), [], JSON.stringify(touched.filter((x) => IN_RULES.test(x.path) && CONTENT_CALLS.has(x.call))));
     const meta = touched.filter((x) => IN_RULES.test(x.path) && !CONTENT_CALLS.has(x.call));
     assert.ok(meta.every((x) => ["lstatSync", "existsSync", "statSync", "realpathSync"].includes(x.call)), JSON.stringify(meta));
   });
