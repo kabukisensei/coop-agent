@@ -546,6 +546,10 @@ try {
   $targetPlan = Get-CoopFleetPlanAtRelease -Tag $pinsCheck.Target
   $noManifestPlan = Get-CoopFleetPlanAtRelease -Tag 'v0.0.9'
   $noTagPlan = Get-CoopFleetPlanAtRelease -Tag 'v9.9.9'
+  # Checked HERE, before this test points the readers anywhere itself: the function's
+  # own finally must have put them back.
+  if ($script:CoopReleaseManifest -cne $priorManifestPath -or $env:COOP_RELEASE_MANIFEST -cne $priorManifestEnv) { Ko 'Get-CoopFleetPlanAtRelease must point the manifest readers back at the checkout manifest itself' "$($script:CoopReleaseManifest) / $($env:COOP_RELEASE_MANIFEST)" }
+  else { Ok 'Get-CoopFleetPlanAtRelease puts the manifest readers back itself' }
   # The checkout's own manifest at v0.1.0 is what $PLAN would read before the move.
   $env:COOP_RELEASE_MANIFEST = Join-Path $script:CoopRoot 'config\release-manifest.json'
   $script:CoopReleaseManifest = $env:COOP_RELEASE_MANIFEST
@@ -567,6 +571,99 @@ try {
   elseif ($script:CoopReleaseManifest -cne $priorManifestPath -or $env:COOP_RELEASE_MANIFEST -cne $priorManifestEnv) { Ko 'the manifest readers must point back at the checkout manifest afterwards' "$($script:CoopReleaseManifest) / $($env:COOP_RELEASE_MANIFEST)" }
   else { Ok '--check reads the target release pins from the tag: drift only for the changed pin, nothing moved, readers restored' }
   if (-not $updatePs.Contains('$targetPlan = Get-CoopFleetPlanAtRelease -Tag $repoCheck.Target') -or -not $updatePs.Contains('$checkPlan = $targetPlan') -or ($updatePs.IndexOf('Get-CoopFleetPlanAtRelease') -gt $updatePs.IndexOf('$piExp = $checkPlan.PiPin'))) { Ko 'update.ps1 --check must render the target release plan (Get-CoopFleetPlanAtRelease) when the repo row forecasts a move' } else { Ok 'update.ps1 --check renders the target release plan when the repo row forecasts a move' }
+
+  # 13e. The real scripts/update.ps1 --check, run in a child PowerShell from a clone
+  #      behind a release (#618 review): the expected column holds the target
+  #      release's pins, --no-fabric drops the Fabric CLI row, --edge does not claim a
+  #      release move, a release whose manifest is not a manifest falls back to the
+  #      checkout's pins and says so, and no temp manifest is left behind.
+  #      Get-CoopFleetPlanAtRelease gives $null for whitespace, null, [], {}, a
+  #      scalar or an object without pi.version, and reads a manifest with a BOM.
+  function New-RunManifest([string]$Pi, [string]$B, [string]$Npm) {
+    return '{"schema_version":1,"pi":{"package":"@earendil-works/pi-coding-agent","version":"' + $Pi + '"},"extensions":{},"python_tools":{"tool-a":"1.0.0","tool-b":"' + $B + '","ms-fabric-cli":"0.5.0"},"npm_tools":{"@microsoft/powerbi-report-authoring-cli":"' + $Npm + '"}}' + "`n"
+  }
+  # The expected column of one --check row ('' when the row is not printed).
+  function Get-ExpectedPin([string]$Out, [string]$Row) {
+    foreach ($l in ($Out -split "`r?`n")) { if ($l.TrimStart().StartsWith($Row + ' ') -and $l -match ' expected (\S+)') { return $Matches[1] } }
+    return ''
+  }
+  function Invoke-UpdateCheck([string[]]$Flags) {
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    return ((& $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path (Join-Path $script:runClone 'scripts') 'update.ps1') @Flags 2>$null) | Out-String)
+  }
+  $runSaved = Save-Env @('COOP_RELEASE_MANIFEST', 'COOP_ROOT', 'COOP_VERSION', 'TEMP', 'TMP', 'TMPDIR')
+  try {
+    $runOrigin = Join-Path $t 'run-origin.git'
+    $runSeed = Join-Path $t 'run-seed'
+    $runTmp = Join-Path $t 'run-tmp'
+    Invoke-FixtureGit @('init', '-q', '--bare', $runOrigin)
+    Invoke-FixtureGit @('-C', $runOrigin, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+    Invoke-FixtureGit @('init', '-q', $runSeed)
+    Invoke-FixtureGit @('-C', $runSeed, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+    New-Item -ItemType Directory -Force -Path (Join-Path $runSeed 'lib'), (Join-Path $runSeed 'scripts'), (Join-Path $runSeed 'config'), $runTmp | Out-Null
+    Copy-Item -LiteralPath (Join-Path (Join-Path $root 'lib') 'common.ps1') -Destination (Join-Path $runSeed 'lib')
+    Copy-Item -LiteralPath (Join-Path (Join-Path $root 'scripts') 'update.ps1') -Destination (Join-Path $runSeed 'scripts')
+    $runManifest = Join-Path (Join-Path $runSeed 'config') 'release-manifest.json'
+    [System.IO.File]::WriteAllText($runManifest, (New-RunManifest '1.5.2' '2.0.0' '3.0.0'))
+    Invoke-FixtureGit @('-C', $runSeed, 'add', '-A')
+    Add-FixtureCommit $runSeed 'r1' 'f1' '0.1.0'; Invoke-FixtureGit @('-C', $runSeed, 'tag', '-a', 'v0.1.0', '-m', 'v0.1.0')
+    [System.IO.File]::WriteAllText($runManifest, (New-RunManifest '1.7.0' '2.1.0' '3.1.0'))
+    Invoke-FixtureGit @('-C', $runSeed, 'add', '-A')
+    Add-FixtureCommit $runSeed 'r2' 'f2' '0.2.0'; Invoke-FixtureGit @('-C', $runSeed, 'tag', '-a', 'v0.2.0', '-m', 'v0.2.0')
+    # Tags that are not release-shaped (no forecast names them), each on a side commit.
+    $junk = [ordered]@{ 'junk-ws' = " `n"; 'junk-null' = "null`n"; 'junk-array' = "[]`n"; 'junk-empty' = "{}`n"; 'junk-scalar' = "42`n"; 'junk-nopi' = "{`"schema_version`":1}`n" }
+    foreach ($name in @($junk.Keys)) {
+      Invoke-FixtureGit @('-C', $runSeed, 'checkout', '-q', '--detach', 'v0.2.0')
+      [System.IO.File]::WriteAllText($runManifest, $junk[$name])
+      Invoke-FixtureGit @('-C', $runSeed, 'commit', '-q', '-a', '-m', $name)
+      Invoke-FixtureGit @('-C', $runSeed, 'tag', $name)
+    }
+    Invoke-FixtureGit @('-C', $runSeed, 'checkout', '-q', '--detach', 'v0.2.0')
+    [System.IO.File]::WriteAllText($runManifest, (New-RunManifest '1.8.0' '2.2.0' '3.2.0'), (New-Object System.Text.UTF8Encoding $true))
+    Invoke-FixtureGit @('-C', $runSeed, 'commit', '-q', '-a', '-m', 'bom')
+    Invoke-FixtureGit @('-C', $runSeed, 'tag', 'bom-ok')
+    Invoke-FixtureGit @('-C', $runSeed, 'checkout', '-q', 'main')
+    Invoke-FixtureGit @('-C', $runSeed, 'push', '-q', $runOrigin, 'main', '--tags')
+    $script:runClone = New-FixtureClone 'run-behind' @() $runOrigin
+    Invoke-FixtureGit @('-C', $script:runClone, 'reset', '-q', '--hard', 'v0.1.0')
+    # The child resolves its own root and manifest; temp files land in $runTmp.
+    Remove-Item Env:\COOP_RELEASE_MANIFEST, Env:\COOP_ROOT, Env:\COOP_VERSION -ErrorAction SilentlyContinue
+    $env:TEMP = $runTmp; $env:TMP = $runTmp; $env:TMPDIR = $runTmp
+
+    $junkPlans = @(foreach ($name in @($junk.Keys)) { if ($null -ne (Get-CoopFleetPlanAtRelease -Tag $name)) { $name } })
+    $bomPlan = Get-CoopFleetPlanAtRelease -Tag 'bom-ok'
+    if ($junkPlans.Count -gt 0) { Ko 'a tag whose manifest is whitespace, null, [], {}, a scalar or lacks pi.version must give $null, not an empty plan' ($junkPlans -join ', ') }
+    else { Ok 'Get-CoopFleetPlanAtRelease: whitespace, null, [], {}, a scalar or no pi.version gives $null' }
+    if ($null -eq $bomPlan -or $bomPlan.PiPin -cne '1.8.0') { Ko 'a tag manifest with a UTF-8 BOM must still be read (pi 1.8.0)' ($bomPlan | Out-String) }
+    else { Ok 'Get-CoopFleetPlanAtRelease reads a tag manifest that starts with a UTF-8 BOM' }
+
+    $outTarget = Invoke-UpdateCheck @('--check')
+    $outNoFabric = Invoke-UpdateCheck @('--check', '--no-fabric')
+    # A newer release whose manifest is only whitespace: --check must say it cannot
+    # read it and keep this checkout's pins.
+    [System.IO.File]::WriteAllText($runManifest, " `n")
+    Invoke-FixtureGit @('-C', $runSeed, 'add', '-A')
+    Add-FixtureCommit $runSeed 'r3' 'f3' '0.3.0'; Invoke-FixtureGit @('-C', $runSeed, 'tag', '-a', 'v0.3.0', '-m', 'v0.3.0')
+    Invoke-FixtureGit @('-C', $runSeed, 'push', '-q', $runOrigin, 'main', 'v0.3.0')
+    $outUnreadable = Invoke-UpdateCheck @('--check')
+    $leftover = @(Get-ChildItem -LiteralPath $runTmp -Filter 'coop-manifest-*.json' -ErrorAction SilentlyContinue)
+    $runAt = Get-FixtureGit @('-C', $script:runClone, 'describe', '--tags')
+
+    $pi = 'pi (@earendil-works/pi-coding-agent)'
+    $npm = '@microsoft/powerbi-report-authoring-cli'
+    if (-not $outTarget.Contains('release v0.2.0 (the release this update would move to)') -or (Get-ExpectedPin $outTarget $pi) -cne '1.7.0' -or (Get-ExpectedPin $outTarget 'tool-b') -cne '2.1.0' -or (Get-ExpectedPin $outTarget 'tool-a') -cne '1.0.0' -or (Get-ExpectedPin $outTarget 'ms-fabric-cli') -cne '0.5.0' -or (Get-ExpectedPin $outTarget $npm) -cne '3.1.0') { Ko 'update.ps1 --check on a clone behind v0.2.0 must name v0.2.0 and expect its pins (pi 1.7.0, tool-b 2.1.0, npm 3.1.0)' $outTarget }
+    else { Ok 'update.ps1 --check (run for real) names the target release and expects its pins' }
+    if ((Get-ExpectedPin $outNoFabric 'ms-fabric-cli') -or (Get-ExpectedPin $outNoFabric $pi) -cne '1.7.0' -or (Get-ExpectedPin $outNoFabric 'tool-b') -cne '2.1.0') { Ko 'update.ps1 --check --no-fabric must drop the Fabric CLI row and still expect the target pins' $outNoFabric }
+    else { Ok 'update.ps1 --check --no-fabric drops the Fabric CLI row and expects the target pins' }
+    if (-not $outUnreadable.Contains('the manifest of release v0.3.0 could not be read') -or (Get-ExpectedPin $outUnreadable $pi) -cne '1.5.2' -or (Get-ExpectedPin $outUnreadable 'tool-b') -cne '2.0.0') { Ko 'update.ps1 --check must say a release manifest it cannot read is unreadable and keep the checkout pins (pi 1.5.2)' $outUnreadable }
+    else { Ok 'update.ps1 --check: an unreadable release manifest is named and the checkout pins are kept' }
+    if ($leftover.Count -gt 0) { Ko 'no coop-manifest-*.json temp file may be left behind' (($leftover | ForEach-Object { $_.Name }) -join ', ') }
+    elseif ($runAt -cne 'v0.1.0') { Ko 'update.ps1 --check must not move the checkout' $runAt }
+    else { Ok 'update.ps1 --check leaves no temp manifest and does not move the checkout' }
+  } finally {
+    Restore-Env $runSaved
+  }
 
   $doctorPs = [System.IO.File]::ReadAllText((Join-Path (Join-Path $root 'scripts') 'doctor.ps1'))
   if (-not $doctorPs.Contains('$repoRow = Get-CoopRepoDoctorRow') -or -not $doctorPs.Contains('if ($repoRow.Level -ceq ''ok'') { D-Ok $repoRow.Message } else { D-Warn $repoRow.Message $repoRow.Hint }')) { Ko 'doctor.ps1 must dispatch Get-CoopRepoDoctorRow: ok, else warn with the hint' }
