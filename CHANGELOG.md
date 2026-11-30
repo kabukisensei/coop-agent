@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.43.1] — 2026-11-30
+
 ### Changed
 - **Client instructions, Change history, Diff review comments and Daily lineage
   refresh are on by default.** When `~/.coop/config` does not set one of them (or
