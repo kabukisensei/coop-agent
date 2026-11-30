@@ -2486,7 +2486,7 @@ function Get-CoopCleanupTargets {
   # history is on: off removes nothing it did not remove before.
   if (Test-CoopHistoryOn) {
     foreach ($day in @(Get-CoopStaleHistoryLiveDayDirs -Days $Days -Now $Now)) {
-      $targets += [pscustomobject]@{ Name = 'old live SQL history'; Root = $day; Filter = @('*'); Entries = @(); Days = 0; Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $true; DropEmptyRoot = $true }
+      $targets += [pscustomobject]@{ Name = 'old live SQL history'; Root = $day; Filter = @('*'); Entries = @(); Days = (Get-CoopLiveHistoryDays -Days $Days); Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $true; DropEmptyRoot = $true }
     }
   }
   return $targets
@@ -2507,10 +2507,13 @@ function Test-CoopHistoryOn {
   $f = Get-CoopConfigFile
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return $true }
   try {
-    $raw = Get-Content -LiteralPath $f -Raw -Encoding UTF8
+    # -ErrorAction Stop: a locked or unreadable config is off, even under
+    # bin\coop.ps1's $ErrorActionPreference = 'Continue'.
+    $raw = Get-Content -LiteralPath $f -Raw -Encoding UTF8 -ErrorAction Stop
     if ($null -eq $raw -or -not $raw.Trim()) { return $true }
-    $cfg = $raw | ConvertFrom-Json
-    if ($null -eq $cfg -or $cfg -is [array]) { return $false }
+    $cfg = $raw | ConvertFrom-Json -ErrorAction Stop
+    # Only a JSON object (lib\features.mjs): an array or a bare value is off.
+    if ($null -eq $cfg -or $cfg -isnot [System.Management.Automation.PSCustomObject]) { return $false }
     if (-not $cfg.PSObject.Properties['features'] -or $null -eq $cfg.features) { return $true }
     if (-not $cfg.features.PSObject.Properties['history']) { return $true }
     return ($cfg.features.history -is [bool] -and $cfg.features.history)

@@ -186,6 +186,39 @@ try {
   if ($linkMade) {
     if (Test-Path -LiteralPath (Join-Path $outside3 'precious.txt')) { Ok 'a link named like a live day folder is not followed' } else { Ko 'the cleanup removed a file through a linked live day folder' }
   } else { Ok 'a link named like a live day folder is not followed (no link could be made here; skipped)' }
+  # --- Round 2: the switch fails safe under 'Continue'; the live limit is what cleanup reports ---
+  $d40 = New-Day ($now.AddDays(-40).ToString('yyyy-MM-dd'))
+  $liveRows = @(Invoke-CoopCleanup -Days 45 -Now $now -DryRun | Where-Object { $_.Name -ceq 'old live SQL history' })
+  if ($liveRows.Count -ge 1 -and @($liveRows | Where-Object { $_.Days -ne 30 }).Count -eq 0) { Ok 'cleanup reports the live SQL limit (30 days), not cleanup.days (45)' } else { Ko 'live SQL cleanup days' (($liveRows | ForEach-Object { $_.Days }) -join ',') }
+  $savedPref = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    foreach ($prim in @('123', '"abc"', 'true')) {
+      Set-Content -LiteralPath $cfg -Value $prim -Encoding ASCII
+      if (-not (Test-CoopHistoryOn)) { Ok "a config that is the bare JSON value $prim reads as history off" } else { Ko "bare JSON value $prim read as history on" }
+    }
+    Set-Content -LiteralPath $cfg -Value '{"features":{"history":true}}' -Encoding ASCII
+    $lock = $null
+    $locked = $false
+    try {
+      if ($env:OS -eq 'Windows_NT') {
+        $lock = [System.IO.File]::Open($cfg, 'Open', 'ReadWrite', 'None')
+        $locked = $true
+      } elseif ((& id -u) -ne '0') {
+        & chmod 000 $cfg
+        $locked = $true
+      }
+      if ($locked) {
+        $onLocked = Test-CoopHistoryOn 2>$null
+        if (-not $onLocked) { Ok 'an unreadable config reads as history off under ErrorActionPreference Continue' } else { Ko 'an unreadable config read as history on' }
+      } else { Ok 'an unreadable config reads as history off (running as root, the file cannot be made unreadable; skipped)' }
+    } finally {
+      if ($lock) { $lock.Dispose() }
+      if (-not ($env:OS -eq 'Windows_NT')) { & chmod 644 $cfg }
+    }
+  } finally { $ErrorActionPreference = $savedPref }
+  Set-Content -LiteralPath $cfg -Value '{"features":{"history":true}}' -Encoding ASCII
+  Remove-Item -LiteralPath $d40 -Recurse -Force
 } finally {
   Restore-Env $saved
   Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
