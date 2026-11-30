@@ -5,6 +5,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **New tool pins:** coop-data-doc 1.6.4, coop-schema-compare 0.1.16, coop-sql-source-control 1.0.21. The data-doc setup now asks about layers, schemas and Power BI mappings for live-snapshot estates; schema-compare restores triggers on rebuilt tables correctly; sqlsc handles CRLF migrations like LF ones.
+
 ### Fixed
 - **`coop update --check` previews the target release's tool pins.** When the repo
   row forecasts a move to a newer release, the expected column now comes from that
