@@ -138,6 +138,13 @@ export function historyRegisteredIn(commands) {
 
 const APPROVAL_TEXT = { "none-needed": "no approval needed", "asked-once": "you approved it", "session-grant": "a session approval", "production-desk": "approved at the desk (production)", "restore-approved": "a restore you approved" };
 
+/** A live SQL row's one line: "Live SQL · dev · UPDATE dbo.T on DevWH". */
+export function liveRowText(entry) {
+  const objects = Array.isArray(entry && entry.objects) && entry.objects.length ? ` ${entry.objects.join(", ")}` : "";
+  const target = entry && entry.target ? ` on ${entry.target}` : "";
+  return `Live SQL · ${(entry && entry.environment) || "unknown"} · ${(entry && entry.class) || "other"}${objects}${target}`;
+}
+
 /** True only when the window's feature list says Diff review comments is on. */
 export function commentsOn(view) {
   return featureOnIn(view, "comments");
@@ -398,6 +405,17 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     fill(list, ...state.history.map((entry) => {
       const key = `history:${entry.id}`;
       const when = String(entry.ts || "").replace("T", " ").slice(0, 16);
+      if (entry.kind === "live-sql") {
+        const item = el("li", { class: `change-file history-row live-sql${key === state.selected ? " active" : ""}`, role: "option", "aria-selected": key === state.selected ? "true" : "false", tabindex: "0",
+          title: `${when} · ${entry.tool} · ${APPROVAL_TEXT[entry.approval] || entry.approval} · session ${String(entry.session || "").slice(0, 8)}${entry.excluded ? ` · statement not kept: ${entry.excluded}` : ""} · coop cannot undo a live change` },
+          el("span", { class: "change-status history", text: "S", title: "A live SQL write (recorded; coop cannot undo a live change)" }),
+          el("span", { class: "history-when", text: when }),
+          el("span", { class: "history-live", text: liveRowText(entry) }),
+          el("span", { class: "chip", text: entry.result === "error" ? "error" : "ok" }));
+        item.addEventListener("click", () => selectHistory(entry.id));
+        item.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectHistory(entry.id); } });
+        return item;
+      }
       const note = entry.kind !== "file" ? "not restorable here" : entry.excluded ? "content not kept" : entry.created ? "created the file" : "";
       const item = el("li", { class: `change-file history-row${key === state.selected ? " active" : ""}`, role: "option", "aria-selected": key === state.selected ? "true" : "false", tabindex: "0",
         title: `${when} · ${entry.tool} · ${APPROVAL_TEXT[entry.approval] || entry.approval} · session ${String(entry.session || "").slice(0, 8)}${entry.excluded ? ` · ${entry.excluded}` : ""}` },
@@ -417,6 +435,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     state.active = 0;
     renderHistoryList();
     const entry = state.history.find((e) => e.id === id);
+    if (entry && entry.kind === "live-sql") { await selectLive(entry, ticket); return; }
     const restorable = Boolean(entry && entry.kind === "file" && !entry.excluded && !entry.created);
     const repo = state.repos.find((r) => r.id === state.repo);
     const action = !restorable ? null
@@ -431,6 +450,27 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     renderDiffView(true);
   }
 
+  // A live SQL row: its statement instead of a diff, a Copy button, never Restore.
+  async function selectLive(entry, ticket) {
+    const id = entry.id;
+    const head = `${liveRowText(entry)} (change ${id}, ${String(entry.ts || "").replace("T", " ").slice(0, 16)}, ${entry.result === "error" ? "error" : "ok"})`;
+    const note = el("span", { class: "change-restore-note", text: "Coop cannot undo a live change; ask coop for a reverse script if you need one." });
+    fill(fileHead, el("code", { text: head }), note);
+    fill(diffBox, el("div", { class: "working" }, el("span", { class: "spinner" }), el("span", { text: "Reading the statement" })));
+    const result = await coop.historyDiff(id);
+    if (ticket !== state.ticket || state.selected !== `history:${id}`) return;
+    state.diff = null; state.model = null; count.textContent = "";
+    const data = result && result.success ? result.data || {} : { error: (result && result.error) || "Could not read that change." };
+    if (typeof data.statement !== "string") { fill(diffBox, el("p", { class: "pane-empty", text: data.error || "Its statement was not kept." })); return; }
+    const copy = el("button", { type: "button", class: "btn change-copy", title: "Copy the statement", onclick: async () => {
+      const done = typeof coop.copy === "function" ? await coop.copy(data.statement) : null;
+      copy.textContent = done && done.success ? "Copied" : "Copy failed";
+      setTimeout(() => { copy.textContent = "Copy"; }, 1400);
+    } }, "Copy");
+    fill(fileHead, el("code", { text: head }), copy, note);
+    fill(diffBox, el("pre", { class: "live-statement" }, el("code", { text: data.statement })));
+  }
+
   async function loadHistory() {
     fill(summary, el("span", { class: "spinner" }), el("span", { text: " Reading the change history" }));
     const result = await coop.history();
@@ -438,7 +478,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     if (!result || !result.success) { state.history = []; summary.textContent = (result && result.error) || "Could not read the change history."; renderHistoryList(); clearDiff(); fill(fileHead); return; }
     state.history = result.data.entries || [];
     const n = state.history.length;
-    summary.textContent = n ? `${n} ${n === 1 ? "change" : "changes"} coop made in this repository, newest first (kept on this computer only)` : "No changes recorded for this repository yet.";
+    summary.textContent = n ? `${n} ${n === 1 ? "change" : "changes"} coop made in this repository, newest first (kept on this computer only)${result.data.liveNote ? `. ${result.data.liveNote}` : ""}` : "No changes recorded for this repository yet.";
     const target = state.history.some((e) => `history:${e.id}` === state.selected) ? state.selected.slice(8) : (state.history[0] && state.history[0].id) || "";
     renderHistoryList();
     if (target) await selectHistory(target);

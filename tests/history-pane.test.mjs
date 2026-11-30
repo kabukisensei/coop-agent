@@ -214,5 +214,46 @@ await check("a CRLF-only change says so instead of an empty diff", async () => {
   assert.match(view.historyDiff(repo, e.id, { on: true, env }).data.error, /No lines changed: only line endings \(CRLF\/LF\) changed/);
 });
 
+await check("a live SQL row: labelled Live SQL with environment, class, objects and ok/error; its statement with Copy, no Restore", async () => {
+  const repo2 = join(root, "live-repo");
+  mkdirSync(repo2, { recursive: true });
+  spawnSync("git", ["init", "-q", repo2]);
+  const sql = "UPDATE dbo.Customer\r\nSET a = 1;\r\n";
+  const f = join(repo2, "a.sql");
+  writeFileSync(f, "x\n");
+  const older = await lib.recordFileChange({ file: f, tool: "write", before: null, env, now: new Date(Date.now() - 5000) });
+  const live = await lib.recordLiveSql({ cwd: repo2, tool: "fabric-sqlendpoint/execute_query", approval: "session-grant", environment: "dev", target: "DevWH", statementClass: "UPDATE", objects: ["dbo.Customer"], sql, env });
+  const dom = liveDom.installLiveDom();
+  const box = new liveDom.FakeElement("div");
+  dom.body.append(box);
+  const copied = [];
+  const prompts = [];
+  const coop = {
+    changes: async () => ({ success: true, data: { repos: [{ id: "", label: "live-repo", rel: "" }], current: "", repo: true, files: [], drafts: [], draftsDir: "" } }),
+    changeDiff: async () => ({ success: true, data: { diff: "" } }),
+    history: async () => view.historyRows(repo2, { on: true, env }),
+    historyDiff: async (id) => view.historyDiff(repo2, id, { on: true, env }),
+    copy: async (text) => { copied.push(text); return { success: true }; },
+  };
+  mountChanges(box, {}, { coop, cwd: () => repo2, setPrompt: (t) => prompts.push(t), getPrompt: () => "", commentsOn: () => true, historyOn: () => true, historyRegistered: () => true });
+  await dom.settle();
+  dom.click(box.querySelector(".change-views").querySelectorAll("button")[1]);
+  await dom.settle();
+  const rows = box.querySelectorAll(".history-row");
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].textContent, /Live SQL · dev · UPDATE dbo\.Customer on DevWH/);
+  assert.match(rows[0].textContent, /ok$/);
+  assert.match(box.querySelector(".pane-summary").textContent, /Live SQL rows are kept for 30 days\.$/);
+  // The newest (the live row) is selected: its statement, a Copy, no Restore.
+  assert.equal(box.querySelector(".change-restore"), null);
+  assert.match(box.querySelector(".change-head").textContent, /coop cannot undo a live change/i);
+  assert.equal(box.querySelector(".live-statement").textContent, sql, "the statement as stored, CRLF kept");
+  dom.click(box.querySelector(".change-copy"));
+  await dom.settle();
+  assert.deepEqual(copied, [sql]);
+  assert.deepEqual(prompts, []);
+  assert.ok(live.id && older.id);
+});
+
 if (failed) { console.log(`  ✗ ${failed} change history pane test(s) FAILED`); process.exit(1); }
 console.log(`  ${n} change history pane tests passed`);
