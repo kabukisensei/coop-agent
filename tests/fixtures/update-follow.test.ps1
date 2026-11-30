@@ -642,12 +642,23 @@ try {
     # The same reads with stdout decoding forced to Latin-1, as on Windows
     # PowerShell 5.1 with no console (the code page stays ANSI/OEM there): the read
     # must not depend on [Console]::OutputEncoding on any host.
-    $priorOut = [Console]::OutputEncoding
+    $priorOut = $null
+    $changedOut = $false
     try {
-      [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding('iso-8859-1')
+      try {
+        $priorOut = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding('iso-8859-1')
+        $changedOut = $true
+      } catch {
+        # Windows PowerShell 5.1 with no console handle: SetConsoleOutputCP throws
+        # and the encoding is already the non-UTF-8 ANSI/OEM page, so the reads
+        # below still run against the code page this test is about.
+      }
       $bomPlanLatin = Get-CoopFleetPlanAtRelease -Tag 'bom-ok'
       $utf8Plan = Get-CoopFleetPlanAtRelease -Tag 'utf8-ok'
-    } finally { [Console]::OutputEncoding = $priorOut }
+    } finally {
+      if ($changedOut -and $null -ne $priorOut) { try { [Console]::OutputEncoding = $priorOut } catch { $null = $_ } }
+    }
     if ($junkPlans.Count -gt 0) { Ko 'a tag whose manifest is whitespace, null, [], {}, a scalar or lacks pi.version must give $null, not an empty plan' ($junkPlans -join ', ') }
     else { Ok 'Get-CoopFleetPlanAtRelease: whitespace, null, [], {}, a scalar or no pi.version gives $null' }
     if ($null -eq $bomPlan -or $bomPlan.PiPin -cne '1.8.0') { Ko 'a tag manifest with a UTF-8 BOM must still be read (pi 1.8.0)' ($bomPlan | Out-String) }
