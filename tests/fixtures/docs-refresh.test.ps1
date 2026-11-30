@@ -153,9 +153,24 @@ try {
   Set-DrClock (19 * 60)
   $w2 = Invoke-DrRecordedWaiter $signinWaiter -Tick
   if ($w.Outcome -ceq 'waiting' -and $w2.Outcome -ceq 'waiting' -and @(Get-DrHelperCalls).Count -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $drDir ('day-' + (Get-DrDay 0))))) { Ok 'never during start-up: at 0 and 19 minutes the waiter only waits (nothing claimed, nothing read)' } else { Ko "before the due time: $($w.Outcome) / $($w2.Outcome)" ($w.Out + "`n" + $w2.Out) }
-  # coop starting meanwhile adds no second waiter.
+  # coop starting meanwhile adds no second waiter. The recorded waiter never ran
+  # (the -Tick looks do not record), so pending.json is still the starter's pid-0
+  # note, live for only 2 clock minutes; past them only its 10 real seconds of
+  # mtime held coop off, a race a slow host lost (2 waiters). Record what the
+  # waiter records first thing (Invoke-CoopDocsRefreshWaiter): a running
+  # PowerShell's pid and start time (this one stands in), the note's due kept.
+  $note = Get-DrPending
+  $self = [System.Diagnostics.Process]::GetCurrentProcess()
+  $waiting = [ordered]@{ pid = $PID; started = ([System.DateTimeOffset]$self.StartTime).ToUnixTimeSeconds(); day = [string]$note.day; due = [long]$note.due; from = [string]$note.from; written = [long]$note.written }
+  [System.IO.File]::WriteAllText((Join-Path $drDir 'pending.json'), (ConvertTo-Json -Compress -InputObject $waiting), $utf8)
+  # A minute old: the starters' 10-second grace never answers for the waiter, fast host or slow.
+  (Get-Item -LiteralPath (Join-Path $drDir 'pending.json')).LastWriteTime = (Get-Date).AddMinutes(-1)
   $null = Invoke-WithPrivateEnv { Invoke-DrCoop }
-  if (@(Get-DrWaiterCalls).Count -eq 1) { Ok 'sign-in and coop together: coop finds the waiting one and starts no second waiter' } else { Ko "both together: $(@(Get-DrWaiterCalls).Count) waiters" }
+  # coop writes its own pid-0 note before it starts a waiter: the note left as
+  # recorded proves no second start even before a late recorder line lands.
+  $seen = Get-DrPending
+  $kept = $seen -and [int]$seen.pid -eq $PID -and [long]$seen.due -eq [long]$note.due -and -not (Test-Path -LiteralPath (Join-Path $drDir 'earlier.json'))
+  if ($note -and @(Get-DrWaiterCalls).Count -eq 1 -and $kept) { Ok 'sign-in and coop together: coop finds the waiting one and starts no second waiter' } else { Ko "both together: $(@(Get-DrWaiterCalls).Count) waiters, pending.json $(if ($seen) { $seen | ConvertTo-Json -Compress } else { 'missing' }) (recorded pid $PID, due $($note.due))" ((Get-DrCalls | ForEach-Object { @($_) -join ' ' }) -join "`n") }
   Set-DrClock (21 * 60)
   $w = Invoke-DrRecordedWaiter $signinWaiter
   $helper = @(Get-DrHelperCalls)
