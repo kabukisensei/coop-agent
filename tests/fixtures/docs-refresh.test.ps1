@@ -49,8 +49,10 @@ try {
   function Get-DrUnix([double]$Minutes) { return [string]([System.DateTimeOffset](Get-DrNow).AddMinutes($Minutes)).ToUnixTimeSeconds() }
 
   # --- the switch, read as lib\features.mjs reads it ----------------------------------------
-  # Test-CoopDocsRefreshOn (the proper read) and Test-CoopDocsRefreshMaybeOn (the
-  # launch's quick look): never off where the proper read is on.
+  # Test-CoopDocsRefreshOn, the one PowerShell reader (the launch and sign-in
+  # call it through Start-CoopDocsRefresh), against lib\features.mjs on the same
+  # file: missing / unreadable / non-object roots, case-sensitive keys, and a
+  # "docs_refresh": false that is not features.docs_refresh.
   $parityDir = Join-Path $t 'parity'
   New-Item -ItemType Directory -Force -Path $parityDir | Out-Null
   $parityCfg = Join-Path $parityDir 'config'
@@ -66,20 +68,27 @@ try {
     @{ Name = 'null'; Text = '{"features":{"docs_refresh":null}}'; On = $false },
     @{ Name = '"true" (a string)'; Text = '{"features":{"docs_refresh":"true"}}'; On = $false },
     @{ Name = 'corrupt'; Text = '{"features": {"docs_refresh": tru'; On = $false },
-    @{ Name = 'an array'; Text = '[1, 2]'; On = $false })
-  $common = Join-Path $drRoot 'lib\common.ps1'
+    @{ Name = 'an array'; Text = '[1, 2]'; On = $false },
+    @{ Name = 'a one-object array [{}]'; Text = '[{}]'; On = $false },
+    @{ Name = 'a one-object array saying true'; Text = '[{"features":{"docs_refresh":true}}]'; On = $false },
+    @{ Name = 'null at the root'; Text = 'null'; On = $false },
+    @{ Name = 'a directory at the config path'; Dir = $true; On = $false },
+    @{ Name = '"Features" (wrong case) false'; Text = '{"Features":{"docs_refresh":false}}'; On = $true },
+    @{ Name = '"DOCS_REFRESH" (wrong case) false'; Text = '{"features":{"DOCS_REFRESH":false}}'; On = $true },
+    @{ Name = 'docs_refresh false in another section'; Text = '{"other":{"docs_refresh":false}}'; On = $true },
+    @{ Name = 'docs_refresh false inside a string'; Text = '{"note":"\"docs_refresh\": false"}'; On = $true })
   foreach ($case in $parityCases) {
-    Remove-Item -LiteralPath $parityCfg -Force -ErrorAction SilentlyContinue
-    if ($null -ne $case.Text) { [System.IO.File]::WriteAllText($parityCfg, $case.Text, $utf8) }
-    $probe = ". '$($common -replace "'", "''")'; . '$($drScript -replace "'", "''")'; [string](Test-CoopDocsRefreshOn '$($parityDir -replace "'", "''")') + ',' + [string](Test-CoopDocsRefreshMaybeOn '$($parityCfg -replace "'", "''")')"
+    Remove-Item -LiteralPath $parityCfg -Recurse -Force -ErrorAction SilentlyContinue
+    if ($case.Dir) { New-Item -ItemType Directory -Force -Path $parityCfg | Out-Null }
+    elseif ($null -ne $case.Text) { [System.IO.File]::WriteAllText($parityCfg, $case.Text, $utf8) }
+    $probe = ". '$($drScript -replace "'", "''")'; [string](Test-CoopDocsRefreshOn '$($parityDir -replace "'", "''")')"
     $got = (Invoke-Native { & $psExe -NoProfile -Command $probe 2>&1 } | Out-String).Trim()
     $node = (Invoke-Native { & node (Join-Path $drRoot 'lib\features.mjs') show --json --file $parityCfg 2>&1 } | Out-String)
     $nodeOn = $null; try { $nodeOn = [bool](@(($node | ConvertFrom-Json).features | Where-Object { $_.key -ceq 'docs-refresh' })[0].on) } catch { }
     $want = [string]$case.On
-    $maybeOk = ($got -split ',')[1] -ceq 'True' -or -not $case.On
-    if (($got -split ',')[0] -ceq $want -and $maybeOk -and $nodeOn -eq $case.On) { Ok "switch, $($case.Name): $(if ($case.On) { 'on' } else { 'off' }) in PowerShell and lib\features.mjs alike" } else { Ko "switch, $($case.Name): PowerShell $got, node $nodeOn, want $want" $node }
+    if ($got -ceq $want -and $nodeOn -eq $case.On) { Ok "switch, $($case.Name): $(if ($case.On) { 'on' } else { 'off' }) in PowerShell and lib\features.mjs alike" } else { Ko "switch, $($case.Name): PowerShell $got, node $nodeOn, want $want" $node }
   }
-  Remove-Item -LiteralPath $parityCfg -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $parityCfg -Recurse -Force -ErrorAction SilentlyContinue
 
   # --- no config: on by default, and COOP_NO_DOCS_REFRESH=1 schedules nothing ----------------
   $cfgFile = Join-Path $drProfile 'config'
@@ -95,7 +104,16 @@ try {
   $started = (Invoke-Native { & $psExe -NoProfile -Command $probe 2>&1 } | Out-String).Trim()
   $defaultWaiters = @(Wait-DrWaiterCalls 1)
   if ($started -ceq 'started' -and $defaultWaiters.Count -eq 1) { Ok 'no config: on by default, the starter starts one waiter' } else { Ko "no config: the starter said '$started', $($defaultWaiters.Count) waiter(s)" }
-  # Back to a clean slate for the off cases: the recorded calls, the note and the folder.
+  # Back to a clean slate: the recorded calls, the note and the folder.
+  Clear-DrCalls
+  Remove-Item -LiteralPath $drDir -Recurse -Force -ErrorAction SilentlyContinue
+  # The launch reads the switch properly (no quick look at the text): a
+  # "docs_refresh": false outside features, as text, leaves it on.
+  [System.IO.File]::WriteAllText($cfgFile, '{"other":{"docs_refresh":false},"note":"\"docs_refresh\": false"}', $utf8)
+  $r = Invoke-DrCoop
+  $textWaiters = @(Wait-DrWaiterCalls 1)
+  if ($r.Rc -eq 0 -and $textWaiters.Count -eq 1) { Ok 'coop start: "docs_refresh": false outside features.docs_refresh is still on (one waiter)' } else { Ko "coop start with docs_refresh false elsewhere (rc=$($r.Rc)): $($textWaiters.Count) waiter(s)" $r.Out }
+  Remove-Item -LiteralPath $cfgFile -Force -ErrorAction SilentlyContinue
   Clear-DrCalls
   Remove-Item -LiteralPath $drDir -Recurse -Force -ErrorAction SilentlyContinue
 

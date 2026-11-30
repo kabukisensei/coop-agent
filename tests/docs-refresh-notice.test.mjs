@@ -2,8 +2,9 @@
 // background run's one line from ~/.coop/docs-refresh/state.json, through the
 // bundled coop-tools on a fake Pi (tests/cw1-capture.mjs). On: "Docs refreshed
 // 08:21, 3 files changed." as info, a skip or failure as a warning; a run more
-// than a day old, or none, says nothing. Absent is on (the default). Off (the switch false): no
-// line even with a state file there, and the state file is not read at all.
+// than a day old, or none, says nothing. Absent (or no config) is on (the default). Off
+// (the switch false, or a config that cannot be parsed): no line even with a state
+// file there, and the state file is not read at all.
 //   COOP_TEST_DIST=<bundled extensions> node tests/docs-refresh-notice.test.mjs
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -60,6 +61,24 @@ await t("absent (on by default): the last run's line at session start", async ()
   writeState({ result: "ok", finished: ago(1), line: "Docs refreshed 08:21, 3 files changed." });
   assert.deepEqual(lines(await captureSession(dist, { project: fx.project })), [["Docs refreshed 08:21, 3 files changed.", "info"]]);
 });
+
+await t("no config file (on by default): the last run's line at session start", async () => {
+  rmSync(config, { force: true });
+  writeState({ result: "ok", finished: ago(1), line: "Docs refreshed 08:21, 3 files changed." });
+  assert.deepEqual(lines(await captureSession(dist, { project: fx.project })), [["Docs refreshed 08:21, 3 files changed.", "info"]]);
+});
+
+for (const [label, text] of [["unparsable", "{broken"], ["not an object", "[{}]"]]) {
+  await t(`a config that is ${label} (every feature off): no line, and state.json is not read`, async () => {
+    writeFileSync(config, text);
+    writeState({ result: "ok", finished: ago(1), line: "Docs refreshed 08:21, 3 files changed." });
+    reads.length = 0;
+    const got = lines(await captureSession(dist, { project: fx.project }));
+    assert.deepEqual(got, []);
+    assert.ok(reads.includes(config), "the config itself was read");
+    assert.ok(!reads.some((p) => p.includes("docs-refresh")), `read ${reads.filter((p) => p.includes("docs-refresh")).join(", ")}`);
+  });
+}
 
 for (const [label, value] of [["false", false], ['"true" (a string)', "true"], ["null", null]]) {
   await t(`off (${label}): no line, and state.json is not read`, async () => {

@@ -2841,25 +2841,16 @@ function Get-CoopEffectiveAgentDir {
 # The Daily lineage refresh (FEATURES-DESIGN CW6, on by default): once a launch
 # has started Pi or the window, schedule today's refresh 20 minutes after this
 # coop process started, unless it already ran today or is already waiting
-# (scripts\docs-refresh.ps1 Start-CoopDocsRefresh). Switched off, it costs one
-# look at the config's text (about 5 ms, the cost of any first statement in a
-# PowerShell): the starter is loaded, and the switch read properly, only when
-# the switch may be on (Test-CoopDocsRefreshMaybeOn; scripts\sign-in.ps1 makes
-# the same check). Nothing starts and nothing is written while it is off.
-# Never fails a launch.
-function Test-CoopDocsRefreshMaybeOn([string]$ConfigFile) {
-  # COOP_NO_DOCS_REFRESH=1 schedules nothing from this process (the test
-  # runners set it so a launch fixture never leaves a waiter behind).
-  if ($env:COOP_NO_DOCS_REFRESH -eq '1') { return $false }
-  # No config: the default (on). Off for sure only when the text says
-  # "docs_refresh": false and never true; anything else is read properly.
-  if (-not (Test-Path -LiteralPath $ConfigFile -PathType Leaf)) { return $true }
-  $text = [System.IO.File]::ReadAllText($ConfigFile)
-  return (-not (($text -match '"docs_refresh"\s*:\s*false') -and ($text -notmatch '"docs_refresh"\s*:\s*true')))
-}
+# (scripts\docs-refresh.ps1 Start-CoopDocsRefresh). The starter reads the
+# switch itself (Test-CoopDocsRefreshOn there, the one PowerShell reader, as
+# lib\features.mjs reads it; scripts\sign-in.ps1 calls the same starter), so
+# there is no quicker look here that could disagree with it. Nothing starts and
+# nothing is written while it is off. Never fails a launch.
 function Start-CoopDocsRefreshAtLaunch {
   try {
-    if (-not (Test-CoopDocsRefreshMaybeOn (Get-CoopConfigFile))) { return 'off' }
+    # COOP_NO_DOCS_REFRESH=1 schedules nothing from this process (the test
+    # runners set it so a launch fixture never leaves a waiter behind).
+    if ($env:COOP_NO_DOCS_REFRESH -eq '1') { return 'off' }
     . (Join-Path $script:CoopRoot 'scripts\docs-refresh.ps1')
     $started = Get-Date
     try { $started = [System.Diagnostics.Process]::GetCurrentProcess().StartTime } catch { }

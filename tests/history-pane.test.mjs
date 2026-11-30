@@ -5,7 +5,7 @@
 //   node tests/history-pane.test.mjs
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,7 +20,7 @@ spawnSync("git", ["init", "-q", repo]);
 const lib = await import("../lib/action-history.mjs");
 const view = await import("../desktop/lib/history-view.mjs");
 const liveDom = await import("./fixtures/fake-dom.mjs");
-const { mountChanges, historyOn, restorePrompt, historyRegisteredIn } = await import("../desktop/renderer/pane-changes.mjs");
+const { mountChanges, historyOn, commentsOn, restorePrompt, historyRegisteredIn } = await import("../desktop/renderer/pane-changes.mjs");
 
 let n = 0;
 let failed = 0;
@@ -56,25 +56,42 @@ await check("the main process's read path: off answers nothing; on lists newest 
   for (const v of [undefined, {}, { ok: false, features: [{ key: "history", on: true }] }, { ok: true, features: [{ key: "history", on: "true" }] }]) assert.equal(view.historyOnIn(v), false);
 });
 
-await check("the window's feature view (desktop/main.mjs: listFeatures) agrees with Node: no config on, explicit false off, a broken config off", async () => {
-  const { listFeatures } = await import("../lib/features.mjs");
+await check("the window's feature view (desktop/lib/features-view.mjs, what desktop/main.mjs sends) and the renderer's helpers agree with Node: no config on, explicit false off, a broken config off", async () => {
+  const { featureViewFor } = await import("../desktop/lib/features-view.mjs");
+  const { featureEnabled } = await import("../lib/features.mjs");
   const cfgDir = join(root, "features-view", ".coop");
   mkdirSync(cfgDir, { recursive: true });
   const cfg = join(cfgDir, "config");
-  const asWindow = () => { const l = listFeatures({ file: cfg }); return { ok: l.ok, features: l.features }; };
-  const on = (v, key) => v.ok !== false && v.features.some((f) => f.key === key && f.on === true);
-  let v = asWindow();
-  assert.equal(view.historyOnIn(v), true, "no config: Change history on (the default)");
-  assert.equal(on(v, "comments"), true, "no config: Diff review comments on (the default)");
-  assert.equal(on(v, "sql-source"), false, "no config: SQL source control off (the default)");
+  const agree = (v, label) => {
+    for (const [key, renderer] of [["history", historyOn], ["comments", commentsOn]]) {
+      assert.equal(renderer(v), featureEnabled(key, cfg), `${label}: the renderer's ${key} switch matches lib/features.mjs`);
+    }
+    assert.equal(view.historyOnIn(v), historyOn(v), `${label}: the main process's history switch matches the renderer's`);
+  };
+  let v = featureViewFor(cfg);
+  assert.equal(v.ok, true);
+  assert.equal(historyOn(v), true, "no config: Change history on (the default)");
+  assert.equal(commentsOn(v), true, "no config: Diff review comments on (the default)");
+  assert.equal(v.features.find((f) => f.key === "sql-source").on, false, "no config: SQL source control off (the default)");
+  agree(v, "no config");
   writeFileSync(cfg, JSON.stringify({ features: { history: false, comments: false } }));
-  v = asWindow();
-  assert.equal(view.historyOnIn(v), false, "explicit false: Change history off");
-  assert.equal(on(v, "comments"), false, "explicit false: Diff review comments off");
-  writeFileSync(cfg, "{broken");
-  v = asWindow();
-  assert.equal(v.ok, false);
-  assert.equal(view.historyOnIn(v), false, "a broken config: off (fail safe)");
+  v = featureViewFor(cfg);
+  assert.equal(historyOn(v), false, "explicit false: Change history off");
+  assert.equal(commentsOn(v), false, "explicit false: Diff review comments off");
+  agree(v, "explicit false");
+  for (const broken of ["{broken", "[{}]"]) {
+    writeFileSync(cfg, broken);
+    v = featureViewFor(cfg);
+    assert.equal(v.ok, false, `${broken}: the view says the config is unreadable`);
+    assert.equal(historyOn(v), false, `${broken}: Change history off (fail safe)`);
+    assert.equal(commentsOn(v), false, `${broken}: Diff review comments off (fail safe)`);
+    agree(v, broken);
+  }
+  rmSync(cfg);
+  mkdirSync(cfg);
+  v = featureViewFor(cfg);
+  assert.equal(v.ok, false, "a directory at the config path: unreadable");
+  assert.equal(historyOn(v) || commentsOn(v), false, "a directory at the config path: off (fail safe)");
 });
 
 function pane(on, { registered = true, repos = [{ id: "", label: "w", rel: "" }], current = "" } = {}) {

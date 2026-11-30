@@ -185,19 +185,13 @@ function Invoke-CoopSignIn {
       Start-Process -FilePath $ps -WorkingDirectory $HOME -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$launcher`"", 'desktop')
     }
     Write-CoopSignInLine 'opened the coop window'
-    # 4. The daily lineage refresh (on by default). Switched off, it costs one
-    #    look at the config's text (lib\common.ps1 Test-CoopDocsRefreshMaybeOn
-    #    makes the same check); the starter is loaded only when it may be on:
-    #    no config, or text that does not say "docs_refresh": false.
+    # 4. The daily lineage refresh (on by default). The starter reads the
+    #    switch (scripts\docs-refresh.ps1 Test-CoopDocsRefreshOn, the same
+    #    reader the launch uses) and returns 'off' without starting or writing
+    #    anything while it is off. COOP_NO_DOCS_REFRESH=1 schedules nothing.
     #    Its own try: nothing here may turn a good sign-in into a failed one.
     try {
-      $settings = Join-Path $profileDir 'config'
-      $maybeOn = $env:COOP_NO_DOCS_REFRESH -ne '1'
-      if ($maybeOn -and (Test-Path -LiteralPath $settings -PathType Leaf)) {
-        $text = [System.IO.File]::ReadAllText($settings)
-        $maybeOn = -not (($text -match '"docs_refresh"\s*:\s*false') -and ($text -notmatch '"docs_refresh"\s*:\s*true'))
-      }
-      if ($maybeOn) {
+      if ($env:COOP_NO_DOCS_REFRESH -ne '1') {
         . (Join-Path $PSScriptRoot 'docs-refresh.ps1')
         $refresh = Start-CoopDocsRefresh -ProfileDir $profileDir -From 'signin' -StartedAt $start -PowerShell $PowerShellPath
         if ($refresh -ne 'off') { Write-CoopSignInLine "daily lineage refresh: $(Get-CoopSignInRefreshLine $refresh)" }

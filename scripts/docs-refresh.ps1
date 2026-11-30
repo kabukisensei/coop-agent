@@ -12,11 +12,9 @@
 #     update wait counts toward them);
 #   - bin/coop.ps1, once Pi or the window is started: due 20 minutes after that
 #     coop process started.
-# Switched off, each looks at the config's text and stops there (a few
-# milliseconds; this file is not even loaded): nothing starts and nothing is
-# written. Otherwise (Test-CoopDocsRefreshMaybeOn in lib\common.ps1: no config,
-# or text that does not say "docs_refresh": false) each loads this file and
-# calls Start-CoopDocsRefresh, which reads the switch properly; on, it does nothing when
+# Each loads this file and calls Start-CoopDocsRefresh, which reads the switch
+# (Test-CoopDocsRefreshOn, the one reader); switched off, it stops there:
+# nothing starts and nothing is written. On, it does nothing when
 # today's run is claimed, passes an earlier due to a waiter that is already
 # waiting (pending.json), and otherwise starts this file as the waiter in the
 # built-in powershell.exe (the update task does not count it as coop in use),
@@ -48,7 +46,7 @@
 # Windows PowerShell 5.1 syntax. Dot-sourcing this file defines the functions and
 # runs nothing (sign-in.ps1 and lib\common.ps1 do that).
 #
-# Test seams (the fixtures only; this file loads only while the feature is on):
+# Test seams (the fixtures only):
 # COOP_DOCS_REFRESH_CLOCK names a file holding a number of seconds added to the
 # clock; COOP_DOCS_REFRESH_POLL_MS is the waiter's poll interval (100 ms to the
 # default 30 s); COOP_DOCS_REFRESH_LIMIT_SECONDS shortens the 20 minute cap
@@ -79,20 +77,28 @@ function Get-CoopDocsRefreshDir([string]$ProfileDir) { return (Join-Path $Profil
 
 # The switch as lib\features.mjs reads it (on by default): no config, an empty
 # one, or one without features.docs_refresh is on; exactly true is on; false or
-# anything else is off; a config that cannot be read or is not a JSON object is
-# off (a broken config never switches it on).
+# anything else is off; a config that cannot be read (a directory there
+# included) or is not a JSON object is off (a broken config never switches it
+# on). This is the one reader in PowerShell: the launch and sign-in load this
+# file and Start-CoopDocsRefresh calls it, so there is no quicker look that
+# could disagree with it. Keys match case-sensitively, as in JavaScript.
 function Test-CoopDocsRefreshOn([string]$ProfileDir) {
   $file = Join-Path $ProfileDir 'config'
-  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $true }
+  # Only nothing at all there is "no config": a directory falls through to the
+  # read, which throws, so it is off (lib\features.mjs: EISDIR, not ENOENT).
+  if (-not (Test-Path -LiteralPath $file)) { return $true }
   try {
-    $text = [System.IO.File]::ReadAllText($file)
-    if (-not $text.Trim()) { return $true }
+    $text = [System.IO.File]::ReadAllText($file).Trim()
+    if (-not $text) { return $true }
+    # Only an object at the root: PowerShell 7 unwraps a one-item array ([{}])
+    # on the pipeline, so the root is checked before ConvertFrom-Json.
+    if (-not $text.StartsWith('{')) { return $false }
     $cfg = $text | ConvertFrom-Json -ErrorAction Stop
     if ($cfg -isnot [System.Management.Automation.PSCustomObject]) { return $false }
     $block = $cfg.PSObject.Properties['features']
-    if ($null -eq $block -or $block.Value -isnot [System.Management.Automation.PSCustomObject]) { return $true }
+    if ($null -eq $block -or $block.Name -cne 'features' -or $block.Value -isnot [System.Management.Automation.PSCustomObject]) { return $true }
     $prop = $block.Value.PSObject.Properties['docs_refresh']
-    if ($null -eq $prop) { return $true }
+    if ($null -eq $prop -or $prop.Name -cne 'docs_refresh') { return $true }
     $value = $prop.Value
     return (($value -is [bool]) -and $value)
   } catch { return $false }
@@ -121,8 +127,8 @@ function Write-CoopDocsRefreshJson([string]$File, $Data) {
 
 # The built-in Windows PowerShell (not one from coop's install folder, which the
 # update task would count as coop in use); elsewhere this PowerShell.
-# COOP_BUILTIN_POWERSHELL is the fixtures' stand-in: this file loads only while
-# the feature is on, and scripts\sign-in.ps1 passes its own -PowerShellPath.
+# COOP_BUILTIN_POWERSHELL is the fixtures' stand-in: read only once the switch
+# is on (Start-CoopDocsRefresh), and scripts\sign-in.ps1 passes its own -PowerShellPath.
 function Get-CoopBuiltinPowerShell {
   if ($env:COOP_BUILTIN_POWERSHELL) { return [string]$env:COOP_BUILTIN_POWERSHELL }
   if ($env:OS -eq 'Windows_NT') { return (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') }

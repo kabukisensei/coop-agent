@@ -1453,7 +1453,9 @@ await check("review comments: past MAX_ROWS the diff is cut and comment controls
 
 await check("review comments: the window wiring (one writer in-process, applies at once, nothing written by the pane)", () => {
   const main = readFileSync(join(ROOT, "desktop", "main.mjs"), "utf8");
-  assert.match(main, /import \{ changedText, featureFor, listFeatures, setFeature \} from "\.\.\/lib\/features\.mjs";/, "main imports the one writer from the bundled coop folder");
+  assert.match(main, /import \{ changedText, featureFor, setFeature \} from "\.\.\/lib\/features\.mjs";/, "main imports the one writer from the bundled coop folder");
+  assert.match(main, /import \{ featureViewFor \} from "\.\/lib\/features-view\.mjs";/, "main reads the Features view through desktop/lib/features-view.mjs");
+  assert.match(main, /function featureView\(state\) \{\r?\n  return featureViewFor\(featureFile\(state\)\);\r?\n\}/, "featureView is featureViewFor on this window's config");
   const setAt = main.indexOf('handle("coop:feature-set"');
   const endAt = main.indexOf("\nhandle(", setAt + 1);
   assert.ok(setAt > 0 && endAt > setAt, "the coop:feature-set handler and the one after it are found, in order");
