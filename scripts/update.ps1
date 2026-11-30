@@ -163,7 +163,11 @@ if ($CHECK) {
   # about to leave (#618). When the manifest at the tag cannot be read, the table
   # says it shows the current pins instead of passing them off as the target's.
   $checkPlan = $PLAN
-  if ($repoCheck.Target) {
+  if ($EDGE) {
+    # --edge moves to the head of main and takes upstream latest, not a release's
+    # pins: say so instead of passing a release's pins off as the target.
+    Write-Output ('  {0,-32} {1}' -f 'expected pins', "this checkout (v$($script:CoopVersion)) for comparison only: --edge follows the head of main and the newest upstream versions, not a release, so it may install newer versions than shown")
+  } elseif ($repoCheck.Target) {
     $targetPlan = Get-CoopFleetPlanAtRelease -Tag $repoCheck.Target -Edge:$EDGE -NoFabric:$NO_FABRIC
     if ($null -ne $targetPlan) {
       $checkPlan = $targetPlan

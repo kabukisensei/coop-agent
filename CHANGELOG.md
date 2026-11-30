@@ -13,6 +13,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the update is about to leave; an `expected pins` line names the release. When the
   checkout stays put the current pins are compared as before, and when the tag's
   manifest cannot be read the table says it shows the current pins. (#618)
+  A tag whose manifest is blank, `null`, `[]`, `{}` or otherwise not a manifest now
+  counts as unreadable (it gave an empty plan with "expected ?" rows), a manifest
+  saved with a UTF-8 BOM is read, and `--check --edge` says it follows the head of
+  main and the newest upstream versions instead of naming a release to move to.
 
 ## [0.43.1] — 2026-11-30
 
