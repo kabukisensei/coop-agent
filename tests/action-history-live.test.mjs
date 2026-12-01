@@ -603,3 +603,19 @@ test("the model is blocked from live/<day>/log.jsonl and its blobs/", async () =
     assert.match(r.reason, /change history/);
   }
 });
+
+// --- Round 3: keep the literal values; a live row is a diff that takes comments --
+
+test("pi-mcp-adapter's server-less prefixed proxy call is coop's managed Warehouse (Neon r2 Minor 3)", async () => {
+  reset(); setSwitch(true); managed("dev");
+  const deps = { readText: () => readFileSync(MANAGED, "utf8"), agentDir: AGENT, token: () => undefined };
+  const ev = { toolName: "mcp", input: { tool: "fabric_sqlendpoint_execute_query", args: JSON.stringify({ query: "UPDATE dbo.T SET a = 1" }) } };
+  assert.equal(cg.sqlWriteItem(ev, deps, null), "DevWH");
+  const g = load({ pick: "once" });
+  await g.start();
+  const r = await callWith(g, ev.input);
+  assert.equal(r.blocked, false, r.reason);
+  const [e] = await all();
+  assert.equal(e.target, "DevWH");
+  assert.equal(e.environment, "dev");
+});

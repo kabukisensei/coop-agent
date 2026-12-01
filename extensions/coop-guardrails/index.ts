@@ -2488,9 +2488,14 @@ export function sqlWriteItem(event: any, deps: LiveReadResolverDeps, contract: C
 }
 
 /** True when the call goes to coop's own managed Warehouse SQL server (not another
- *  MCP server that happens to expose execute_query). */
+ *  MCP server that happens to expose execute_query), including the adapter's
+ *  server-less prefixed proxy shape that reusableSqlSurface accepts. */
 function managedSqlCall(event: any): boolean {
-  return String(effectiveMutationTarget(event).server || "").replace(/_/g, "-") === MANAGED_SQL_SERVER;
+  const target = effectiveMutationTarget(event);
+  if (String(target.server || "").replace(/_/g, "-") === MANAGED_SQL_SERVER) return true;
+  const operation = (target.innerTool || "").replace(/-/g, "_");
+  return normalizeMcpCall(event).proxy && target.outerTool === "mcp" && !target.server
+    && ["fabric_sqlendpoint_execute_query", "fabric_sqlendpoint_executeSQL"].includes(operation);
 }
 
 /** The managed entry's Warehouse name, under the same alias and managed_servers
