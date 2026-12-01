@@ -1175,32 +1175,49 @@ drops a view, procedure, function, trigger or table, each object's definition
 before and after the write, and `/history restore <id>` undoes the definitions
 (never row data). The reader is `lib/sql_definitions.py`, a stdin/stdout helper
 in the shape of `lib/sql_query.py`: `{"objects": [{"name", "kind"}], "environment":
-"dev"|"test"|null}` in, `{"ok", "state", "target", "definitions": [{"name",
-"exists", "kind", "definition", "note"}]}` out. It resolves the target through
-`sql_query.open_connection` (the contract's ready `sql_targets` entry the
-environment names, or the legacy managed Fabric endpoint; the same tenant-pinned
-token and driver rules), refuses a target that is not dev or test before any
-read (`target_not_dev_or_test`), and runs only fixed catalog `SELECT`s with bound
-names: `sys.objects` joined to `sys.sql_modules` for a module's text (the text
-the catalog snapshot writes), `INFORMATION_SCHEMA.COLUMNS` for a table, rendered
-as the snapshot-shaped `CREATE TABLE` (`[name] type [IDENTITY(1,1)] NULL|NOT
-NULL`, one column per line; a target without `COLUMNPROPERTY` gets the same
-without identity). At most 25 objects, 8 s query timeout, definitions over 1 MB
-withheld with a note; a definition the principal may not view is `exists: true`
-with `definition: null`. No row data, credential, connection string or server
-name is in the answer. `lib/live-definitions.mjs` runs it from the guardrails
-with the Fabric Python found in the same places as `fabric_sql_query`
+"dev"|"test"|null, "timeout_seconds": 1..120}` in, `{"ok", "state", "target",
+"definitions": [{"name", "exists", "kind", "definition", "note"}]}` out. It
+resolves the target first (`sql_query.resolve_target`: the contract's ready
+`sql_targets` entry the environment names, or the legacy managed Fabric
+endpoint) and requires it to be labelled dev or test **before any token is minted
+or connection opened**, as `lib/catalog_snapshot.py` does: a contract entry's own
+label, or on the legacy path the managed entry's `_coop_target.environment`;
+production, a blank or unknown label and an entry the contract lacks are refused
+(`target_not_dev_or_test`, `target_invalid`). Only then does it connect through
+`sql_query.open_connection` (the same tenant-pinned token and driver rules; a
+connection that resolved to another target is `target_mismatch`), and runs only
+fixed catalog `SELECT`s with bound names: `sys.objects` joined to `sys.schemas`
+and `sys.sql_modules` for a module's text (the text the catalog snapshot writes;
+a bare name is bound as `[name]`, so the server resolves it in the principal's
+default schema as it did for the statement), `INFORMATION_SCHEMA.COLUMNS` for a
+table under the catalog's own schema and name, rendered as the snapshot-shaped
+`CREATE TABLE` (`[name] type [IDENTITY(1,1)] NULL|NOT NULL`, one column per
+line; a target without `COLUMNPROPERTY` gets the same without identity). At
+most 25 objects; the query timeout is `timeout_seconds` (the capture budget,
+8 s when absent); definitions over 1 MB, a table whose columns the catalog does
+not give (none, or over 1,000) and a name that is not a one- or two-part object
+name (a `#temp` table, a three-part name) are answered per object with
+`definition: null` and a note, the others still read; a definition the principal
+may not view is `exists: true` with `definition: null`. The answer's `target`
+names the label that was checked. No row data, credential, connection string or
+server name is in the answer. `lib/live-definitions.mjs` runs it from the
+guardrails with the Fabric Python found in the same places as `fabric_sql_query`
 (`COOP_FABRIC_PYTHON`, the `ms-fabric-cli` pipx venv, then
 `Get-CoopFabricPython`, whose answer is kept for ten minutes either way so a
 machine without it pays no PowerShell start per write), under the capture
-budget (`history.capture_seconds`, default 8), and fails open. The same module
-builds the undo (`undoPlan`, `undoScript`): `CREATE OR ALTER` from a module's
-before text, `DROP <kind>` for an object that did not exist before, column-level
-`ALTER TABLE ... ADD <col> <type> NULL` and `DROP COLUMN` for tables, and
-MANUAL for anything that could lose data that existed before. The script is run
-by coop through the Warehouse SQL MCP (`execute_query`) after the person
-approves it in the restore card, so it meets the same guardrails as any write;
-`docs/guardrails-reference.md` has the row fields and the approval flow.
+budget (`history.capture_seconds`, default 8; a stop ends the helper's whole
+process tree, and a stopped turn ends the wait), checks that the reader reached
+the write's own target (its database and environment; another one is a failed
+capture), and fails open. The same module builds the undo (`undoPlan`,
+`undoBatches`): `CREATE OR ALTER` from a module's before text, `DROP <kind>` for
+an object that did not exist before, column-level `ALTER TABLE ... ADD <col>
+<type> NULL` and `DROP COLUMN` for tables, and MANUAL for anything that could
+lose data that existed before. Coop runs it through the Warehouse SQL MCP
+(`execute_query`) after the person approves it in the restore card, one call per
+batch (a module's `CREATE OR ALTER` is the only statement in its batch, as T-SQL
+requires; the DROP and ALTER TABLE steps between two run together), so it meets
+the same guardrails as any write; `docs/guardrails-reference.md` has the row
+fields and the approval flow.
 
 ### Microsoft skills catalog
 

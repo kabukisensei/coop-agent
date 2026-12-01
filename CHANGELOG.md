@@ -27,11 +27,36 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   nullability, an identity column and anything unreadable shown as MANUAL and never
   run), shows the diff, warns when an object changed again since the write, and
   only after you approve asks coop to run the script through the Warehouse SQL
-  tool, where the usual approvals apply. The write it makes is recorded as the undo
-  of that change and can itself be undone. Row data is never saved and never
-  restored. After every dev or test write that ran, one notice says where to review
-  it (the Changes pane's History view, or Open in editor for SSMS) and how to undo
-  it.
+  tool, one call per batch (a module's `CREATE OR ALTER` is the only statement in
+  its batch, as T-SQL requires), where the usual approvals apply. The writes it
+  makes are recorded as the undo of that change and can themselves be undone. Row
+  data is never saved and never restored. After every dev or test write that ran,
+  one notice says where to review it (the Changes pane's History view, or Open in
+  editor for SSMS) and how to undo it.
+
+### Fixed
+- **Dev safety net, pre-merge review fixes.** The before-definition reader
+  resolves the target and requires a dev or test label before any token is minted
+  or connection opened, on the contract path and on the legacy one-target path
+  (the managed endpoint's label; production, blank or unknown is refused), as the
+  catalog snapshot does. The undo runs one Warehouse SQL call per batch instead of
+  one batch for every statement. An object whose after-definition or current state
+  was not read is said in the card (`CANNOT TELL IF CHANGED SINCE`) instead of
+  being overwritten silently; a MANUAL item the diff does not show comes with its
+  before-definition, and the card and `/history` say what the capture left out. The
+  reader must reach the write's own target (database and environment). A call
+  that starts with a module's `CREATE` or `ALTER` captures that module alone, so
+  the DDL and `#temp` tables in a procedure's body are never captured or undone, and
+  a name the reader does not support no longer fails the whole read. The undo
+  request to the model is fenced against backtick runs and refused over 128,000
+  characters; a definition holding a connection string is withheld like a
+  statement. A table whose columns the catalog does not give has no definition
+  (no undo that drops every column). A stopped helper takes its child processes
+  with it. Bracketed names with dots or spaces keep one key each, and a bare name
+  resolves in the principal's default schema as the statement did. A long
+  commented header no longer makes the undo builder's regex exponential. The
+  capture budget is the helper's query timeout too, and a turn stopped during the
+  read ends it and blocks the call.
 
 ### Changed
 - **Change history** live rows say whether they can be undone: `(undo: /history

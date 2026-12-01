@@ -759,10 +759,12 @@ does; for a table, a dropped column added back nullable and a column the write
 added dropped, while a changed type or nullability, an identity column and
 anything coop cannot read back are MANUAL, shown with the before-definition and
 never run), shows the diff, says when the object changed again since (its
-current definition differs from how the change left it), and only after you
-approve asks coop to run the script through the Warehouse SQL tool, where the
-usual approvals apply. The write it makes is recorded as the undo of that
-change and can itself be undone. Row data is never saved and never restored;
+current definition differs from how the change left it) or when it cannot tell,
+and only after you approve asks coop to run the script through the Warehouse
+SQL tool, one call per statement that T-SQL wants alone in its batch (a
+`CREATE OR ALTER` of a view, procedure, function or trigger), where the usual
+approvals apply. The writes it makes are recorded as the undo of that
+change and can themselves be undone. Row data is never saved and never restored;
 INSERT, UPDATE, DELETE, MERGE and EXEC rows have no undo. Production and
 unknown targets are never read. The before-definitions live in the row's own
 day folder under the same rules as everything else in the history (local,
