@@ -8,7 +8,9 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -116,17 +118,28 @@ class FakeConnection:
         self.closed = True
 
 
-def run(catalog, names, target_env="dev", payload_env="dev"):
-    """execute() over a fake connection: (answer, connection, what the resolver was asked)."""
+def run(catalog, names, target_env="dev", payload_env="dev", legacy_label=""):
+    """execute() over a fake connection: (answer, connection, what the resolver was asked).
+    `seen["opened"]` lists each open_connection call, so a refusal shows none."""
     conn = FakeConnection(catalog)
     target = sq.ResolvedTarget("fabric_warehouse", target_env, "DevWH")
-    seen = {}
+    seen = {"resolved": [], "opened": []}
+
+    def fake_resolve(*, cwd=None, environment=None):
+        seen["resolved"].append(environment)
+        return target, None
 
     def fake_open(*, cwd=None, environment=None):
+        seen["opened"].append(environment)
         seen["environment"] = environment
         return conn, target, "ODBC Driver 18 for SQL Server", None
 
-    with mock.patch.object(sq, "open_connection", fake_open), mock.patch.object(sd, "_environment_arg", lambda cwd, env: env):
+    with (
+        mock.patch.object(sq, "resolve_target", fake_resolve),
+        mock.patch.object(sq, "open_connection", fake_open),
+        mock.patch.object(sd, "_environment_arg", lambda cwd, env: env),
+        mock.patch.object(sd, "_legacy_environment", lambda: legacy_label),
+    ):
         out = sd.execute({"objects": [{"name": n, "kind": "view"} for n in names], "environment": payload_env})
     return out, conn, seen
 
@@ -168,18 +181,127 @@ out2, conn2, _ = run({"[dbo].[T]": {"type": "U"}, ("columns", "dbo", "T"): [("id
 assert out2["definitions"][0]["definition"] == "CREATE TABLE [dbo].[T] (\n    [id] int NOT NULL\n);\n"
 assert any("COLUMNPROPERTY" not in s for s, _ in conn2.cursor_obj.statements if "INFORMATION_SCHEMA" in s)
 
-# Production is refused before any read; the legacy one-target path ("" environment) is accepted.
-out3, conn3, _ = run({"[dbo].[v]": {"type": "V", "definition": "x"}}, ["dbo.v"], target_env="prod")
-assert out3["state"] == "target_not_dev_or_test" and not out3["ok"]
+# Production is refused BEFORE any token or connection (review SN #1): the target is
+# resolved first and open_connection is never reached.
+out3, conn3, seen3 = run({"[dbo].[v]": {"type": "V", "definition": "x"}}, ["dbo.v"], target_env="prod")
+assert out3["state"] == "target_not_dev_or_test" and out3["environment"] == "prod" and not out3["ok"]
+assert seen3["opened"] == [], "no connection for a production target"
 assert conn3.cursor_obj.statements == []
-assert conn3.closed
-out4, _, _ = run({"[dbo].[v]": {"type": "V", "definition": "x"}}, ["dbo.v"], target_env="")
-assert out4["ok"]
+# The legacy one-target path ("" on the resolved target) takes the managed entry's
+# label: dev or test proceeds, production or a blank label is refused like production.
+out4, _, seen4 = run({"[dbo].[v]": {"type": "V", "definition": "x"}}, ["dbo.v"], target_env="", legacy_label="test")
+assert out4["ok"] and out4["target"]["environment"] == "test", out4
+assert seen4["opened"] == ["dev"]
+for label in ("production", "", "staging", "PROD"):
+    out4b, _, seen4b = run({"[dbo].[v]": {"type": "V", "definition": "x"}}, ["dbo.v"], target_env="", legacy_label=label)
+    assert out4b["state"] == "target_not_dev_or_test" and out4b["environment"] == label, (label, out4b)
+    assert seen4b["opened"] == [], f"legacy label {label!r}: no connection"
+# The connection must reach the target that was checked (the file changed between).
+conn4c = FakeConnection({"[dbo].[v]": {"type": "V", "definition": "x"}})
+with (
+    mock.patch.object(sq, "resolve_target", lambda **kw: (sq.ResolvedTarget("azure_sql", "dev", "DevDB"), None)),
+    mock.patch.object(sq, "open_connection", lambda **kw: (conn4c, sq.ResolvedTarget("azure_sql", "prod", "ProdDB"), "d", None)),
+    mock.patch.object(sd, "_environment_arg", lambda cwd, env: env),
+):
+    out4c = sd.execute({"objects": [{"name": "dbo.v"}], "environment": "dev"})
+assert out4c["state"] == "target_mismatch" and conn4c.cursor_obj.statements == [] and conn4c.closed
 
 # A connection error is the helper's answer, unchanged.
-with mock.patch.object(sq, "open_connection", lambda **kw: (None, None, "", sq.result("launch_identity_missing"))), mock.patch.object(sd, "_environment_arg", lambda cwd, env: env):
+with (
+    mock.patch.object(sq, "resolve_target", lambda **kw: (sq.ResolvedTarget("azure_sql", "dev", "DevDB"), None)),
+    mock.patch.object(sq, "open_connection", lambda **kw: (None, None, "", sq.result("launch_identity_missing"))),
+    mock.patch.object(sd, "_environment_arg", lambda cwd, env: env),
+):
     out5 = sd.execute({"objects": [{"name": "dbo.v"}], "environment": "dev"})
 assert out5["state"] == "launch_identity_missing"
+# A target the contract cannot resolve is refused before any connection too.
+with (
+    mock.patch.object(sq, "resolve_target", lambda **kw: (None, sq.result("target_invalid"))),
+    mock.patch.object(sq, "open_connection", lambda **kw: (_ for _ in ()).throw(AssertionError("no connection"))),
+    mock.patch.object(sd, "_environment_arg", lambda cwd, env: env),
+):
+    assert sd.execute({"objects": [{"name": "dbo.v"}], "environment": "dev"})["state"] == "target_invalid"
+
+# --- the real resolver, contract and legacy paths (no mocks on _environment_arg) ----
+WORKSPACE = "11111111-2222-3333-4444-555555555555"
+ITEM = "66666666-7777-8888-9999-000000000000"
+LEGACY_PROJECT = f"""fabric:
+  default_workspace_id: "{WORKSPACE}"
+  default_sql_endpoint:
+    item_type: "Warehouse"
+    item_name: "CustomerWarehouse"
+    item_id: "{ITEM}"
+"""
+CONTRACT_PROJECT = """schema_version: 1
+sql_targets:
+  default_environment: dev
+  dev:
+    kind: azure_sql
+    server: "contoso-dev.database.windows.net"
+    database: ContosoDW
+  prod:
+    kind: azure_sql
+    server: "contoso-prod.database.windows.net"
+    database: ContosoDW
+"""
+
+
+def managed_entry(label):
+    url = f"{sd.wmcp.FABRIC_RESOURCE}/v1/mcp/dataPlane/workspaces/{WORKSPACE}/items/{ITEM}/sqlEndpoint"
+    return {
+        "mcpServers": {
+            "fabric-sqlendpoint": {
+                "url": url, "auth": False, "requestTimeoutMs": 60000, "lifecycle": "lazy",
+                "requestHeadersCommand": {"command": "node", "args": [sd.wmcp.REQUEST_HEADERS_HELPER, url], "timeoutMs": 10000},
+                "_coop_target": {"scope": "item", "workspace_id": WORKSPACE, "item_id": ITEM, "item_type": "Warehouse", "reason": "fixture", "client": "", "tenant_id": "", "environment": label, "item_name": "CustomerWarehouse"},
+            }
+        },
+        "_coop": {"managed_servers": ["fabric-sqlendpoint"]},
+    }
+
+
+def real_resolve(project_text, label, payload_env):
+    """execute() with the real resolve_target over a temp project; the connection is
+    faked (and counted), tokens are never minted."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "project" / ".coop").mkdir(parents=True)
+        (root / "project" / ".coop" / "project.yml").write_text(project_text, encoding="utf-8")
+        (root / "agent").mkdir()
+        (root / "agent" / "mcp-adapter.json").write_text(json.dumps(managed_entry(label)), encoding="utf-8")
+        conn = FakeConnection({"[dbo].[v]": {"type": "V", "definition": "x"}})
+        opened = []
+
+        def fake_open(*, cwd=None, environment=None):
+            opened.append(environment)
+            target, error = sq.resolve_target(cwd=cwd, environment=environment)
+            return conn, target, "d", None
+
+        with (
+            mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(root / "agent")}, clear=False),
+            mock.patch.object(sq, "open_connection", fake_open),
+            mock.patch.object(sd.wmcp, "az_access_token", side_effect=AssertionError("no token before the check")),
+        ):
+            out = sd.execute({"objects": [{"name": "dbo.v", "kind": "view"}], "environment": payload_env}, cwd=root / "project")
+        return out, opened
+
+
+# Legacy path: the managed entry's label decides; the entry is not named to the resolver.
+out8, opened8 = real_resolve(LEGACY_PROJECT, "dev", "dev")
+assert out8["ok"] and out8["target"] == {"environment": "dev", "kind": "fabric_warehouse", "database": "CustomerWarehouse"}, out8
+assert opened8 == [None], "without sql_targets the one target is not named"
+for label in ("production", "", "Prod"):
+    out9, opened9 = real_resolve(LEGACY_PROJECT, label, "dev")
+    assert out9["state"] == "target_not_dev_or_test" and out9["environment"] == label.lower(), (label, out9)
+    assert opened9 == [], f"legacy {label!r}: refused before any connection"
+# Contract path: the request names the entry; one the contract lacks is refused unconnected.
+out10, opened10 = real_resolve(CONTRACT_PROJECT, "production", "dev")
+assert out10["ok"] and out10["target"] == {"environment": "dev", "kind": "azure_sql", "database": "ContosoDW"}, out10
+assert opened10 == ["dev"], "the dev entry is named to the resolver"
+out11, opened11 = real_resolve(CONTRACT_PROJECT, "production", "test")
+assert out11["state"] == "target_invalid" and opened11 == [], out11
+out12, opened12 = real_resolve(CONTRACT_PROJECT, "production", None)
+assert out12["ok"] and out12["target"]["environment"] == "dev" and opened12 == [None], "no environment: the contract's default (dev)"
 
 # A definition over the cap is withheld with a note; a per-object read failure does not fail the rest.
 big = {"[dbo].[big]": {"type": "V", "definition": "x" * (sd.MAX_DEFINITION_CHARS + 1)}}
@@ -196,7 +318,11 @@ class FailingCursor(FakeCursor):
 
 conn7 = FakeConnection({"[dbo].[v]": {"type": "V", "definition": "x"}})
 conn7.cursor_obj = FailingCursor(conn7.cursor_obj.catalog)
-with mock.patch.object(sq, "open_connection", lambda **kw: (conn7, sq.ResolvedTarget("azure_sql", "test", "db"), "d", None)), mock.patch.object(sd, "_environment_arg", lambda cwd, env: env):
+with (
+    mock.patch.object(sq, "resolve_target", lambda **kw: (sq.ResolvedTarget("azure_sql", "test", "db"), None)),
+    mock.patch.object(sq, "open_connection", lambda **kw: (conn7, sq.ResolvedTarget("azure_sql", "test", "db"), "d", None)),
+    mock.patch.object(sd, "_environment_arg", lambda cwd, env: env),
+):
     out7 = sd.execute({"objects": [{"name": "dbo.bad"}, {"name": "dbo.v"}], "environment": "test"})
 assert out7["ok"]
 assert out7["definitions"][0] == {"name": "dbo.bad", "exists": None, "note": "catalog read failed"}

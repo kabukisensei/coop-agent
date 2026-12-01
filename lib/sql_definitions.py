@@ -5,9 +5,11 @@ Change history saves each touched object's BEFORE-definition ahead of a live dev
 or test SQL write, and reads the definitions again afterwards and before an undo.
 This helper is that read: one bounded, read-only catalog read on the contract's
 dev or test target, resolved exactly as lib/sql_query.py resolves a read
-(`open_connection`: same entry, same tenant-pinned token, same driver rules).
-Production is never read here; a target that is not dev or test is refused
-before any connection.
+(`resolve_target`, then `open_connection`: same entry, same tenant-pinned token,
+same driver rules). Production is never read here: the target is resolved and
+must be labelled dev or test (a contract entry's own label, or the managed
+endpoint's label on the legacy one-target path) before any token is minted or
+connection opened; an unknown or blank label is refused like production.
 
 stdin:  {"objects": [{"name": "dbo.vCustomer", "kind": "view"}, ...],
          "environment": "dev" | "test" | null}
@@ -36,6 +38,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import coop_paths
 import sql_impact
 import sql_query
 import sql_targets as targets_lib
@@ -201,6 +204,20 @@ def _environment_arg(cwd: Path | None, environment: str | None) -> str | None:
         return None
 
 
+def _legacy_environment() -> str:
+    """The environment label of the managed Fabric SQL endpoint (`_coop_target
+    .environment` in the managed MCP config, the label the guardrails trust),
+    lower case, or "" when there is none to read."""
+    try:
+        config = json.loads(coop_paths.managed_mcp_config().read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ""
+    entry = wmcp.managed_sqlendpoint_entry(config)
+    metadata = entry.get("_coop_target") if isinstance(entry, dict) else None
+    label = metadata.get("environment") if isinstance(metadata, dict) else None
+    return label.strip().lower() if isinstance(label, str) else ""
+
+
 def execute(payload: Any, *, cwd: Path | None = None) -> dict[str, Any]:
     if not isinstance(payload, dict) or set(payload) - {"objects", "environment"}:
         return sql_query.result("input_invalid")
@@ -210,14 +227,24 @@ def execute(payload: Any, *, cwd: Path | None = None) -> dict[str, Any]:
     objects = parse_objects(payload.get("objects"))
     if objects is None:
         return sql_query.result("input_invalid")
-    connection, target, _driver, error = sql_query.open_connection(cwd=cwd, environment=_environment_arg(cwd, environment))
-    if error is not None or connection is None or target is None:
+    # Dev and test only, decided BEFORE any token is minted or connection opened
+    # (as lib/catalog_snapshot.py does). A contract entry carries its own label;
+    # the legacy one-target path carries none, so the managed entry's label (the
+    # one the guardrails trust) stands in. Anything else, blank included, is refused.
+    environment_arg = _environment_arg(cwd, environment)
+    target, error = sql_query.resolve_target(cwd=cwd, environment=environment_arg)
+    if error is not None or target is None:
+        return error or sql_query.result("target_invalid")
+    label = target.environment or _legacy_environment()
+    if label not in ("dev", "test"):
+        return sql_query.result("target_not_dev_or_test", environment=label)
+    connection, connected, _driver, error = sql_query.open_connection(cwd=cwd, environment=environment_arg)
+    if error is not None or connection is None or connected is None:
         return error or sql_query.result("connection_failed")
     try:
-        # Dev and test only: the legacy one-target path carries no environment
-        # label of its own (the guardrails hold it), everything else must say so.
-        if target.environment not in ("", "dev", "test"):
-            return sql_query.result("target_not_dev_or_test", environment=target.environment)
+        # The connection resolved the target again: it must be the one checked above.
+        if connected.summary() != target.summary():
+            return sql_query.result("target_mismatch")
         connection.timeout = QUERY_TIMEOUT
         cursor = connection.cursor()
         definitions = []
@@ -227,7 +254,7 @@ def execute(payload: Any, *, cwd: Path | None = None) -> dict[str, Any]:
             except Exception:
                 item = {"exists": None, "note": "catalog read failed"}
             definitions.append({"name": display, **item})
-        return sql_query.result("ok", definitions=definitions, target=target.summary())
+        return sql_query.result("ok", definitions=definitions, target={**target.summary(), "environment": label})
     except Exception:
         return sql_query.result("query_failed")
     finally:
