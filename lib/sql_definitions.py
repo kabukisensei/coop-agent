@@ -138,22 +138,30 @@ def format_table(schema: str, name: str, rows: list[tuple[Any, ...]]) -> str:
 
 def parse_objects(raw: Any) -> list[tuple[str, str, str]] | None:
     """[(display name, schema, name)] from the request, or None when it is not a
-    list of at most MAX_OBJECTS one- or two-part object names."""
+    list of at most MAX_OBJECTS names. A name that is not a one- or two-part
+    object name (a #temp table, a three-part name) keeps its display with no
+    schema and name: it is answered as unsupported, the others are still read."""
     if not isinstance(raw, list) or not raw or len(raw) > MAX_OBJECTS:
         return None
     out: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for item in raw:
         name = item.get("name") if isinstance(item, dict) else item
+        display = _text(name).strip()
         parsed = sql_impact.parse_object_name(name)
         if parsed is None:
-            return None
+            if not display:
+                return None
+            if display.lower() not in seen:
+                seen.add(display.lower())
+                out.append((display, "", ""))
+            continue
         schema, obj = parsed
         key = f"{schema}\u0000{obj}".lower()
         if key in seen:
             continue
         seen.add(key)
-        out.append((_text(name).strip(), schema, obj))
+        out.append((display, schema, obj))
     return out
 
 
@@ -249,6 +257,9 @@ def execute(payload: Any, *, cwd: Path | None = None) -> dict[str, Any]:
         cursor = connection.cursor()
         definitions = []
         for display, schema, name in objects:
+            if not name:
+                definitions.append({"name": display, "exists": None, "note": "object name not supported"})
+                continue
             try:
                 item = read_definition(cursor, schema, name)
             except Exception:

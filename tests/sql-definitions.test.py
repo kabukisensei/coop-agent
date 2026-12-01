@@ -61,9 +61,12 @@ assert sd.format_table("s", "Empty", []) == "CREATE TABLE [s].[Empty] (\n);\n"
 assert sd.parse_objects([{"name": "dbo.vA", "kind": "view"}, "dbo.T", "[dbo].[vA]"]) == [("dbo.vA", "dbo", "vA"), ("dbo.T", "dbo", "T")]
 assert sd.parse_objects([]) is None
 assert sd.parse_objects("dbo.vA") is None
-assert sd.parse_objects([{"name": "a.b.c"}]) is None
+assert sd.parse_objects([{"name": ""}]) is None
 assert sd.parse_objects([{"name": f"dbo.v{i}"} for i in range(26)]) is None
 assert sd.parse_objects([{"name": f"dbo.v{i}"} for i in range(25)]) is not None
+# A name that is not an object name (a #temp table in a procedure's body, a three-part
+# name) does not fail the request: it is answered as unsupported, the rest is read (review SN #5).
+assert sd.parse_objects([{"name": "a.b.c"}, {"name": "#staging"}, {"name": "dbo.pLoad"}, "#staging"]) == [("a.b.c", "", ""), ("#staging", "", ""), ("dbo.pLoad", "dbo", "pLoad")]
 
 assert sd.execute(None)["state"] == "input_invalid"
 assert sd.execute({"objects": [{"name": "dbo.v"}], "extra": 1})["state"] == "input_invalid"
@@ -152,9 +155,12 @@ catalog = {
     "[dbo].[seq]": {"type": "SO"},
     ("columns", "dbo", "T"): [("id", "int", None, 10, 0, None, "NO", 1), ("a", "nvarchar", 50, None, None, None, "YES", 0)],
 }
-out, conn, seen = run(catalog, ["dbo.vCustomer", "dbo.pLoad", "dbo.T", "dbo.hidden", "dbo.seq", "dbo.Missing"])
+out, conn, seen = run(catalog, ["dbo.vCustomer", "dbo.pLoad", "dbo.T", "dbo.hidden", "dbo.seq", "dbo.Missing", "#staging", "other.dbo.Work"])
 assert out["ok"], out
 by_name = {d["name"]: d for d in out["definitions"]}
+assert by_name["#staging"] == {"name": "#staging", "exists": None, "note": "object name not supported"}
+assert by_name["other.dbo.Work"] == {"name": "other.dbo.Work", "exists": None, "note": "object name not supported"}
+assert all("#" not in p for _, params in conn.cursor_obj.statements for p in params), "an unsupported name is never bound"
 assert by_name["dbo.vCustomer"] == {"name": "dbo.vCustomer", "exists": True, "kind": "view", "definition": "CREATE VIEW dbo.vCustomer AS SELECT 1 AS a"}
 assert by_name["dbo.pLoad"]["kind"] == "procedure"
 assert by_name["dbo.T"]["kind"] == "table"

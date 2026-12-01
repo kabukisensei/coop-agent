@@ -2747,8 +2747,13 @@ export function liveSqlWriteRecord(event: any, deps: LiveReadResolverDeps, contr
   const statementClass = word === "EXECUTE" ? "EXEC" : word === "REVOKE" || word === "DENY" ? "GRANT" : word || "other";
   const objects = [...new Set(parts.map((p) => p.object).filter(Boolean))];
   // Dev safety net: the definable objects (view, procedure, function, trigger,
-  // table) a CREATE, ALTER or DROP names, whose before-definitions are saved.
-  return { tool: mutationName(effectiveMutationTarget(event)), environment, target: sqlWriteItem(event, deps, contract) || "", statementClass, objects, sql, defines: captureTargets(parts) };
+  // table) a CREATE, ALTER or DROP names, whose before-definitions are saved. A
+  // batch that starts with a module's CREATE or ALTER is that one module: in
+  // T-SQL it must be the only statement in its batch, so every later write the
+  // text names is in its body (a procedure's own DDL), not a write of this call.
+  const head = parts[0];
+  const module = head && /^(CREATE|ALTER)$/.test(head.verb) && /^(VIEW|PROC|PROCEDURE|FUNCTION|TRIGGER)$/i.test(head.kind);
+  return { tool: mutationName(effectiveMutationTarget(event)), environment, target: sqlWriteItem(event, deps, contract) || "", statementClass, objects, sql, defines: captureTargets(module ? [head] : parts) };
 }
 
 /** The one line a person sees after a dev/test live write ran: where to review

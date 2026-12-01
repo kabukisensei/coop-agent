@@ -223,6 +223,26 @@ test("a reader that reached another database or environment than the write's tar
   assert.deepEqual(other, { ok: false, reason: "the reader reached Other, not DevWH" });
 });
 
+test("a procedure's body is not this call's writes: only the module is captured, never the DDL or #temp tables inside it (review SN #5)", async () => {
+  reset();
+  const body = "BEGIN\n  CREATE TABLE #staging (a int);\n  DROP TABLE dbo.Work;\n  CREATE TABLE dbo.Work (a int);\n  INSERT INTO dbo.Work SELECT a FROM #staging;\nEND";
+  const reader = fakeReader({ "dbo.pload": "CREATE PROCEDURE dbo.pLoad AS SELECT 1", "dbo.work": T1 });
+  cg.definitionReader.run = reader.run;
+  const g = load({ pick: "session" });
+  await g.start();
+  for (const head of ["CREATE PROCEDURE", "ALTER PROCEDURE", "CREATE OR ALTER PROCEDURE"]) {
+    assert.equal((await g.sql(`${head} dbo.pLoad AS\n${body}`)).blocked, false);
+  }
+  await cg.historySettled();
+  assert.equal(reader.calls.length, 6, "a before and an after read per write");
+  for (const c of reader.calls) assert.deepEqual(c.payload.objects, [{ name: "dbo.pLoad", kind: "procedure" }], "the module alone, never dbo.Work or #staging");
+  const rows = await all();
+  for (const e of rows) assert.deepEqual(Object.keys(e.definitions), ["dbo.pLoad"]);
+  // Outside a module's body the same DDL is captured as before (a drop-and-create of a table).
+  await g.sql("DROP TABLE dbo.Work;\nCREATE TABLE dbo.Work (a int, b int);");
+  assert.deepEqual(reader.calls.at(-1).payload.objects, [{ name: "dbo.Work", kind: "table" }]);
+});
+
 test("a new object is recorded as did not exist (before: absent); a failed write keeps its before but is not restorable", async () => {
   reset();
   const reader = fakeReader({});
@@ -328,6 +348,16 @@ test("captureTargets: CREATE/ALTER/DROP of definable kinds, each once, capped at
   assert.deepEqual(ld.captureTargets(parts), { objects: [
     { name: "dbo.vA", kind: "view" }, { name: "[dbo].[pB]", kind: "procedure" }, { name: "dbo.T", kind: "table" }, { name: "dbo.trX", kind: "trigger" }, { name: "dbo.fY", kind: "function" },
   ], more: 0 });
+  // A #temp table and a three-part name are never captured (review SN #5): no catalog definition, another database.
+  assert.deepEqual(ld.captureTargets([
+    { verb: "CREATE", kind: "TABLE", object: "#staging" }, { verb: "CREATE", kind: "TABLE", object: "##shared" }, { verb: "DROP", kind: "TABLE", object: "[#t]" },
+    { verb: "DROP", kind: "TABLE", object: "db.dbo.Work" }, { verb: "ALTER", kind: "VIEW", object: "[db].[dbo].[vX]" }, { verb: "DROP", kind: "TABLE", object: "tempdb..#x" },
+    { verb: "ALTER", kind: "VIEW", object: "dbo.vKept" },
+  ]), { objects: [{ name: "dbo.vKept", kind: "view" }], more: 0 });
+  assert.deepEqual(ld.nameParts("dbo . T"), ["dbo", "T"]);
+  assert.deepEqual(ld.nameParts("[a.b].[c]"), ["a.b", "c"]);
+  assert.deepEqual(ld.nameParts("[dbo].[odd]]name]"), ["dbo", "odd]name"]);
+  assert.deepEqual(ld.nameParts("[db].[dbo].[vX]"), ["db", "dbo", "vX"]);
   const many = ld.captureTargets(Array.from({ length: 30 }, (_, i) => ({ verb: "ALTER", kind: "VIEW", object: `dbo.v${i}` })));
   assert.equal(many.objects.length, 25);
   assert.equal(many.more, 5);
@@ -602,15 +632,16 @@ test("no secrets or row data: a before-definition with a secret pattern is withh
   cg.definitionReader.run = reader.run;
   const g = load({ pick: "session" });
   await g.start();
-  const p = g.sql("ALTER VIEW dbo.vCfg AS SELECT 1 AS c;\nALTER VIEW dbo.vCustomer AS SELECT 2 AS a;");
+  // Two objects in one call (two drops: a module's ALTER would be alone in its batch).
+  const p = g.sql("DROP VIEW dbo.vCfg;\nDROP VIEW dbo.vCustomer;");
   await new Promise((done) => setImmediate(done));
-  reader.catalog["dbo.vcfg"] = "CREATE VIEW dbo.vCfg AS SELECT 1 AS c";
-  reader.catalog["dbo.vcustomer"] = V2;
+  reader.catalog["dbo.vcfg"] = null;
+  reader.catalog["dbo.vcustomer"] = null;
   await p;
   const [e] = await all();
   assert.equal(e.definitions["dbo.vCfg"].before, null);
   assert.equal(e.definitions["dbo.vCfg"].beforeExcluded, "secret text");
-  assert.match(e.definitions["dbo.vCfg"].after, /^[0-9a-f]{64}$/);
+  assert.equal(e.definitions["dbo.vCfg"].after, "absent");
   assert.match(e.definitions["dbo.vCustomer"].before, /^[0-9a-f]{64}$/);
   assert.equal(e.restorable, "definitions", "the other object's before makes the row restorable");
   const day = join(store(), "live", e.day);
