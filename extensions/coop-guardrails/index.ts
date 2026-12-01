@@ -4778,7 +4778,7 @@ class HistoryRecorder {
         // Dev safety net: the before-definitions, read now, within the budget. A
         // read that fails or times out leaves the reason; the write goes ahead.
         if ((live.environment === "dev" || live.environment === "test") && defines.objects.length) {
-          const got = await captureDefinitions({ cwd: ctx.cwd, objects: defines.objects, environment: live.environment, timeoutMs: captureBudgetMs() });
+          const got = await captureDefinitions({ cwd: ctx.cwd, objects: defines.objects, environment: live.environment, target: live.target, timeoutMs: captureBudgetMs() });
           if (got.ok) {
             item.definitions = got.definitions.map((d) => ({ name: d.name, kind: d.kind, before: d.exists === false ? "absent" : d.definition, after: null, note: d.note }));
             if (defines.more) item.capture = `${defines.more} object(s) past the cap of ${MAX_CAPTURE_OBJECTS} not captured`;
@@ -4809,7 +4809,7 @@ class HistoryRecorder {
         else if (item.kind === "live-sql") {
           // The after-definitions, off the critical path (a write that failed changed nothing).
           if (Array.isArray(item.definitions) && !isError) {
-            const got = await captureDefinitions({ cwd: item.cwd, objects: item.definitions.map((d: any) => ({ name: d.name, kind: d.kind })), environment: item.environment, timeoutMs: captureBudgetMs() });
+            const got = await captureDefinitions({ cwd: item.cwd, objects: item.definitions.map((d: any) => ({ name: d.name, kind: d.kind })), environment: item.environment, target: item.target, timeoutMs: captureBudgetMs() });
             if (got.ok) {
               for (const d of item.definitions) {
                 const now = got.definitions.find((x) => plainName(x.name) === plainName(d.name));
@@ -4885,7 +4885,7 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   }
   const texts = liveDefinitionTexts(store, entry);
   if (!texts.length || texts.every((t) => t.before === null)) return refusal(`the saved definitions of change ${entry.id} are gone (removed by the cleanup?)`);
-  const now = await captureDefinitions({ cwd: ctx.cwd, objects: texts.map((t) => ({ name: t.name, kind: t.kind })), environment: entry.environment, timeoutMs: captureBudgetMs() });
+  const now = await captureDefinitions({ cwd: ctx.cwd, objects: texts.map((t) => ({ name: t.name, kind: t.kind })), environment: entry.environment, target: entry.target, timeoutMs: captureBudgetMs() });
   const currentOf = (name: string): string | null => {
     if (!now.ok) return null;
     const d = now.definitions.find((x) => plainName(x.name) === plainName(name));

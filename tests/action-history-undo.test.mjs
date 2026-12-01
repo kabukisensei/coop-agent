@@ -56,10 +56,11 @@ const T2 = "CREATE TABLE [dbo].[T] (\n    [id] int IDENTITY(1,1) NOT NULL,\n    
  * (or null for "does not exist"); every call is logged. `mode` "hang" never
  * answers, "fail" throws, "state" answers a helper state.
  */
-function fakeReader(catalog, { mode = "ok", state = "connection_failed" } = {}) {
+function fakeReader(catalog, { mode = "ok", state = "connection_failed", target = null } = {}) {
   const calls = [];
   const run = async (payload, opts) => {
     calls.push({ payload, opts });
+    if (target) return { ok: true, state: "ok", target, definitions: payload.objects.map((o) => ({ name: o.name, exists: true, kind: o.kind, definition: catalog[ld.plainName(o.name)] ?? V1 })) };
     if (mode === "hang") return new Promise(() => {});
     if (mode === "fail") throw new Error("boom");
     if (mode === "state") return { ok: false, state };
@@ -193,6 +194,33 @@ test("not captured: production (blocked anyway), another MCP server's execute_qu
   assert.equal(rows.find((e) => e.class === "ALTER").environment, "unknown");
   // The nudge is for dev/test writes only: none for the unknown-server write.
   assert.equal(g.nudges().filter((x) => /Live SQL unknown/.test(x.m)).length, 0);
+});
+
+test("a reader that reached another database or environment than the write's target is a failed capture, not saved (review SN #4)", async () => {
+  reset();
+  // The contract's sql_targets.dev names ContosoDW while the managed endpoint the write goes to is DevWH.
+  cg.definitionReader.run = fakeReader({ "dbo.vcustomer": V1 }, { target: { environment: "dev", kind: "azure_sql", database: "ContosoDW" } }).run;
+  const g = load({ pick: "session" });
+  await g.start();
+  assert.equal((await g.sql("ALTER VIEW dbo.vCustomer AS SELECT 2 AS a")).blocked, false, "fail open: the write runs");
+  // The same Warehouse under another case is the same target; another environment is not.
+  cg.definitionReader.run = fakeReader({ "dbo.vcustomer": V1 }, { target: { environment: "dev", kind: "fabric_warehouse", database: "devwh" } }).run;
+  await g.sql("ALTER VIEW dbo.vSame AS SELECT 2 AS a");
+  cg.definitionReader.run = fakeReader({ "dbo.vcustomer": V1 }, { target: { environment: "test", kind: "fabric_warehouse", database: "DevWH" } }).run;
+  await g.sql("ALTER VIEW dbo.vEnv AS SELECT 2 AS a");
+  const rows = await all();
+  const byObject = Object.fromEntries(rows.map((e) => [e.objects[0], e]));
+  assert.equal(byObject["dbo.vCustomer"].capture, "the reader reached ContosoDW, not DevWH");
+  assert.equal(byObject["dbo.vCustomer"].definitions, undefined, "nothing from the other database is saved on this row");
+  assert.equal(byObject["dbo.vCustomer"].restorable, undefined);
+  assert.equal(byObject["dbo.vSame"].capture, undefined);
+  assert.equal(byObject["dbo.vSame"].restorable, "definitions");
+  assert.equal(byObject["dbo.vEnv"].capture, "the reader reached test, not dev");
+  // The module alone: a reader that names no target is taken as is (the legacy helper shape).
+  const run = async () => ({ ok: true, state: "ok", definitions: [{ name: "dbo.v", exists: true, kind: "view", definition: V1 }] });
+  assert.equal((await ld.captureDefinitions({ objects: [{ name: "dbo.v", kind: "view" }], environment: "dev", target: "DevWH", timeoutMs: 1000, run })).ok, true);
+  const other = await ld.captureDefinitions({ objects: [{ name: "dbo.v", kind: "view" }], environment: "dev", target: "DevWH", timeoutMs: 1000, run: async () => ({ ok: true, state: "ok", target: { database: "Other" }, definitions: [] }) });
+  assert.deepEqual(other, { ok: false, reason: "the reader reached Other, not DevWH" });
 });
 
 test("a new object is recorded as did not exist (before: absent); a failed write keeps its before but is not restorable", async () => {
