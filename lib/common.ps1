@@ -3078,9 +3078,11 @@ function Update-CoopManagedMcpConfig {
   $py = Get-CoopPython
   if (-not $py) { return 'no_python' }
   $stampPath = $OutputPath + '.coop-inputs'
-  $inputHash = Get-CoopMcpConfigInputHash -OutputPath $OutputPath -ProjectCwd $ProjectCwd -ExistingPath $ExistingPath -AlsoOutputPath $AlsoOutputPath
-  if ($inputHash) {
-    $stamp = Read-CoopMcpInputStamp $stampPath
+  # Hash only when a stamp is already there. A first write (no stamp) just runs
+  # the generator and records the hash once afterwards.
+  $stamp = Read-CoopMcpInputStamp $stampPath
+  if ($stamp) {
+    $inputHash = Get-CoopMcpConfigInputHash -OutputPath $OutputPath -ProjectCwd $ProjectCwd -ExistingPath $ExistingPath -AlsoOutputPath $AlsoOutputPath
     $outputHash = Get-CoopFileSha256 $OutputPath
     $alsoHash = ''
     $alsoOk = $true
@@ -3088,7 +3090,7 @@ function Update-CoopManagedMcpConfig {
       $alsoHash = Get-CoopFileSha256 $AlsoOutputPath
       if ($null -eq $alsoHash -or $alsoHash -eq 'missing') { $alsoOk = $false }
     }
-    if ($stamp -and [string]$stamp.inputs -eq $inputHash -and $outputHash -and $outputHash -ne 'missing' -and [string]$stamp.output -eq $outputHash -and $alsoOk -and [string]$stamp.also -eq $alsoHash) {
+    if ($inputHash -and $outputHash -and $outputHash -ne 'missing' -and [string]$stamp.inputs -eq $inputHash -and [string]$stamp.output -eq $outputHash -and $alsoOk -and [string]$stamp.also -eq $alsoHash) {
       if (-not $Quiet -and $stamp.stderr) {
         foreach ($line in ([string]$stamp.stderr -split "`n")) {
           $line = $line.TrimEnd("`r")
