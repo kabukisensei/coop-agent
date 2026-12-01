@@ -143,4 +143,22 @@ assert.ok(skill.includes("Never report a check you did not run as passed"), "a c
 assert.ok(skill.includes("**Speed claims.**"), "a speed claim needs before and after measurements");
 assert.ok(handoff.includes("PASS, FAIL or NOT RUN"), "the handoff reports each check as PASS, FAIL or NOT RUN");
 
+// Critical thinking: a brief and a fixed finish line up front, decisions and gaps in the
+// handoff, and three read-only prompts that keep the person's own judgment in the loop.
+const specFirst = readFileSync(join(ROOT, "prompts/spec-first.md"), "utf8");
+const prDesc = readFileSync(join(ROOT, "prompts/pr-description.md"), "utf8");
+assert.ok(specFirst.includes("**Done when**"), "/spec-first fixes the finish line up front");
+assert.ok(specFirst.includes("**Brief first.**"), "/spec-first asks for the brief before it writes the spec");
+assert.ok(handoff.includes("**Decisions & assumptions**"), "the handoff lists decisions and assumptions");
+assert.ok(handoff.includes("**What the checks did not prove**"), "the handoff says what the checks did not prove");
+assert.ok(prDesc.includes("Decisions & assumptions"), "the PR description lists decisions and assumptions");
+assert.ok(skill.includes("**A green check proves one thing.**"), "workflow says what a green check does and does not prove");
+for (const name of ["blindspots", "devil", "quiz"]) {
+  const body = readFileSync(join(ROOT, `prompts/${name}.md`), "utf8");
+  assert.ok(body.startsWith(`# /${name}\n`), `/${name} prompt exists`);
+  assert.ok(body.includes("coop-workflow"), `/${name} uses the coop-workflow skill`);
+  assert.ok(/[Rr]ead-only/.test(body), `/${name} is read-only`);
+}
+assert.ok(readFileSync(join(ROOT, "prompts/devil.md"), "utf8").includes("do not send\nclient data to another model"), "/devil keeps client data on the signed-in model");
+
 console.log("✓ workflow slice tests passed");

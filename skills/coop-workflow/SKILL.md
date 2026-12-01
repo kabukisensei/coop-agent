@@ -318,6 +318,15 @@ These sharpen the principles above; reach for them on non-trivial or multi-step 
   workspace), report a problem as a finding only with what shows it: the query
   and its output, the `file:line`, or the tool result. Anything you could not
   show is listed apart as "not verified", with what would settle it.
+- **Keep the reasoning where it matters.** Hand off freely where a wrong answer is cheap;
+  keep your own judgment where someone else lives with the result (what to build, what
+  a change touches, whether it is safe to ship). Before a non-trivial task, offer the
+  person `/blindspots` and, when they have taken a firm stance, `/devil`; before they
+  accept a risky change (production, destructive, shared models), offer `/quiz`. Offer,
+  never force. When asked, give the decisions and assumptions you made along the way,
+  not only that everything went well.
+- **A green check proves one thing.** When a check passes, say what it proved and what it
+  did not. Fix "done" before the work starts (the spec's Done when), not after.
 - **Markdown annotations.** Accept review feedback as annotations keyed to
   sections/files/lines (e.g. `fact_sales.sql:42: use the shared date dimension`)
   and apply **only** what's annotated — read each referenced spot first, make the

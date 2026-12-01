@@ -10,6 +10,12 @@ these sections, drawn from what actually happened (do not invent):
   not meet), BPA / `fabric-cicd` validate results and any tests run, each as
   PASS, FAIL or NOT RUN, with what it establishes and why a check was not run.
   A speed claim carries its before and after timings or is marked not measured.
+- **What the checks did not prove** — for each check above, what it does not cover
+  (a standards pass says nothing about the data; a green test only covers what it
+  tests). Say "not verified" for anything you could not show.
+- **Decisions & assumptions** — the choices you made that I did not explicitly ask for:
+  defaults picked, things left out of scope, how you settled two requirements that
+  pulled apart, and anything you took as true without checking.
 - **Files modified** — the concrete list (source prepared for review vs.
   docs/logs already committed).
 - **Open issues / blockers** — anything unresolved or awaiting a decision.

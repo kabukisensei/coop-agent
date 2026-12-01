@@ -5,6 +5,19 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **Critical-thinking prompts.** `/blindspots` lists what you may not know you don't
+  know before a task, `/devil` argues the other side of a decision you have taken a
+  stance on, and `/quiz` asks you 3 to 5 questions about a change before you accept it.
+  All three are read-only and stay on the model coop is signed in to.
+
+### Changed
+- **`/spec-first` asks for the brief and fixes "done" up front.** It asks about audience,
+  scope and the finish line when the request leaves them open, and the spec gains a
+  "Done when" line, what each check would not catch, and the assumptions taken.
+- **`/handoff` and `/pr-description` list decisions and assumptions** and what each
+  check did not prove. The `coop-workflow` skill gains two habits to match.
+
 ## [0.44.0] — 2026-12-01
 
 ### Added
