@@ -28,6 +28,7 @@ export function historyRows(dir, { on, env = process.env, limit = HISTORY_ROWS }
   return { success: true, data: { repoRoot, entries, liveNote } };
 }
 
+const noBom = (text) => text.replace(/^\uFEFF/, "");
 const when = (ts) => String(ts || "").replace("T", " ").slice(0, 16);
 
 /**
@@ -46,7 +47,9 @@ export function liveDiff(store, entry, statement) {
   else if (earlier) compared = `the earlier live change on ${objects} at ${when(earlier.ts)} (change ${earlier.id}) is no longer kept, so the whole statement shows as new`;
   const against = before === null ? "" : earlier.id;
   if (before === null && Buffer.byteLength(statement, "utf8") > LIMITS.newFileBytes) return { diff: "", tooLarge: true, compared, against };
-  const diff = unifiedDiff(before === null ? "" : before, statement);
+  // A byte-order mark is left out of the lines (an invisible -/+ pair otherwise),
+  // as diffText does for files; the statement itself stays byte for byte.
+  const diff = unifiedDiff(noBom(before === null ? "" : before), noBom(statement));
   if (Buffer.byteLength(diff, "utf8") > LIMITS.diffBytes) return { diff: "", tooLarge: true, compared, against };
   return { diff, compared: diff ? compared : `${compared}: no lines changed`, against };
 }

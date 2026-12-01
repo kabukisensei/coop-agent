@@ -800,3 +800,25 @@ test("the connection-string test is linear on a large statement without ';', and
     assert.equal(lib.statementExclusion(conn), "secret-looking text", conn.slice(0, 60));
   }
 });
+
+test("a leading byte-order mark is left out of the live diff; the statement stays byte for byte (Neon r3 Minor 5)", async () => {
+  reset(); setSwitch(true);
+  let t = Date.now() - 60_000;
+  const rec = (sql) => lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", target: "DevWH", statementClass: "ALTER", objects: ["dbo.vBom"], sql, now: new Date(t += 1000) });
+  const v1 = "ALTER VIEW dbo.vBom AS\r\nSELECT 1 AS a;\r\n";
+  const v2 = `\uFEFF${v1}`;
+  const first = await rec(v2);
+  const second = await rec(v1);
+  const v3 = `\uFEFF${v1.replace("1 AS a", "2 AS a")}`;
+  const third = await rec(v3);
+  assert.equal(lib.liveStatement(store(), rowOf(first)), v2, "stored with its BOM, byte for byte");
+  const d1 = view.historyDiff(repo, first.id, { on: true }).data;
+  assert.equal(d1.statement, v2, "the statement (and so Copy) keeps the BOM");
+  assert.equal(d1.diff, "@@ -0,0 +1,2 @@\n+ALTER VIEW dbo.vBom AS\n+SELECT 1 AS a;", "no BOM in a diff line");
+  const d2 = view.historyDiff(repo, second.id, { on: true }).data;
+  assert.equal(d2.diff, "", "a BOM-only change is not an invisible -/+ pair");
+  assert.match(d2.compared, /: no lines changed$/);
+  const d3 = view.historyDiff(repo, third.id, { on: true }).data;
+  assert.equal(d3.diff, "@@ -1,2 +1,2 @@\n ALTER VIEW dbo.vBom AS\n-SELECT 1 AS a;\n+SELECT 2 AS a;");
+  assert.equal(d3.statement, v3);
+});
