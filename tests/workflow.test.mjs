@@ -155,10 +155,10 @@ assert.ok(prDesc.includes("Decisions & assumptions"), "the PR description lists 
 assert.ok(skill.includes("**A green check proves one thing.**"), "workflow says what a green check does and does not prove");
 for (const name of ["blindspots", "devil", "quiz"]) {
   const body = readFileSync(join(ROOT, `prompts/${name}.md`), "utf8");
-  assert.ok(body.startsWith(`# /${name}\n`), `/${name} prompt exists`);
+  assert.match(body, new RegExp(`^# /${name}\\r?\\n`), `/${name} prompt exists`);
   assert.ok(body.includes("coop-workflow"), `/${name} uses the coop-workflow skill`);
   assert.ok(/[Rr]ead-only/.test(body), `/${name} is read-only`);
 }
-assert.ok(readFileSync(join(ROOT, "prompts/devil.md"), "utf8").includes("do not send\nclient data to another model"), "/devil keeps client data on the signed-in model");
+assert.match(readFileSync(join(ROOT, "prompts/devil.md"), "utf8"), /do not send\s+client data to another model/, "/devil keeps client data on the signed-in model");
 
 console.log("✓ workflow slice tests passed");
