@@ -219,6 +219,21 @@ try {
   } finally { $ErrorActionPreference = $savedPref }
   Set-Content -LiteralPath $cfg -Value '{"features":{"history":true}}' -Encoding ASCII
   Remove-Item -LiteralPath $d40 -Recurse -Force
+  # --- Round 3 (Neon r2 Minor 4): a <store>\live folder that is itself a link is never followed or deleted through ---
+  $store2 = Join-Path $hroot 'linkedlive-0123abcd'
+  New-Item -ItemType Directory -Force -Path $store2 | Out-Null
+  $outside4 = Join-Path $t 'outside4'
+  $oldDay = Join-Path $outside4 ($now.AddDays(-60).ToString('yyyy-MM-dd'))
+  New-Item -ItemType Directory -Force -Path $oldDay | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $oldDay 'log.jsonl'), 'precious')
+  $liveLink = Join-Path $store2 'live'
+  if (New-Link $liveLink $outside4) {
+    $listedL = @(Get-CoopStaleHistoryLiveDayDirs -Days 45 -Now $now | Where-Object { ([string]$_).StartsWith($store2) })
+    $null = Invoke-CoopCleanup -Days 45 -Now $now
+    if ($listedL.Count -eq 0 -and (Test-Path -LiteralPath (Join-Path $oldDay 'log.jsonl')) -and (Test-Path -LiteralPath $liveLink)) { Ok 'a linked <store>\live folder is never followed: nothing listed, nothing deleted through it, the link stays' } else { Ko 'the cleanup followed a linked live folder' ($listedL -join "`n") }
+    [System.IO.Directory]::Delete($liveLink)
+  } else { Ok 'a linked <store>\live folder is never followed (no link could be made here; skipped)' }
+  Remove-Item -LiteralPath $store2 -Recurse -Force
 } finally {
   Restore-Env $saved
   Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
