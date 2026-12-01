@@ -63,6 +63,8 @@ function fakeReader(catalog, { mode = "ok", state = "connection_failed" } = {}) 
     if (mode === "hang") return new Promise(() => {});
     if (mode === "fail") throw new Error("boom");
     if (mode === "state") return { ok: false, state };
+    // "unknown": the reader answers, but no object's state could be read.
+    if (mode === "unknown") return { ok: true, state: "ok", definitions: payload.objects.map((o) => ({ name: o.name, exists: null, note: "catalog read failed" })) };
     return { ok: true, state: "ok", definitions: payload.objects.map((o) => {
       const key = ld.plainName(o.name);
       if (!(key in catalog)) return { name: o.name, exists: false };
@@ -280,6 +282,9 @@ test("undo plan: changed again since (current differs from after) is stale; an u
   assert.deepEqual(unknown.unknown, ["dbo.vCustomer"]);
   assert.deepEqual(unknown.stale, []);
   assert.equal(unknown.steps[0].sql, "CREATE OR ALTER VIEW dbo.vCustomer AS\nSELECT id, name FROM dbo.Customer;");
+  // No after to compare with (its capture failed or was withheld): a later change cannot be told, so it is unknown, never silent (review SN #3).
+  const noAfter = ld.undoPlan([{ name: "dbo.vCustomer", kind: "view", before: V1, after: null, current: V3 }]);
+  assert.deepEqual([noAfter.unknown, noAfter.stale, noAfter.steps.length], [["dbo.vCustomer"], [], 1]);
   const nothing = ld.undoPlan([{ name: "dbo.vCustomer", kind: "view", before: V1, after: null, current: null }]);
   assert.match(nothing.manual[0].note, /state now could not be read/);
   const unsaved = ld.undoPlan([{ name: "dbo.vCustomer", kind: "view", before: null, after: V2, current: V2 }]);
@@ -446,10 +451,48 @@ test("changed again since: when the object no longer matches the row's after sta
   assert.match(card, /undo over later changes\?/);
   assert.match(card, /-SELECT id FROM dbo\.Customer;\s+\+SELECT id, name FROM dbo\.Customer;/, "the diff is from the object as it is now");
   assert.equal(g.sent.length, 1, "approved: the script goes to coop");
-  // When the current state cannot be read, the card says it cannot tell.
+  // When the current state cannot be read, the card says it cannot tell, and the title asks about later changes.
   cg.definitionReader.run = fakeReader({}, { mode: "state", state: "connection_failed" }).run;
   await g.restore(change.id);
   assert.match(questions.at(-1), /could not read the objects as they are now \(could not connect\)/);
+  assert.match(questions.at(-1), /undo over later changes\?/);
+  // The reader answers but this object's state could not be read (review SN #3): the card says so per object.
+  cg.definitionReader.run = fakeReader({}, { mode: "unknown" }).run;
+  await g.restore(change.id);
+  assert.match(questions.at(-1), /CANNOT TELL IF CHANGED SINCE: dbo\.vCustomer: the state now, or right after change [0-9a-f]{8}, was not read/);
+  assert.match(questions.at(-1), /undo over later changes\?/);
+  assert.ok(!/could not read the objects as they are now/.test(questions.at(-1)), "one warning, not two");
+  assert.equal(g.sent.length, 3, "approved each time: the script goes to coop");
+});
+
+test("no after-definition (its capture failed): a later change cannot be told, so the card warns instead of overwriting it silently (review SN #3)", async () => {
+  reset();
+  const reader = fakeReader({ "dbo.vcustomer": V1 });
+  cg.definitionReader.run = reader.run;
+  const questions = [];
+  const g = load({ pick: "session" });
+  g.ctx.ui.select = async (title, options) => { questions.push(title); return options[0]; };
+  g.ctx.ui.confirm = async (title, message) => { questions.push(`${title}\n${message}`); return true; };
+  await g.start();
+  const p = g.sql("ALTER VIEW dbo.vCustomer AS\nSELECT id, name, city FROM dbo.Customer;");
+  await new Promise((done) => setImmediate(done));
+  // The after read fails (the warehouse is busy); the before stands.
+  cg.definitionReader.run = fakeReader({}, { mode: "state", state: "connection_failed" }).run;
+  await p;
+  await cg.historySettled();
+  const [change] = await all();
+  assert.match(change.definitions["dbo.vCustomer"].before, /^[0-9a-f]{64}$/);
+  assert.equal(change.definitions["dbo.vCustomer"].after, null);
+  assert.equal(change.restorable, "definitions");
+  // Someone changed it again since (V3); the reader is back. Coop cannot compare with the after it never had.
+  cg.definitionReader.run = fakeReader({ "dbo.vcustomer": V3 }).run;
+  await g.restore(change.id);
+  const card = questions.at(-1);
+  assert.match(card, /CANNOT TELL IF CHANGED SINCE: dbo\.vCustomer/);
+  assert.match(card, /^coop change history: undo over later changes\?/);
+  assert.ok(!/CHANGED AGAIN SINCE:/.test(card), "not claimed as known either");
+  assert.match(card, /-SELECT id FROM dbo\.Customer;\s+\+SELECT id, name FROM dbo\.Customer;/, "the diff is from the object as it is now");
+  assert.equal(g.sent.length, 1);
 });
 
 test("undo refusals: a row without saved definitions, another environment, another Warehouse target, and a row whose statement was withheld", async () => {

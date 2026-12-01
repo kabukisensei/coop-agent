@@ -4897,6 +4897,7 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   if (!plan.steps.length && !plan.manual.length) { say(`Change history: the objects of change ${entry.id} are already as they were before it; nothing to undo.`); return; }
   const lines: string[] = [`Undo live change ${entry.id} (${String(entry.ts).replace("T", " ").slice(0, 16)}, ${entry.class}${entry.objects?.length ? ` ${entry.objects.join(", ")}` : ""}) on the ${entry.environment} Warehouse ${entry.target}.`];
   if (!now.ok) lines.push(`Coop could not read the objects as they are now (${now.reason}), so it cannot tell whether they changed again since.`);
+  else if (plan.unknown.length) lines.push(`CANNOT TELL IF CHANGED SINCE: ${plan.unknown.join(", ")}: the state now, or right after change ${entry.id}, was not read, so the undo may overwrite a later change.`);
   if (plan.stale.length) lines.push(`CHANGED AGAIN SINCE: ${plan.stale.join(", ")} no longer match how change ${entry.id} left them; the undo overwrites those later changes too.`);
   if (plan.diff) lines.push(cardDiff(plan.diff));
   for (const s of plan.skipped) lines.push(`${s.object}: ${s.note}.`);
@@ -4905,10 +4906,11 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   lines.push(plan.steps.length
     ? `Coop runs ${batches.length > 1 ? "them" : "it"} through the Warehouse SQL tool with the usual approvals. Definitions only: row data is never restored. Undo it?`
     : "Every step is manual, so nothing would run. Close this to keep the before-definitions shown above.");
-  const stale = plan.stale.length > 0;
+  // Later changes the undo would overwrite, known (stale) or possible (unknown): the title says so.
+  const later = plan.stale.length > 0 || plan.unknown.length > 0;
   const refused = await session.ask(ctx, {
-    kind: "change-history", tool: "history", label: `undo live change ${entry.id}`, detail: `${entry.id}:undo${stale ? ":stale" : ""}${plan.steps.length ? "" : ":manual-only"}`,
-    title: stale ? "coop change history: undo over later changes?" : "coop change history: undo a live change",
+    kind: "change-history", tool: "history", label: `undo live change ${entry.id}`, detail: `${entry.id}:undo${plan.stale.length ? ":stale" : plan.unknown.length ? ":unknown" : ""}${plan.steps.length ? "" : ":manual-only"}`,
+    title: later ? "coop change history: undo over later changes?" : "coop change history: undo a live change",
     question: lines.join("\n"),
     headless: "coop change history: an undo needs your approval, which is unavailable in headless mode.",
     declined: `coop change history: change ${entry.id} left as it is (you declined).`,
