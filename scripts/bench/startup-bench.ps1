@@ -21,7 +21,6 @@ $script:Notes = New-Object System.Collections.Generic.List[string]
 $script:RegionSamples = New-Object System.Collections.Generic.List[object]
 $script:Exclusion = ''
 $script:WaitersKilled = 0
-$script:CapState = $null
 $script:ColdCounter = 0
 $script:SecretNames = @(
   'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
@@ -185,52 +184,70 @@ function Invoke-Captured {
   }
   foreach ($secret in $script:SecretNames) { [void]$psi.Environment.Remove($secret) }
 
-  $state = @{
-    FirstMs = $null
-    Out = New-Object System.Text.StringBuilder
-    Err = New-Object System.Text.StringBuilder
-    Sw = $null
-  }
-  $script:CapState = $state
+  # Read the pipes on this thread. OutputDataReceived runs a scriptblock on a
+  # thread-pool thread, and pwsh then crashes with "no Runspace available".
+  $outSb = New-Object System.Text.StringBuilder
+  $errSb = New-Object System.Text.StringBuilder
+  $outChars = New-Object char[] 4096
+  $errChars = New-Object char[] 4096
   $proc = New-Object System.Diagnostics.Process
   $proc.StartInfo = $psi
-  $proc.add_OutputDataReceived({
-    param($sender, $e)
-    if ($null -eq $e -or $null -eq $e.Data) { return }
-    $s = $script:CapState
-    if ($null -eq $s) { return }
-    if ($null -eq $s.FirstMs -and $null -ne $s.Sw) { $s.FirstMs = $s.Sw.Elapsed.TotalMilliseconds }
-    [void]$s.Out.AppendLine($e.Data)
-  })
-  $proc.add_ErrorDataReceived({
-    param($sender, $e)
-    if ($null -eq $e -or $null -eq $e.Data) { return }
-    $s = $script:CapState
-    if ($null -eq $s) { return }
-    if ($null -eq $s.FirstMs -and $null -ne $s.Sw) { $s.FirstMs = $s.Sw.Elapsed.TotalMilliseconds }
-    [void]$s.Err.AppendLine($e.Data)
-  })
   $startUnix = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  $state.Sw = $sw
   [void]$proc.Start()
-  $proc.BeginOutputReadLine()
-  $proc.BeginErrorReadLine()
   try { $proc.StandardInput.Close() } catch { }
+  $outTask = $proc.StandardOutput.ReadAsync($outChars, 0, $outChars.Length)
+  $errTask = $proc.StandardError.ReadAsync($errChars, 0, $errChars.Length)
+  $outEof = $false
+  $errEof = $false
+  $firstMs = $null
   $timedOut = $false
-  while (-not $proc.HasExited) {
-    if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) {
+  $drainDeadline = $null
+  while (-not ($outEof -and $errEof)) {
+    if ((-not $timedOut) -and ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) -and (-not $proc.HasExited)) {
       $timedOut = $true
       Stop-BenchTree $proc.Id
-      break
+      $drainDeadline = [DateTime]::UtcNow.AddSeconds(15)
     }
-    [void]$proc.WaitForExit(5000)
-    if ($Heartbeat -and -not $proc.HasExited) {
-      Write-Host ('  still running ' + [int]$sw.Elapsed.TotalSeconds + 's')
+    if ($timedOut -and $null -ne $drainDeadline -and ([DateTime]::UtcNow -gt $drainDeadline)) { break }
+    $waiters = New-Object System.Collections.Generic.List[System.Threading.Tasks.Task]
+    if (-not $outEof) { $waiters.Add($outTask) }
+    if (-not $errEof) { $waiters.Add($errTask) }
+    if ($waiters.Count -eq 0) { break }
+    $idx = [System.Threading.Tasks.Task]::WaitAny($waiters.ToArray(), 1000)
+    if ($idx -lt 0) {
+      if ($Heartbeat -and -not $proc.HasExited) {
+        Write-Host ('  still running ' + [int]$sw.Elapsed.TotalSeconds + 's')
+      }
+      continue
+    }
+    $done = $waiters[$idx]
+    $isOut = ((-not $outEof) -and [object]::ReferenceEquals($done, $outTask))
+    $n = 0
+    $readOk = $false
+    try {
+      $n = [int]$done.Result
+      $readOk = $true
+    } catch {
+      $n = 0
+    }
+    if ((-not $readOk) -or $n -le 0) {
+      if ($isOut) { $outEof = $true } else { $errEof = $true }
+    } elseif ($isOut) {
+      if ($null -eq $firstMs) { $firstMs = $sw.Elapsed.TotalMilliseconds }
+      [void]$outSb.Append($outChars, 0, $n)
+      $outTask = $proc.StandardOutput.ReadAsync($outChars, 0, $outChars.Length)
+    } else {
+      if ($null -eq $firstMs) { $firstMs = $sw.Elapsed.TotalMilliseconds }
+      [void]$errSb.Append($errChars, 0, $n)
+      $errTask = $proc.StandardError.ReadAsync($errChars, 0, $errChars.Length)
     }
   }
+  if (-not $proc.HasExited) {
+    $timedOut = $true
+    Stop-BenchTree $proc.Id
+  }
   try { [void]$proc.WaitForExit(10000) } catch { }
-  try { [void]$proc.WaitForExit() } catch { }
   $sw.Stop()
   $code = $null
   try { $code = $proc.ExitCode } catch { }
@@ -247,9 +264,9 @@ function Invoke-Captured {
     WallMs = [double]$sw.Elapsed.TotalMilliseconds
     ExitCode = $code
     TimedOut = [bool]$timedOut
-    Stdout = $state.Out.ToString()
-    Stderr = $state.Err.ToString()
-    FirstLineMs = $state.FirstMs
+    Stdout = $outSb.ToString()
+    Stderr = $errSb.ToString()
+    FirstLineMs = $firstMs
     StampDeltaMs = $delta
   }
 }
@@ -837,7 +854,14 @@ exit 0
   $realPrefix = Join-Path $script:Tools 'pi-real'
   New-Item -ItemType Directory -Force -Path $realPrefix | Out-Null
   $npm = ''
-  try { $npm = (Get-Command npm -ErrorAction Stop).Source } catch { }
+  try { $npm = (Get-Command npm.cmd -ErrorAction Stop).Source } catch { }
+  if (-not $npm) {
+    try {
+      $npmAny = (Get-Command npm -ErrorAction Stop).Source
+      $npmCmd = Join-Path (Split-Path -Parent $npmAny) 'npm.cmd'
+      if (Test-Path -LiteralPath $npmCmd) { $npm = $npmCmd } else { $npm = $npmAny }
+    } catch { }
+  }
   if (-not $npm) {
     Add-Note 'case 6 skipped: npm is not on PATH'
   } else {
