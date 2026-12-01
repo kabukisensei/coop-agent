@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -512,9 +513,12 @@ with tempfile.TemporaryDirectory() as raw:
     check(doc["state"] == "ok" and st.get("clone_path") == str(team_clone), "pull: a state.json from before K3 gains clone_path, so the skills slot works without a status run")
 
     learn = team_clone / "learnings"
-    (learn / "recent.md").write_text("---\ntitle: Recent note\ndate: 2026-09-01\nstatus: proposed\n---\nbody\n", encoding="utf-8")
+    # Relative to today: a fixed date turned this "recent" note into a note older than 90 days once the calendar passed it.
+    recent_day = (date.today() - timedelta(days=30)).isoformat()
+    dup_day = (date.today() - timedelta(days=20)).isoformat()
+    (learn / "recent.md").write_text(f"---\ntitle: Recent note\ndate: {recent_day}\nstatus: proposed\n---\nbody\n", encoding="utf-8")
     (learn / "old.md").write_text("---\ntitle: Old note\ndate: 2025-01-01\nstatus: proposed\n---\nbody\n", encoding="utf-8")
-    (learn / "dup.md").write_text("---\ntitle: recent NOTE\ndate: 2026-09-15\n---\nbody\n", encoding="utf-8")
+    (learn / "dup.md").write_text(f"---\ntitle: recent NOTE\ndate: {dup_day}\n---\nbody\n", encoding="utf-8")
     (learn / "undated.md").write_text("---\ntitle: Undated\n---\nbody\n", encoding="utf-8")
     before = {f.name: f.read_bytes() for f in learn.iterdir()}
     rc, doc, _ = run(base_env, "maintenance")
