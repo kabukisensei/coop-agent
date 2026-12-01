@@ -108,6 +108,17 @@ await t("blocks git commit when source is staged", async () => {
 await t("allows a docs-only git commit", async () => {
   assert.equal(blocked(await call("git commit -m docs", { stagedFiles: "docs/a.md\nsite/i.html" })), false);
 });
+await t("commit path listing turns quotePath off so a non-ASCII name stays the path", async () => {
+  execLog.length = 0;
+  await call("git commit -m x", { stagedFiles: ".coop/rules/café.md" });
+  const listed = execLog.filter((e) => e.bin === "git" && e.args.includes("--name-only"));
+  assert.ok(listed.length > 0, JSON.stringify(execLog));
+  for (const e of listed) {
+    const at = e.args.indexOf("-c");
+    assert.equal(e.args[at + 1], "core.quotePath=false", JSON.stringify(e.args));
+    assert.ok(at >= 0 && at < e.args.indexOf("diff"), JSON.stringify(e.args));
+  }
+});
 await t("allows git commit with nothing staged", async () => {
   assert.equal(blocked(await call("git commit -m x", { stagedFiles: "" })), false);
 });

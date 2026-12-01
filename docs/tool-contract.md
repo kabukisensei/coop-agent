@@ -353,12 +353,15 @@ row SQ4), implemented by `lib/sql_impact.py` over the same connection path as
 dev or test `sql_targets` default, or the managed Fabric target when the contract
 has no `sql_targets`; same identity pinning, driver, encryption and timeouts). The
 tool accepts exactly one field, `object` (`schema.name` or `name`, `dbo` assumed,
-brackets allowed, identifier characters only), and runs three fixed, parameterized
-catalog queries with the name bound through `OBJECT_ID(?)`, never spliced in:
+brackets allowed). An unbracketed part is a regular identifier (letters, including
+non-ASCII, digits and `_@#$`; a space still needs brackets). Inside brackets any
+character is allowed, with `]` written as `]]`, up to 128 characters. A three-part
+name is still refused. It runs three fixed, parameterized catalog queries with the
+name bound through `OBJECT_ID(?)`, never spliced in:
 
 | Section | Query | Notes |
 | --- | --- | --- |
-| `downstream` | `sys.dm_sql_referencing_entities(?, 'OBJECT')` joined to `sys.objects` | who references the object, resolved at call time; where the target rejects that function (Fabric Warehouse), the `sys.sql_expression_dependencies` rows whose `referenced_id` is the object. Each dependent then carries `columns`, the object's columns it reads, from one bound `sys.dm_sql_referenced_entities(?, 'OBJECT')` query per dependent filtered to `referenced_minor_name` (SQ8; the first 50 dependents, the section's `column_references` says `ok`, `partial`, `unavailable` or `none`) |
+| `downstream` | `sys.dm_sql_referencing_entities(?, 'OBJECT')` joined to `sys.objects` | who references the object, resolved at call time; where the target rejects that function (Fabric Warehouse), the `sys.sql_expression_dependencies` rows whose `referenced_id` is the object. Each dependent then carries `columns`, the object's columns it reads, from one bound `sys.dm_sql_referenced_entities(?, 'OBJECT')` query per dependent filtered to `referenced_minor_name` (SQ8; the first 50 dependents, the section's `column_references` says `ok`, `partial`, `unavailable` or `none`). A dependent that does not bind carries `columns` set to `not readable`; the others keep the columns already collected. `unavailable` means the DMV itself is missing (the first call failed with "invalid object"), not that one dependent failed |
 | `upstream` | `sys.sql_expression_dependencies` for the object's referenced entities, joined to `sys.objects` | each item carries `resolved`; an unresolved or ambiguous one (dropped, cross-database) adds `mentioned_in_definition` from a `sys.sql_modules` `LIKE` check |
 | `columns` | `INFORMATION_SCHEMA.COLUMNS` | name, type, nullability, position, so a before/after comparison knows what to count |
 
@@ -392,7 +395,7 @@ audit records a fixed label and the environment, never the object name. The tool
 text output adds a `data_doc` lineage hint when built docs exist in the folder, and
 the `coop-workflow` skill calls `sql_impact` before
 any live SQL edit. The text lists every item in each section (`- schema.name (type)`,
-unresolved references flagged, dependents with `uses <columns>`; columns as
+unresolved references flagged, dependents with `uses <columns>` or `columns not readable` when that dependent's column query failed; columns as
 `- name type NULL|NOT NULL`). With a declared `power_bi.table_mapping`, an
 empty downstream list also says which semantic-model table the mapping expects
 to load the object, and that the catalog cannot see Power BI, so `data_doc

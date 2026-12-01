@@ -68,5 +68,7 @@ through `Session.ask()`, the one dialog site: it fails closed without a UI, offe
 a session approval when the rule names a key, writes the audit row and turns a no
 into a block. The classifiers the rules call (`dangerLabel`, `mcpEditLabel`,
 `sqlscShellRisk`, …) are pure functions over the call, tested one by one. The
-never-commit-source check runs `git diff --cached --name-only` and classifies
-staged paths; the destructive check is a conservative set of command patterns.
+never-commit-source check runs `git diff --cached --name-only` with
+`core.quotePath` off (a non-ASCII path stays the path, not a quoted C escape)
+and classifies staged paths; the destructive check is a conservative set of
+command patterns.

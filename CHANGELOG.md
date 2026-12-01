@@ -5,6 +5,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **Column lineage survives one dependent that does not bind.** `sql_impact` asks each dependent which columns it reads. A dependent that no longer binds used to mark the whole column section unavailable and drop the columns already collected; that dependent is now `columns: "not readable"` and the others keep theirs. The section is unavailable only when `sys.dm_sql_referenced_entities` itself is missing. Bracketed object names may contain spaces, non-ASCII and `]` (written `]]`), and an unbracketed name may contain non-ASCII letters. The name is still a bound parameter.
+- **A non-ASCII path is judged as the path.** The commit check reads git's path list with `core.quotePath` off, so a rules file such as `.coop/rules/café.md` asks for approval and a docs file is allowed, instead of being blocked as source because git quoted the name. ASCII paths are unchanged, and nothing is auto-allowed.
+
 ### Added
 - **Critical-thinking prompts.** `/blindspots` lists what you may not know you don't
   know before a task, `/devil` argues the other side of a decision you have taken a
