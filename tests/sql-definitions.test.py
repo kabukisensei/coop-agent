@@ -182,6 +182,16 @@ text_out = json.dumps(out)
 for forbidden in ("Server=", "Password", "token", "DRIVER="):
     assert forbidden not in text_out
 
+# A table whose columns the catalog does not give (none, or over the cap) has no text to
+# undo to: a column-less CREATE TABLE would undo as "drop every column" (review SN #7).
+out_nocols, _, _ = run({"[dbo].[T]": {"type": "U"}, ("columns", "dbo", "T"): []}, ["dbo.T"])
+assert out_nocols["definitions"][0] == {"name": "dbo.T", "exists": True, "kind": "table", "definition": None, "note": "columns not readable"}, out_nocols
+wide = [(f"c{i}", "int", None, 10, 0, None, "YES", 0) for i in range(sd.sql_impact.MAX_COLUMNS + 1)]
+out_wide, _, _ = run({"[dbo].[W]": {"type": "U"}, ("columns", "dbo", "W"): wide}, ["dbo.W"])
+assert out_wide["definitions"][0] == {"name": "dbo.W", "exists": True, "kind": "table", "definition": None, "note": "table over 1000 columns"}, out_wide
+out_full, _, _ = run({"[dbo].[W]": {"type": "U"}, ("columns", "dbo", "W"): wide[:-1]}, ["dbo.W"])
+assert out_full["definitions"][0]["definition"].count("\n") == sd.sql_impact.MAX_COLUMNS + 2, "exactly 1000 columns is read whole"
+
 # A target that lacks COLUMNPROPERTY: the plain column query answers, without identity.
 out2, conn2, _ = run({"[dbo].[T]": {"type": "U"}, ("columns", "dbo", "T"): [("id", "int", None, 10, 0, None, "NO", None)], "_no_columnproperty": True}, ["dbo.T"])
 assert out2["definitions"][0]["definition"] == "CREATE TABLE [dbo].[T] (\n    [id] int NOT NULL\n);\n"

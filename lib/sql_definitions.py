@@ -182,7 +182,13 @@ def read_definition(cursor: Any, schema: str, name: str) -> dict[str, Any]:
             columns = _rows(cursor, COLUMNS_SQL, (schema, name), sql_impact.MAX_COLUMNS)
         except Exception:
             columns = _rows(cursor, COLUMNS_PLAIN_SQL, (schema, name), sql_impact.MAX_COLUMNS)
-        definition = format_table(schema, name, columns[: sql_impact.MAX_COLUMNS])
+        # A table has columns: none read means the catalog did not answer for this
+        # principal or name, and a column-less text would undo as "drop every column".
+        if not columns:
+            return {"exists": True, "kind": kind, "definition": None, "note": "columns not readable"}
+        if len(columns) > sql_impact.MAX_COLUMNS:
+            return {"exists": True, "kind": kind, "definition": None, "note": f"table over {sql_impact.MAX_COLUMNS} columns"}
+        definition = format_table(schema, name, columns)
     elif kind in DEFINABLE_KINDS:
         definition = _text(rows[0][1])
         if not definition:

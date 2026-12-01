@@ -314,6 +314,11 @@ test("undo plan for a table: a dropped column comes back nullable, an added colu
   assert.match(dropped.steps[0].note, /created again as it was \(empty: row data is never restored\)/);
   const unreadable = ld.undoPlan([{ name: "dbo.T", kind: "table", before: "garbage", after: T1, current: T1 }]);
   assert.match(unreadable.manual[0].note, /could not be read back/);
+  // A column-less before (the catalog gave no columns) never undoes as "drop every column" (review SN #7).
+  assert.equal(ld.parseTableColumns("CREATE TABLE [dbo].[T] (\n);\n"), null);
+  const empty = ld.undoPlan([{ name: "dbo.T", kind: "table", before: "CREATE TABLE [dbo].[T] (\n);\n", after: T1, current: T1 }]);
+  assert.deepEqual(empty.steps, []);
+  assert.match(empty.manual[0].note, /could not be read back/);
   assert.deepEqual(ld.parseTableColumns(T1), [
     { name: "id", type: "int", identity: true, nullable: false },
     { name: "a", type: "int", identity: false, nullable: false },
