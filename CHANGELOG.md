@@ -12,6 +12,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   All three are read-only and stay on the model coop is signed in to.
 
 ### Changed
+- **Launch reuses the MCP config when every generator input is unchanged.** A
+  hash of the config, project file, working folder, release manifest, generator
+  sources, and the contract path and `COOP_PROJECT_YML` sits beside the written
+  file. A mismatch or a missing output runs `lib/mcp_config.py` again, and that
+  run writes the same bytes as before.
 - **Launch skips the standards refresh while the last good check is still fresh.**
   The freshness window is `canonical.freshness_seconds` in
   `config/standards-registry.json` (900 seconds today). A missing, unreadable, or

@@ -2935,14 +2935,135 @@ function Get-CoopDocsRefreshState {
   try { return ([System.IO.File]::ReadAllText($file) | ConvertFrom-Json) } catch { return $null }
 }
 
+# SHA-256 of a file's bytes, 'missing' when there is no file, $null when the
+# file is there but cannot be read (the caller then runs the generator).
+function Get-CoopFileSha256([string]$Path) {
+  if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return 'missing' }
+  $sha = $null
+  $stream = $null
+  try {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $hash = $sha.ComputeHash($stream)
+    return (-join ($hash | ForEach-Object { $_.ToString('x2') }))
+  } catch { return $null }
+  finally {
+    if ($stream) { $stream.Dispose() }
+    if ($sha) { $sha.Dispose() }
+  }
+}
+
+function Get-CoopSha256Text([string]$Text) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]$Text))
+    return (-join ($hash | ForEach-Object { $_.ToString('x2') }))
+  } finally { $sha.Dispose() }
+}
+
+# find_project_yml in lib/coop_paths.py: eight levels up from the launch folder,
+# then COOP_PROJECT_YML. '' when python would load no project. $null when the
+# folder cannot be resolved (do not trust a stamp).
+function Find-CoopMcpGeneratorProject([string]$Start) {
+  $d = [string]$Start
+  if ($d) {
+    try { $d = [System.IO.Path]::GetFullPath($d) } catch { return $null }
+    for ($i = 0; $i -lt 8; $i++) {
+      $cand = Join-Path (Join-Path $d '.coop') 'project.yml'
+      if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+      $parent = [System.IO.Path]::GetDirectoryName($d.TrimEnd('\', '/'))
+      if (-not $parent -or $parent -eq $d) { break }
+      $d = $parent
+    }
+  }
+  $launched = [string]$env:COOP_PROJECT_YML
+  if ($launched -and (Test-Path -LiteralPath $launched -PathType Leaf)) { return $launched }
+  return ''
+}
+
+# Every input of one lib/mcp_config.py run: the config, the project file python
+# will load, the cwd, the release manifest, the generator and the modules it
+# imports, the existing file it merges, a legacy mcp.json beside an adapter
+# config, COOP_PROJECT_YML, and the lib directory (its path is written into the
+# request-headers command). $null when an input cannot be read.
+function Get-CoopMcpConfigInputHash {
+  param(
+    [string]$OutputPath,
+    [string]$ProjectCwd,
+    [string]$ExistingPath,
+    [string]$AlsoOutputPath
+  )
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add('v1')
+  $lib = Join-Path $script:CoopRoot 'lib'
+  try { $lines.Add('libdir=' + [System.IO.Path]::GetFullPath($lib)) } catch { return $null }
+  $contract = Find-CoopLaunchContract $ProjectCwd
+  $resolved = ''
+  if ($contract) { $resolved = [string]$contract }
+  else {
+    $resolved = Find-CoopMcpGeneratorProject $ProjectCwd
+    if ($null -eq $resolved) { return $null }
+  }
+  $existingFile = if ($ExistingPath) { $ExistingPath } else { $OutputPath }
+  $legacy = ''
+  if (-not $ExistingPath -and ([System.IO.Path]::GetFileName($OutputPath) -eq 'mcp-adapter.json')) {
+    $dir = [System.IO.Path]::GetDirectoryName($OutputPath)
+    if ($dir) { $legacy = Join-Path $dir 'mcp.json' }
+  }
+  $hashFiles = New-Object System.Collections.Generic.List[object]
+  $hashFiles.Add(@{ Label = 'manifest'; Path = (Join-Path $script:CoopRoot 'config\release-manifest.json') })
+  $hashFiles.Add(@{ Label = 'config'; Path = (Get-CoopConfigFile) })
+  $hashFiles.Add(@{ Label = 'project'; Path = [string]$resolved })
+  $hashFiles.Add(@{ Label = 'existing'; Path = [string]$existingFile })
+  if ($legacy) { $hashFiles.Add(@{ Label = 'legacy'; Path = $legacy }) }
+  foreach ($row in $hashFiles) {
+    $digest = Get-CoopFileSha256 ([string]$row.Path)
+    if ($null -eq $digest) { return $null }
+    $lines.Add([string]$row.Label + '=' + [string]$row.Path)
+    $lines.Add('sha=' + $digest)
+  }
+  foreach ($name in @('mcp_config.py', 'warehouse_mcp.py', 'sql_targets.py', '_yaml.py', 'coop_paths.py')) {
+    $digest = Get-CoopFileSha256 (Join-Path $lib $name)
+    if ($null -eq $digest -or $digest -eq 'missing') { return $null }
+    $lines.Add('src=' + $name)
+    $lines.Add('sha=' + $digest)
+  }
+  $lines.Add('cwd=' + [string]$ProjectCwd)
+  $lines.Add('output=' + [string]$OutputPath)
+  $lines.Add('also=' + [string]$AlsoOutputPath)
+  $lines.Add('existing-arg=' + [string]$ExistingPath)
+  $lines.Add('project-arg=' + [string]$contract)
+  $lines.Add('env.COOP_PROJECT_YML=' + [string]$env:COOP_PROJECT_YML)
+  return (Get-CoopSha256Text (($lines.ToArray()) -join "`n"))
+}
+
+function Read-CoopMcpInputStamp([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+  try {
+    $obj = [System.IO.File]::ReadAllText($Path) | ConvertFrom-Json
+    if ($null -eq $obj -or [int]$obj.v -ne 1) { return $null }
+    return $obj
+  } catch { return $null }
+}
+
+function Write-CoopMcpInputStamp([string]$Path, [string]$Inputs, [string]$OutputHash, [string]$AlsoHash, [string]$Stderr) {
+  $dir = [System.IO.Path]::GetDirectoryName($Path)
+  if ($dir -and -not (Test-Path -LiteralPath $dir -PathType Container)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  $json = @{ v = 1; inputs = $Inputs; output = $OutputHash; also = $AlsoHash; stderr = $Stderr } | ConvertTo-Json -Compress
+  $tmp = $Path + '.' + $PID + '.tmp'
+  [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding $false))
+  Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
 # The managed MCP config (mcp-adapter.json in the agent dir Pi loads) carries the
 # Warehouse target of ONE project: the contract above the folder it was generated
 # in. `coop sync` writes it, and every launch rewrites it for the folder coop
-# starts in (same generator, ownership-aware, non-destructive), so a `coop update`
-# or the window's first launch run from the home folder never leaves the project
-# folder pointed at the global endpoint ("target_mismatch", no execute_query tool;
-# seen 2026-10-05). Returns 'ok', 'no_python' or 'failed'; -Quiet keeps the
-# generator's stderr off the console (the launch prints its own one-line warning).
+# starts in when an input changed (same generator, ownership-aware, non-destructive),
+# so a `coop update` or the window's first launch run from the home folder never
+# leaves the project folder pointed at the global endpoint ("target_mismatch", no
+# execute_query tool; seen 2026-10-05). Unchanged inputs reuse the bytes already
+# on disk. Returns 'ok', 'no_python' or 'failed'; -Quiet keeps the generator's
+# stderr off the console (the launch prints its own one-line warning).
 function Update-CoopManagedMcpConfig {
   param(
     [string]$OutputPath = (Join-Path (Get-CoopEffectiveAgentDir) 'mcp-adapter.json'),
@@ -2956,9 +3077,31 @@ function Update-CoopManagedMcpConfig {
   )
   $py = Get-CoopPython
   if (-not $py) { return 'no_python' }
+  $stampPath = $OutputPath + '.coop-inputs'
+  $inputHash = Get-CoopMcpConfigInputHash -OutputPath $OutputPath -ProjectCwd $ProjectCwd -ExistingPath $ExistingPath -AlsoOutputPath $AlsoOutputPath
+  if ($inputHash) {
+    $stamp = Read-CoopMcpInputStamp $stampPath
+    $outputHash = Get-CoopFileSha256 $OutputPath
+    $alsoHash = ''
+    $alsoOk = $true
+    if ($AlsoOutputPath) {
+      $alsoHash = Get-CoopFileSha256 $AlsoOutputPath
+      if ($null -eq $alsoHash -or $alsoHash -eq 'missing') { $alsoOk = $false }
+    }
+    if ($stamp -and [string]$stamp.inputs -eq $inputHash -and $outputHash -and $outputHash -ne 'missing' -and [string]$stamp.output -eq $outputHash -and $alsoOk -and [string]$stamp.also -eq $alsoHash) {
+      if (-not $Quiet -and $stamp.stderr) {
+        foreach ($line in ([string]$stamp.stderr -split "`n")) {
+          $line = $line.TrimEnd("`r")
+          if ($line -ne '') { Write-Host $line }
+        }
+      }
+      return 'ok'
+    }
+  }
   $generator = Join-Path $script:CoopRoot 'lib\mcp_config.py'
   $previousEap = $ErrorActionPreference
   $rc = 1
+  $out = @()
   try {
     # Native stderr under Windows PowerShell 5.1 would otherwise become a
     # terminating error; capture it and decide below.
@@ -2984,7 +3127,18 @@ function Update-CoopManagedMcpConfig {
   # note worth reading (an invalid contract timeout running on the default,
   # 2026-10-20), on failure the reason.
   if (-not $Quiet) { foreach ($line in $out) { Write-Host ([string]$line) } }
-  if ($rc -eq 0) { return 'ok' }
+  if ($rc -eq 0) {
+    $after = Get-CoopMcpConfigInputHash -OutputPath $OutputPath -ProjectCwd $ProjectCwd -ExistingPath $ExistingPath -AlsoOutputPath $AlsoOutputPath
+    $written = Get-CoopFileSha256 $OutputPath
+    $alsoWritten = ''
+    if ($AlsoOutputPath) { $alsoWritten = Get-CoopFileSha256 $AlsoOutputPath }
+    $stderrText = ''
+    if ($out) { $stderrText = ((@($out) | ForEach-Object { [string]$_ }) -join "`n") }
+    if ($after -and $written -and $written -ne 'missing' -and (-not $AlsoOutputPath -or ($alsoWritten -and $alsoWritten -ne 'missing'))) {
+      try { Write-CoopMcpInputStamp $stampPath $after $written $alsoWritten $stderrText } catch { }
+    }
+    return 'ok'
+  }
   if ($AlsoOutputPath -and $rc -eq 3) { return 'partial' }
   return 'failed'
 }

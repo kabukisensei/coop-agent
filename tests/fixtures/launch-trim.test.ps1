@@ -223,6 +223,76 @@ os.execv(real, argv)
   $log = Read-SpawnLog
   if ($r.Rc -eq 0 -and $log.Contains('standards-cli.mjs') -and $log.Contains('refresh')) { Ok 'a stale standards state still starts standards-cli refresh' }
   else { Ko "stale standards launch: rc=$($r.Rc)" ($r.Out + $r.Err + "`n---spawn---`n" + $log) }
+
+  # MCP config: unchanged inputs do not start python; a fresh run writes the same bytes.
+  Reset-CoopPythonCache
+  $mcpProj = Join-Path $t 'mcp-proj'
+  New-Item -ItemType Directory -Force -Path (Join-Path $mcpProj '.coop'), (Join-Path $sandboxHome '.coop') | Out-Null
+  $projFile = Join-Path $mcpProj '.coop\project.yml'
+  [System.IO.File]::WriteAllText($projFile, "profile:`n  client: `"Trim`"`n", $utf8)
+  [System.IO.File]::WriteAllText((Join-Path $sandboxHome '.coop\config'), '{"schema_version":1,"integrations":{"fabric":true}}' + "`n", $utf8)
+  $mcpOut = Join-Path $t 'mcp-out.json'
+  $mcpAlso = Join-Path $t 'mcp-also.json'
+  $mcpFresh = Join-Path $t 'mcp-fresh.json'
+  $mcpFreshAlso = Join-Path $t 'mcp-fresh-also.json'
+  function Count-McpGen { return ([regex]::Matches((Read-SpawnLog), 'mcp_config\.py')).Count }
+  Clear-Spawn
+  $state = Update-CoopManagedMcpConfig -OutputPath $mcpOut -AlsoOutputPath $mcpAlso -ProjectCwd $mcpProj -Quiet
+  $firstOut = [System.IO.File]::ReadAllBytes($mcpOut)
+  $firstAlso = [System.IO.File]::ReadAllBytes($mcpAlso)
+  $calls = Count-McpGen
+  if ($state -eq 'ok' -and $calls -eq 1) { Ok 'the MCP generator runs on the first write' }
+  else { Ko "first MCP write: state=$state calls=$calls" }
+  $state = Update-CoopManagedMcpConfig -OutputPath $mcpOut -AlsoOutputPath $mcpAlso -ProjectCwd $mcpProj -Quiet
+  $secondOut = [System.IO.File]::ReadAllBytes($mcpOut)
+  $secondAlso = [System.IO.File]::ReadAllBytes($mcpAlso)
+  $same = ($firstOut.Length -eq $secondOut.Length) -and ($firstAlso.Length -eq $secondAlso.Length)
+  if ($same) {
+    for ($i = 0; $i -lt $firstOut.Length; $i++) { if ($firstOut[$i] -ne $secondOut[$i]) { $same = $false; break } }
+    if ($same) { for ($i = 0; $i -lt $firstAlso.Length; $i++) { if ($firstAlso[$i] -ne $secondAlso[$i]) { $same = $false; break } } }
+  }
+  if ($state -eq 'ok' -and (Count-McpGen) -eq 1 -and $same) { Ok 'unchanged MCP inputs do not start the generator, and the bytes stay' }
+  else { Ko "MCP skip: state=$state calls=$(Count-McpGen) same=$same" }
+  Remove-Item -LiteralPath ($mcpOut + '.coop-inputs') -Force
+  $state = Update-CoopManagedMcpConfig -OutputPath $mcpOut -AlsoOutputPath $mcpAlso -ProjectCwd $mcpProj -Quiet
+  $thirdOut = [System.IO.File]::ReadAllBytes($mcpOut)
+  $thirdAlso = [System.IO.File]::ReadAllBytes($mcpAlso)
+  $freshSame = ($firstOut.Length -eq $thirdOut.Length) -and ($firstAlso.Length -eq $thirdAlso.Length)
+  if ($freshSame) {
+    for ($i = 0; $i -lt $firstOut.Length; $i++) { if ($firstOut[$i] -ne $thirdOut[$i]) { $freshSame = $false; break } }
+    if ($freshSame) { for ($i = 0; $i -lt $firstAlso.Length; $i++) { if ($firstAlso[$i] -ne $thirdAlso[$i]) { $freshSame = $false; break } } }
+  }
+  if ($state -eq 'ok' -and (Count-McpGen) -eq 2 -and $freshSame) { Ok 'a fresh generator run writes the same MCP bytes' }
+  else { Ko "MCP fresh: state=$state calls=$(Count-McpGen) same=$freshSame" }
+  & $realPy (Join-Path $root 'lib\mcp_config.py') --config (Join-Path $sandboxHome '.coop\config') --output $mcpFresh --project-cwd $mcpProj --project $projFile --also-output $mcpFreshAlso
+  if ($LASTEXITCODE -ne 0) { Ko 'direct mcp_config.py failed' }
+  else {
+    $direct = [System.IO.File]::ReadAllBytes($mcpFresh)
+    $directAlso = [System.IO.File]::ReadAllBytes($mcpFreshAlso)
+    $match = ($direct.Length -eq $thirdOut.Length) -and ($directAlso.Length -eq $thirdAlso.Length)
+    if ($match) {
+      for ($i = 0; $i -lt $direct.Length; $i++) { if ($direct[$i] -ne $thirdOut[$i]) { $match = $false; break } }
+      if ($match) { for ($i = 0; $i -lt $directAlso.Length; $i++) { if ($directAlso[$i] -ne $thirdAlso[$i]) { $match = $false; break } } }
+    }
+    if ($match) { Ok 'the kept MCP bytes match a direct run of mcp_config.py' }
+    else { Ko "direct MCP bytes differ: out $($thirdOut.Length) vs $($direct.Length), also $($thirdAlso.Length) vs $($directAlso.Length)" }
+  }
+  Remove-Item -LiteralPath $mcpAlso -Force
+  $before = Count-McpGen
+  $state = Update-CoopManagedMcpConfig -OutputPath $mcpOut -AlsoOutputPath $mcpAlso -ProjectCwd $mcpProj -Quiet
+  if ($state -eq 'ok' -and (Count-McpGen) -eq ($before + 1) -and (Test-Path -LiteralPath $mcpAlso)) { Ok 'a missing MCP copy runs the generator again' }
+  else { Ko "missing also: state=$state calls=$(Count-McpGen) was=$before" }
+  [System.IO.File]::WriteAllText($projFile, "profile:`n  client: `"Trimmed`"`n", $utf8)
+  $before = Count-McpGen
+  $beforeBytes = [System.IO.File]::ReadAllBytes($mcpOut)
+  $state = Update-CoopManagedMcpConfig -OutputPath $mcpOut -AlsoOutputPath $mcpAlso -ProjectCwd $mcpProj -Quiet
+  $afterBytes = [System.IO.File]::ReadAllBytes($mcpOut)
+  $changed = ($beforeBytes.Length -ne $afterBytes.Length)
+  if (-not $changed) {
+    for ($i = 0; $i -lt $beforeBytes.Length; $i++) { if ($beforeBytes[$i] -ne $afterBytes[$i]) { $changed = $true; break } }
+  }
+  if ($state -eq 'ok' -and (Count-McpGen) -eq ($before + 1) -and $changed) { Ok 'a changed project file runs the MCP generator again' }
+  else { Ko "changed project: state=$state calls=$(Count-McpGen) was=$before changed=$changed" }
 } finally {
   Restore-Env $saved
   Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
