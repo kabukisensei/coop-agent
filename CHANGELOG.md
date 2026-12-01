@@ -5,6 +5,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **`schema_compare` points to the reviewer's detail page.** When the pinned
+  coop-schema-compare writes `report-detail.md` beside `report.md`, the result's
+  new `detail` field carries its bare file name and the result line tells the
+  user where to read what changed in each object. It is never read to answer,
+  since it can hold client SQL. An older package writes none and nothing changes.
+
 ## [0.45.0] — 2026-12-01
 
 ### Fixed
