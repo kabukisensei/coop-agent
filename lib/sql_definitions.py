@@ -65,10 +65,13 @@ OBJECT_KINDS = {
 }
 DEFINABLE_KINDS = frozenset({"view", "procedure", "function", "trigger", "table"})
 
-# One object's catalog row: its type and, for a module, its definition text.
+# One object's catalog row: its type, for a module its definition text, and its
+# canonical schema and name (the catalog's casing; for a bare name, the schema the
+# server resolved it in).
 OBJECT_SQL = (
-    "SELECT o.type, m.definition "
-    "FROM sys.objects AS o LEFT JOIN sys.sql_modules AS m ON m.object_id = o.object_id "
+    "SELECT o.type, m.definition, s.name, o.name "
+    "FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
+    "LEFT JOIN sys.sql_modules AS m ON m.object_id = o.object_id "
     "WHERE o.object_id = OBJECT_ID(?)"
 )
 # A table's columns, in the shape the catalog snapshot writes them.
@@ -138,9 +141,11 @@ def format_table(schema: str, name: str, rows: list[tuple[Any, ...]]) -> str:
 
 def parse_objects(raw: Any) -> list[tuple[str, str, str]] | None:
     """[(display name, schema, name)] from the request, or None when it is not a
-    list of at most MAX_OBJECTS names. A name that is not a one- or two-part
-    object name (a #temp table, a three-part name) keeps its display with no
-    schema and name: it is answered as unsupported, the others are still read."""
+    list of at most MAX_OBJECTS names. A bare one-part name has schema "": the
+    server resolves it in the principal's default schema, as it did for the
+    statement (not always dbo). A name that is not a one- or two-part object name
+    (a #temp table, a three-part name) keeps its display with no schema and no
+    name: it is answered as unsupported, the others are still read."""
     if not isinstance(raw, list) or not raw or len(raw) > MAX_OBJECTS:
         return None
     out: list[tuple[str, str, str]] = []
@@ -157,6 +162,8 @@ def parse_objects(raw: Any) -> list[tuple[str, str, str]] | None:
                 out.append((display, "", ""))
             continue
         schema, obj = parsed
+        if len(sql_impact._split_qualified(display)) == 1:
+            schema = ""
         key = f"{schema}\u0000{obj}".lower()
         if key in seen:
             continue
@@ -170,12 +177,17 @@ def _rows(cursor: Any, sql: str, params: tuple[Any, ...], limit: int) -> list[tu
 
 
 def read_definition(cursor: Any, schema: str, name: str) -> dict[str, Any]:
-    """One object's catalog definition: {exists, kind, definition} or {exists: False}."""
-    bracketed = sql_impact._bracketed(schema, name)
+    """One object's catalog definition: {exists, kind, definition} or {exists: False}.
+    A bare name (schema "") is bound as `[name]`, so the server resolves it in the
+    principal's default schema; the columns are then read under the schema and
+    name the catalog holds (its casing, not the statement's)."""
+    bracketed = sql_impact._bracketed(schema, name) if schema else sql_impact._quote_part(name)
     rows = _rows(cursor, OBJECT_SQL, (bracketed,), 1)
     if not rows:
         return {"exists": False}
-    object_type = _text(rows[0][0]).strip().upper()
+    object_type, _definition, found_schema, found_name = (list(rows[0]) + [None] * 4)[:4]
+    object_type = _text(object_type).strip().upper()
+    schema, name = _text(found_schema) or schema or sql_impact.DEFAULT_SCHEMA, _text(found_name) or name
     kind = OBJECT_KINDS.get(object_type, "")
     if kind == "table":
         try:

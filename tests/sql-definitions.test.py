@@ -59,6 +59,9 @@ assert sd.format_table("s", "Empty", []) == "CREATE TABLE [s].[Empty] (\n);\n"
 
 # --- the request --------------------------------------------------------------------
 assert sd.parse_objects([{"name": "dbo.vA", "kind": "view"}, "dbo.T", "[dbo].[vA]"]) == [("dbo.vA", "dbo", "vA"), ("dbo.T", "dbo", "T")]
+# A bare name is the server's to resolve (the principal's default schema, as for the
+# statement itself), so it is not the same request as dbo.<name> (review SN #10).
+assert sd.parse_objects(["vCustomer", "dbo.vCustomer", "[vCustomer]"]) == [("vCustomer", "", "vCustomer"), ("dbo.vCustomer", "dbo", "vCustomer")]
 assert sd.parse_objects([]) is None
 assert sd.parse_objects("dbo.vA") is None
 assert sd.parse_objects([{"name": ""}]) is None
@@ -83,12 +86,16 @@ class FakeCursor:
 
     def execute(self, sql, params=()):
         self.statements.append((sql, tuple(params)))
-        if sql.startswith("SELECT o.type, m.definition"):
+        if sql.startswith("SELECT o.type, m.definition, s.name, o.name"):
+            # OBJECT_ID resolves `[schema].[name]` as given and a bare `[name]` in the
+            # principal's default schema; the row carries the catalog's own names.
             item = self.catalog.get(params[0])
             if item is None:
                 self._rows = []
             else:
-                self._rows = [(item["type"], item.get("definition"))]
+                parts = [p.replace("]]", "]") for p in params[0][1:-1].split("].[")]
+                schema, name = (parts if len(parts) == 2 else [item.get("schema", "dbo"), parts[0]])
+                self._rows = [(item["type"], item.get("definition"), item.get("schema", schema), item.get("name", name))]
         elif "INFORMATION_SCHEMA.COLUMNS" in sql:
             if "COLUMNPROPERTY" in sql and self.catalog.get("_no_columnproperty"):
                 raise RuntimeError("COLUMNPROPERTY is not supported here")
@@ -181,6 +188,22 @@ for sql, params in conn.cursor_obj.statements:
 text_out = json.dumps(out)
 for forbidden in ("Server=", "Password", "token", "DRIVER="):
     assert forbidden not in text_out
+
+# A bare name binds as [name] and takes the schema the server resolved it in: a principal
+# whose default schema is sales reads sales.vCustomer, not an absent dbo.vCustomer; the
+# columns of a table are read under the catalog's own casing (review SN #10).
+sales = {
+    "[vCustomer]": {"type": "V", "definition": "CREATE VIEW vCustomer AS SELECT 1 AS a", "schema": "sales"},
+    "[dbo].[t]": {"type": "U", "schema": "dbo", "name": "T"},
+    ("columns", "dbo", "T"): [("id", "int", None, 10, 0, None, "NO", 0)],
+}
+out_bare, conn_bare, _ = run(sales, ["vCustomer", "dbo.vCustomer", "dbo.t"])
+by_bare = {d["name"]: d for d in out_bare["definitions"]}
+assert by_bare["vCustomer"] == {"name": "vCustomer", "exists": True, "kind": "view", "definition": "CREATE VIEW vCustomer AS SELECT 1 AS a"}
+assert by_bare["dbo.vCustomer"] == {"name": "dbo.vCustomer", "exists": False}
+assert by_bare["dbo.t"]["definition"] == "CREATE TABLE [dbo].[T] (\n    [id] int NOT NULL\n);\n", by_bare["dbo.t"]
+bound = [params for sql, params in conn_bare.cursor_obj.statements]
+assert ("[vCustomer]",) in bound and ("[dbo].[vCustomer]",) in bound and ("dbo", "T") in bound, bound
 
 # A table whose columns the catalog does not give (none, or over the cap) has no text to
 # undo to: a column-less CREATE TABLE would undo as "drop every column" (review SN #7).

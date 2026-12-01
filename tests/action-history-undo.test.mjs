@@ -359,6 +359,13 @@ test("captureTargets: CREATE/ALTER/DROP of definable kinds, each once, capped at
     { verb: "DROP", kind: "TABLE", object: "db.dbo.Work" }, { verb: "ALTER", kind: "VIEW", object: "[db].[dbo].[vX]" }, { verb: "DROP", kind: "TABLE", object: "tempdb..#x" },
     { verb: "ALTER", kind: "VIEW", object: "dbo.vKept" },
   ]), { objects: [{ name: "dbo.vKept", kind: "view" }], more: 0 });
+  // One key per object: a dot or a space inside brackets is part of the name (review SN #10).
+  assert.notEqual(ld.plainName("[a.b].[c]"), ld.plainName("[a].[b.c]"));
+  assert.equal(ld.plainName("[dbo].[a . b]"), "dbo.a \u0000 b", "the space and the dot inside the brackets are the name's own");
+  assert.notEqual(ld.plainName("[dbo].[a . b]"), ld.plainName("dbo.a.b"));
+  assert.equal(ld.plainName(" [dbo] . [vCustomer] "), "dbo.vcustomer");
+  assert.equal(ld.plainName("dbo.vCustomer"), ld.plainName("[dbo].[vCustomer]"));
+  assert.equal(ld.plainName(""), "");
   assert.deepEqual(ld.nameParts("dbo . T"), ["dbo", "T"]);
   assert.deepEqual(ld.nameParts("[a.b].[c]"), ["a.b", "c"]);
   assert.deepEqual(ld.nameParts("[dbo].[odd]]name]"), ["dbo", "odd]name"]);
