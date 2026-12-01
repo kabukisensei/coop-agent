@@ -349,6 +349,49 @@ test("/history restore on a live row shows the undo diff, asks, and hands the sc
   assert.equal(rows[0].restoreOf, change.id);
 });
 
+test("a multi-object undo runs each module CREATE OR ALTER as its own call (T-SQL: the only statement in its batch); every call is recorded as the undo", async () => {
+  // Unit: module steps stand alone; the DROP and ALTER TABLE steps between them run together, in order.
+  const plan = ld.undoPlan([
+    { name: "dbo.vA", kind: "view", before: "CREATE VIEW dbo.vA AS SELECT 1 AS a", after: "absent", current: "absent" },
+    { name: "dbo.vNew", kind: "view", before: "absent", after: "CREATE VIEW dbo.vNew AS SELECT 1 AS a", current: "CREATE VIEW dbo.vNew AS SELECT 1 AS a" },
+    { name: "dbo.T", kind: "table", before: T1, after: T2, current: T2 },
+    { name: "dbo.pB", kind: "procedure", before: "-- note\nCREATE PROCEDURE dbo.pB AS SELECT 1;", after: "absent", current: "absent" },
+  ]);
+  assert.deepEqual(ld.undoBatches(plan), [
+    "CREATE OR ALTER VIEW dbo.vA AS SELECT 1 AS a;",
+    "DROP VIEW [dbo].[vNew];\nALTER TABLE [dbo].[T] ADD [b] nvarchar(50) NULL;\nALTER TABLE [dbo].[T] DROP COLUMN [c];",
+    "-- note\nCREATE OR ALTER PROCEDURE dbo.pB AS SELECT 1;",
+  ]);
+  assert.equal(ld.undoScript(plan), ld.undoBatches(plan).join("\n"), "the card shows the same statements");
+  assert.deepEqual(ld.undoBatches({ steps: [] }), []);
+  // Through the guardrails: three dropped objects, two of them views.
+  reset();
+  const reader = fakeReader({ "dbo.va": "CREATE VIEW dbo.vA AS SELECT 1 AS a", "dbo.vb": "CREATE VIEW dbo.vB AS SELECT 2 AS b", "dbo.t": T1 });
+  cg.definitionReader.run = reader.run;
+  const g = load({ pick: "session" });
+  await g.start();
+  const p = g.sql("DROP VIEW dbo.vA; DROP VIEW dbo.vB; DROP TABLE dbo.T;");
+  await new Promise((done) => setImmediate(done));
+  for (const k of ["dbo.va", "dbo.vb", "dbo.t"]) reader.catalog[k] = null;
+  await p;
+  const [change] = await all();
+  assert.deepEqual(Object.keys(change.definitions), ["dbo.vA", "dbo.vB", "dbo.T"]);
+  await g.restore(change.id);
+  assert.equal(g.sent.length, 1);
+  const request = g.sent[0];
+  assert.match(request, /Run these 3 scripts exactly as written, in this order, each as its own Warehouse SQL \(execute_query\) call/);
+  assert.ok(!/as ONE Warehouse SQL/.test(request), "several scripts are never one call");
+  const scripts = [...request.matchAll(/```sql\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+  assert.deepEqual(scripts, ["CREATE OR ALTER VIEW dbo.vA AS SELECT 1 AS a;", "CREATE OR ALTER VIEW dbo.vB AS SELECT 2 AS b;", T1.trim()]);
+  assert.match(request, /\n1\.\n```sql\nCREATE OR ALTER VIEW dbo\.vA[\s\S]*\n2\.\n```sql\nCREATE OR ALTER VIEW dbo\.vB[\s\S]*\n3\.\n```sql\nCREATE TABLE/);
+  assert.match(g.notices.at(-1).m, /3 calls, in order/);
+  // The model runs them one by one: each row is the undo of the change, and the pending undo ends with the last one.
+  for (const s of scripts) assert.equal((await g.sql(s)).blocked, false);
+  await g.sql("ALTER VIEW dbo.vB AS SELECT 3 AS b");
+  const rows = await all();
+  assert.deepEqual(rows.slice(0, 4).reverse().map((e) => [e.class, e.restoreOf ?? ""]), [["CREATE", change.id], ["CREATE", change.id], ["CREATE", change.id], ["ALTER", ""]]);
+});
+
 test("an undo whose script drops an object asks as usual (destructive); a declined undo sends nothing", async () => {
   reset();
   const reader = fakeReader({});

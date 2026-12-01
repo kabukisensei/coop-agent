@@ -45,7 +45,7 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "n
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
 import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache, liveDefinitionTexts } from "../../lib/action-history.mjs";
-import { captureTargets, captureDefinitions, captureSeconds, definitionReader, plainName, undoPlan, undoScript, scriptKey, MAX_CAPTURE_OBJECTS } from "../../lib/live-definitions.mjs";
+import { captureTargets, captureDefinitions, captureSeconds, definitionReader, plainName, undoPlan, undoScript, undoBatches, scriptKey, MAX_CAPTURE_OBJECTS } from "../../lib/live-definitions.mjs";
 /** The before-definition reader (dev safety net); tests put a fake `run` here. */
 export { definitionReader };
 import { featureEnabled } from "../../lib/features.mjs";
@@ -2763,11 +2763,15 @@ function captureBudgetMs(): number {
   return typeof definitionReader.timeoutMs === "number" && definitionReader.timeoutMs > 0 ? definitionReader.timeoutMs : captureSeconds() * 1000;
 }
 
-/** The model's request to run an undo script, sent only after the person approved
- *  it in the restore card; the call then takes the governed path like any write. */
-export function undoRequestText(entry: any, script: string, manualCount: number): string {
-  const manual = manualCount ? ` ${manualCount} further step(s) are manual and are not in this script; the person has them.` : "";
-  return `Change history: undo live change ${entry.id} on the ${entry.environment} Warehouse ${entry.target}. Run this script exactly as written, as ONE Warehouse SQL (execute_query) call, without editing it, then report the result in one line. It puts definitions back; do not touch row data.${manual}\n\`\`\`sql\n${script}\n\`\`\``;
+/** The model's request to run an undo, sent only after the person approved it in
+ *  the restore card; each call then takes the governed path like any write. One
+ *  batch is one call; several (a module's CREATE OR ALTER must be the only
+ *  statement in its batch) are numbered and run in order, one call each. */
+export function undoRequestText(entry: any, batches: string[], manualCount: number): string {
+  const manual = manualCount ? ` ${manualCount} further step(s) are manual and are not in ${batches.length > 1 ? "these scripts" : "this script"}; the person has them.` : "";
+  const lead = `Change history: undo live change ${entry.id} on the ${entry.environment} Warehouse ${entry.target}.`;
+  if (batches.length <= 1) return `${lead} Run this script exactly as written, as ONE Warehouse SQL (execute_query) call, without editing it, then report the result in one line. It puts definitions back; do not touch row data.${manual}\n\`\`\`sql\n${batches[0] ?? ""}\n\`\`\``;
+  return `${lead} Run these ${batches.length} scripts exactly as written, in this order, each as its own Warehouse SQL (execute_query) call (a CREATE OR ALTER of a view, procedure, function or trigger must be the only statement in its call), without editing them, then report the result in one line. They put definitions back; do not touch row data.${manual}\n${batches.map((b, i) => `${i + 1}.\n\`\`\`sql\n${b}\n\`\`\``).join("\n")}`;
 }
 
 // --- Session edit approvals (#156) ---------------------------------------------
@@ -3820,10 +3824,11 @@ class Session {
   /** Change history (CW2) is on and /history is registered in this instance: the
    *  history folder is blocked and calls are recorded. False runs no history code. */
   historyOn = false;
-  /** Dev safety net: an undo script the person approved in /history restore and
-   *  coop was asked to run; the live write whose text matches it is recorded as
-   *  the undo of that change. One at a time, for a quarter of an hour. */
-  pendingLiveRestore: { of: string; key: string; until: number } | null = null;
+  /** Dev safety net: the undo scripts (one per call) the person approved in
+   *  /history restore and coop was asked to run; each live write whose text
+   *  matches one is recorded as the undo of that change. One undo at a time, for
+   *  a quarter of an hour or until every script has run. */
+  pendingLiveRestore: { of: string; keys: string[]; until: number } | null = null;
   readonly liveReadDeps: LiveReadResolverDeps;
   constructor(readonly pi: ExtensionAPI) {
     this.liveReadDeps = {
@@ -4766,7 +4771,10 @@ class HistoryRecorder {
         const item: any = { kind: "live-sql", ...record, approval: this.session.callApproval, cwd: ctx.cwd };
         // The undo script the person approved, now being run: its row says so.
         const pending = this.session.pendingLiveRestore;
-        if (pending && Date.now() < pending.until && scriptKey(live.sql) === pending.key) { item.restoreOf = pending.of; this.session.pendingLiveRestore = null; }
+        if (pending && Date.now() < pending.until) {
+          const at = pending.keys.indexOf(scriptKey(live.sql));
+          if (at >= 0) { item.restoreOf = pending.of; pending.keys.splice(at, 1); if (!pending.keys.length) this.session.pendingLiveRestore = null; }
+        }
         // Dev safety net: the before-definitions, read now, within the budget. A
         // read that fails or times out leaves the reason; the write goes ahead.
         if ((live.environment === "dev" || live.environment === "test") && defines.objects.length) {
@@ -4885,6 +4893,7 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   };
   const plan = undoPlan(texts.map((t) => ({ ...t, current: currentOf(t.name) })));
   const script = undoScript(plan);
+  const batches = undoBatches(plan);
   if (!plan.steps.length && !plan.manual.length) { say(`Change history: the objects of change ${entry.id} are already as they were before it; nothing to undo.`); return; }
   const lines: string[] = [`Undo live change ${entry.id} (${String(entry.ts).replace("T", " ").slice(0, 16)}, ${entry.class}${entry.objects?.length ? ` ${entry.objects.join(", ")}` : ""}) on the ${entry.environment} Warehouse ${entry.target}.`];
   if (!now.ok) lines.push(`Coop could not read the objects as they are now (${now.reason}), so it cannot tell whether they changed again since.`);
@@ -4892,9 +4901,9 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   if (plan.diff) lines.push(cardDiff(plan.diff));
   for (const s of plan.skipped) lines.push(`${s.object}: ${s.note}.`);
   if (plan.manual.length) lines.push("MANUAL (shown, not run):", ...plan.manual.map((m) => `  ${m.object}: ${m.note}`));
-  if (plan.steps.length) lines.push(`The undo script (${plan.steps.length} statement(s)${plan.steps.some((s) => s.destructive) ? "; a DROP among them asks again" : ""}):`, promptBlock(script), ...plan.steps.filter((s) => s.note).map((s) => `  ${s.object}: ${s.note}`));
+  if (plan.steps.length) lines.push(`The undo script (${plan.steps.length} statement(s)${batches.length > 1 ? `, run as ${batches.length} calls: a module's CREATE OR ALTER runs alone` : ""}${plan.steps.some((s) => s.destructive) ? "; a DROP among them asks again" : ""}):`, promptBlock(script), ...plan.steps.filter((s) => s.note).map((s) => `  ${s.object}: ${s.note}`));
   lines.push(plan.steps.length
-    ? "Coop runs it through the Warehouse SQL tool with the usual approvals. Definitions only: row data is never restored. Undo it?"
+    ? `Coop runs ${batches.length > 1 ? "them" : "it"} through the Warehouse SQL tool with the usual approvals. Definitions only: row data is never restored. Undo it?`
     : "Every step is manual, so nothing would run. Close this to keep the before-definitions shown above.");
   const stale = plan.stale.length > 0;
   const refused = await session.ask(ctx, {
@@ -4907,12 +4916,12 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   if (refused) { say(refused.reason); return; }
   if (!plan.steps.length) { say(`Change history: change ${entry.id} has manual steps only; nothing was sent.`); return; }
   // From here the script is an ordinary write request: the guardrails decide it.
-  session.pendingLiveRestore = { of: entry.id, key: scriptKey(script), until: Date.now() + 15 * 60_000 };
-  try { (pi as any).sendUserMessage(undoRequestText(entry, script, plan.manual.length)); } catch (error) {
+  session.pendingLiveRestore = { of: entry.id, keys: batches.map(scriptKey), until: Date.now() + 15 * 60_000 };
+  try { (pi as any).sendUserMessage(undoRequestText(entry, batches, plan.manual.length)); } catch (error) {
     session.pendingLiveRestore = null;
     return refusal(`could not hand the undo of change ${entry.id} to coop (${String((error as any)?.message || error).slice(0, 120)}); nothing ran`);
   }
-  say(`Change history: asked coop to run the undo of change ${entry.id} through the Warehouse SQL tool (the usual approvals apply); its row will read "undo of ${entry.id}".${plan.manual.length ? ` ${plan.manual.length} manual step(s) are not in it.` : ""}`);
+  say(`Change history: asked coop to run the undo of change ${entry.id} through the Warehouse SQL tool (${batches.length > 1 ? `${batches.length} calls, in order; ` : ""}the usual approvals apply); ${batches.length > 1 ? "their rows" : "its row"} will read "undo of ${entry.id}".${plan.manual.length ? ` ${plan.manual.length} manual step(s) are not in it.` : ""}`);
 }
 
 /** /history (the person's, never the model's): the last 20 changes, and
