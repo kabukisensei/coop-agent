@@ -565,7 +565,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     state.matches = matches;
     count.textContent = state.query ? (matches.length ? `${Math.min(state.active + 1, matches.length)} of ${matches.length}` : "No matches") : "";
     fill(diffBox, node);
-    if (review) decorate(node);
+    if (review) decorate(node); else renderReviewBar(); // a read-only recorded file diff: no bar left from a live row
     if (scroll) { const hit = node.querySelector(".hit.active"); if (hit) hit.scrollIntoView({ block: "center" }); }
   }
 

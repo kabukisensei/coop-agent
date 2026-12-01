@@ -386,5 +386,31 @@ await check("comments off: a live SQL row is just a diff (no comment form, no Fi
   assert.ok(box.querySelector(".review-form"), "turned on in Settings: it applies at once");
 });
 
+// --- Round 4 (Neon round 3) ------------------------------------------------------
+
+await check("the review bar goes away when going from a commented live SQL row to a recorded file row (Neon r3 Minor 3)", async () => {
+  const r = join(root, "live-to-file");
+  mkdirSync(r, { recursive: true });
+  spawnSync("git", ["init", "-q", r]);
+  const f = join(r, "a.sql");
+  writeFileSync(f, "SELECT 1;\n");
+  await lib.recordFileChange({ file: f, tool: "write", before: null, env, now: new Date(Date.now() - 600_000) });
+  const { box, dom } = await mountLive("live-to-file", [{ sql: "ALTER VIEW dbo.vCustomer AS\nSELECT 1 AS a;", statementClass: "ALTER", objects: ["dbo.vCustomer"] }]);
+  const rows = box.querySelectorAll(".history-row");
+  assert.equal(rows.length, 2);
+  dom.click(box.querySelector('[data-line="2"]'));
+  const form = box.querySelector(".review-form");
+  form.querySelector("input").value = "alias it";
+  dom.click(form.querySelector(".primary"));
+  assert.ok(box.querySelector(".review-bar"), "the live row's comment shows the review bar");
+  dom.click(rows[1]);
+  await dom.settle();
+  assert.deepEqual(diffLines(box), ["SELECT 1;"], "the recorded file change is shown");
+  assert.equal(box.querySelector(".review-bar"), null, "no review bar over a read-only recorded file diff");
+  dom.click(rows[0]);
+  await dom.settle();
+  assert.ok(box.querySelector(".review-bar"), "back on the live row, its comment and bar are there again");
+});
+
 if (failed) { console.log(`  ✗ ${failed} change history pane test(s) FAILED`); process.exit(1); }
 console.log(`  ${n} change history pane tests passed`);
