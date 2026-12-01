@@ -231,6 +231,8 @@ echo "→ change history (CW2): live SQL writes recorded through the guardrails,
 COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history-live.test.mjs"
 echo "→ dev safety net: before-definitions captured ahead of dev/test live writes (fail open), the undo script, /history restore through the governed path, the nudge"
 COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history-undo.test.mjs"
+echo "→ dev safety net: the before-definition reader as a process (the stdin/stdout frame, the Python candidates; extended: a stop takes the helper's children)"
+node "$ROOT/tests/live-definitions-process.test.mjs"
 echo "→ change history (CW2) off: no history code on the tool path (the store module stubbed and counted)"
 # The guardrails with lib/action-history.mjs left as an import, two folders down,
 # so it resolves to the counting stub the test writes at history-stub/lib/.
