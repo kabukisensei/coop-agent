@@ -258,9 +258,17 @@ terminal. The main process only reads the store (`desktop/lib/history-view.mjs`)
 A live SQL write's row reads "Live SQL" with its environment, statement class,
 objects and ok/error; opening it shows the full statement as a diff in the file
 diff viewer (against the earlier live change to the same objects, else all new,
-with a line saying which), takes review comments when Diff review comments is on,
-has a Copy button, and no Restore (coop cannot undo a live change). The summary line says once
-how long live SQL rows are kept (30 days, or `cleanup.days` when shorter).
+with a line saying which), takes review comments when Diff review comments is on
+and has a Copy button. A dev or test row with saved before-definitions (the dev
+safety net: a CREATE, ALTER or DROP of a view, procedure, function, trigger or
+table) has Restore, which puts `/history restore <id>` in the prompt as a file
+row's does; the undo itself is the guardrails' command, which shows the undo
+script and its diff, says when the object changed again since, asks, and then
+has coop run the script through the Warehouse SQL tool with the usual approvals
+(definitions only, never row data). A row without them says why there is no undo
+(row data, or `before not captured: <why>`). A row that is an undo says "undo of
+<id>". The summary line says once how long live SQL rows are kept (30 days, or
+`cleanup.days` when shorter).
 
 ## Tabs (several sessions at once)
 
