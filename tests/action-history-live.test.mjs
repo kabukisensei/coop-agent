@@ -746,3 +746,45 @@ test("an all-new or DROP <-> large CREATE live statement diffs in linear time, a
   assert.equal(d3.against, created.id);
   assert.equal(d3.diff, [`@@ -1,${lines.length} +1,1 @@`, ...lines.map((l) => `-${l}`), "+DROP VIEW dbo.vBig;"].join("\n"));
 });
+
+test("the earlier change is the last SUCCEEDED one on the same environment and target (Neon r3 Major 2)", async () => {
+  reset(); setSwitch(true);
+  let t = Date.now() - 60_000;
+  const rec = (environment, target, sql, extra = {}) => lib.recordLiveSql({ cwd: repo, tool: "t", environment, target, statementClass: "ALTER", objects: ["dbo.vCustomer"], sql, now: new Date(t += 1000), ...extra });
+  const prod1 = await rec("prod", "ProdWH", "ALTER VIEW dbo.vCustomer AS SELECT 1 AS a");
+  const dev1 = await rec("dev", "DevWH", "ALTER VIEW dbo.vCustomer AS SELECT 2 AS a");
+  const prod2 = await rec("prod", "ProdWH", "ALTER VIEW dbo.vCustomer AS SELECT 2 AS a");
+  const p2 = view.historyDiff(repo, prod2.id, { on: true }).data;
+  assert.equal(p2.against, prod1.id, "prod diffs against prod's previous definition, not the dev run just before");
+  assert.match(p2.diff, /^-ALTER VIEW dbo\.vCustomer AS SELECT 1 AS a$/m);
+  assert.equal(view.historyDiff(repo, dev1.id, { on: true }).data.compared, "first recorded live change to these objects", "dev's first change is first on dev");
+  // Same environment, another warehouse: not the same object.
+  const other = await rec("prod", "ProdWH2", "ALTER VIEW dbo.vCustomer AS SELECT 3 AS a");
+  assert.equal(view.historyDiff(repo, other.id, { on: true }).data.compared, "first recorded live change to these objects");
+  // A failed ALTER, then the fixed one: the fixed one skips the failed attempt.
+  const failed = await rec("prod", "ProdWH", "ALTER VIEW dbo.vCustomer AS SELEC 3 AS a", { isError: true });
+  const fixed = await rec("prod", "ProdWH", "ALTER VIEW dbo.vCustomer AS SELECT 3 AS a");
+  assert.equal(view.historyDiff(repo, fixed.id, { on: true }).data.against, prod2.id, "skips the intervening error row");
+  // Opening the failed row still diffs against the last succeeded change.
+  const f = view.historyDiff(repo, failed.id, { on: true }).data;
+  assert.equal(f.against, prod2.id);
+  assert.match(f.diff, /^\+ALTER VIEW dbo\.vCustomer AS SELEC 3 AS a$/m);
+  assert.equal(lib.earlierLiveChange(store(), rowOf(fixed)).id, prod2.id);
+});
+
+test("the earlier change is found across day folders; an expired day folder simply gives the first recorded change", async () => {
+  reset(); setSwitch(true);
+  const day = 86_400_000;
+  const rec = (sql, ago) => lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", target: "DevWH", statementClass: "ALTER", objects: ["dbo.vDays"], sql, now: new Date(Date.now() - ago) });
+  const old = await rec("ALTER VIEW dbo.vDays AS SELECT 1 AS a", 3 * day);
+  const now = await rec("ALTER VIEW dbo.vDays AS SELECT 2 AS a", 0);
+  assert.notEqual(rowOf(old).day, rowOf(now).day);
+  const d = view.historyDiff(repo, now.id, { on: true }).data;
+  assert.equal(d.against, old.id, "found in an older day folder");
+  assert.match(d.diff, /^-ALTER VIEW dbo\.vDays AS SELECT 1 AS a\n\+ALTER VIEW dbo\.vDays AS SELECT 2 AS a$/m);
+  rmSync(join(store(), "live", rowOf(old).day), { recursive: true, force: true });
+  const g = view.historyDiff(repo, now.id, { on: true }).data;
+  assert.equal(g.compared, "first recorded live change to these objects");
+  assert.equal(g.against, "");
+  assert.equal(g.diff, "@@ -0,0 +1,1 @@\n+ALTER VIEW dbo.vDays AS SELECT 2 AS a");
+});
