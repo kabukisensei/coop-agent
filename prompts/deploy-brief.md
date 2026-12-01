@@ -41,6 +41,6 @@ Required steps:
    or `deploy-brief-<range>.md` under the project's docs home for a git range, in
    this order: a three-line summary (objects changed, destructive count, standards
    deviations count), Changes by schema, Standards, Downstream impact, Who changed
-   what, Destructive and manual steps, Not covered (what the brief could not read).
+   what, Destructive and manual steps, Not covered (what the brief could not read, and what the standards check and impact lookup cannot show).
    Show the user the path and the summary. The brief is a document for a person to
    read before they deploy; promoting stays `/schema-compare` step 4.
