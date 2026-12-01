@@ -256,8 +256,10 @@ the extension lacks never goes to the model as a prompt; the restore itself is t
 time with the diff, backs the file up first and records its own line, as in the
 terminal. The main process only reads the store (`desktop/lib/history-view.mjs`).
 A live SQL write's row reads "Live SQL" with its environment, statement class,
-objects and ok/error; opening it shows the statement with a Copy button instead of
-a diff, and no Restore (coop cannot undo a live change). The summary line says once
+objects and ok/error; opening it shows the full statement as a diff in the file
+diff viewer (against the earlier live change to the same objects, else all new,
+with a line saying which), takes review comments when Diff review comments is on,
+has a Copy button, and no Restore (coop cannot undo a live change). The summary line says once
 how long live SQL rows are kept (30 days, or `cleanup.days` when shorter).
 
 ## Tabs (several sessions at once)
