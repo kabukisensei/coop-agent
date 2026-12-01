@@ -288,6 +288,11 @@ test("undo plan: a changed module is CREATE OR ALTER with its before; a new obje
   assert.equal(ld.createOrAlter("-- note\n/* x */ CREATE   OR\nALTER PROCEDURE dbo.p AS SELECT 1"), "-- note\n/* x */ CREATE OR ALTER PROCEDURE dbo.p AS SELECT 1");
   assert.equal(ld.createOrAlter("ALTER FUNCTION dbo.f() RETURNS int AS BEGIN RETURN 1 END"), "CREATE OR ALTER FUNCTION dbo.f() RETURNS int AS BEGIN RETURN 1 END");
   assert.equal(ld.createOrAlter("SELECT 1"), null);
+  // A commented header that does not lead to CREATE is refused at once, not after 2^N tries (review SN #11).
+  const started = Date.now();
+  assert.equal(ld.createOrAlter(`${"-- header line\n".repeat(60)}SET ANSI_NULLS ON\nGO\nCREATE VIEW dbo.v AS SELECT 1`), null);
+  assert.equal(ld.createOrAlter(`${"-- header line\r\n".repeat(60)}CREATE VIEW dbo.v AS SELECT 1`), `${"-- header line\r\n".repeat(60)}CREATE OR ALTER VIEW dbo.v AS SELECT 1`);
+  assert.ok(Date.now() - started < 2000, "linear, not exponential");
   const odd = ld.undoPlan([{ name: "dbo.vOdd", kind: "view", before: "WITH SCHEMABINDING ...", after: "x", current: "x" }]);
   assert.equal(odd.steps.length, 0);
   assert.match(odd.manual[0].note, /does not start with CREATE/);
