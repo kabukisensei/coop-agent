@@ -45,7 +45,7 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "n
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
 import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache, liveDefinitionTexts } from "../../lib/action-history.mjs";
-import { captureTargets, captureDefinitions, captureSeconds, definitionReader, plainName, undoPlan, undoScript, undoBatches, scriptKey, MAX_CAPTURE_OBJECTS } from "../../lib/live-definitions.mjs";
+import { captureTargets, captureDefinitions, captureSeconds, definitionReader, plainName, undoPlan, undoScript, undoBatches, scriptKey, MAX_CAPTURE_OBJECTS, MAX_UNDO_SCRIPT_CHARS } from "../../lib/live-definitions.mjs";
 /** The before-definition reader (dev safety net); tests put a fake `run` here. */
 export { definitionReader };
 import { featureEnabled } from "../../lib/features.mjs";
@@ -2775,8 +2775,17 @@ function captureBudgetMs(): number {
 export function undoRequestText(entry: any, batches: string[], manualCount: number): string {
   const manual = manualCount ? ` ${manualCount} further step(s) are manual and are not in ${batches.length > 1 ? "these scripts" : "this script"}; the person has them.` : "";
   const lead = `Change history: undo live change ${entry.id} on the ${entry.environment} Warehouse ${entry.target}.`;
-  if (batches.length <= 1) return `${lead} Run this script exactly as written, as ONE Warehouse SQL (execute_query) call, without editing it, then report the result in one line. It puts definitions back; do not touch row data.${manual}\n\`\`\`sql\n${batches[0] ?? ""}\n\`\`\``;
-  return `${lead} Run these ${batches.length} scripts exactly as written, in this order, each as its own Warehouse SQL (execute_query) call (a CREATE OR ALTER of a view, procedure, function or trigger must be the only statement in its call), without editing them, then report the result in one line. They put definitions back; do not touch row data.${manual}\n${batches.map((b, i) => `${i + 1}.\n\`\`\`sql\n${b}\n\`\`\``).join("\n")}`;
+  if (batches.length <= 1) return `${lead} Run this script exactly as written, as ONE Warehouse SQL (execute_query) call, without editing it, then report the result in one line. It puts definitions back; do not touch row data.${manual}\n${sqlFence(batches[0] ?? "")}`;
+  return `${lead} Run these ${batches.length} scripts exactly as written, in this order, each as its own Warehouse SQL (execute_query) call (a CREATE OR ALTER of a view, procedure, function or trigger must be the only statement in its call), without editing them, then report the result in one line. They put definitions back; do not touch row data.${manual}\n${batches.map((b, i) => `${i + 1}.\n${sqlFence(b)}`).join("\n")}`;
+}
+
+/** `text` as a fenced sql block whose fence is longer than any backtick run in
+ *  it, so a backtick run in a definition (a comment, a string) cannot end the
+ *  block early and turn the rest of the script into instructions. */
+function sqlFence(text: string): string {
+  const longest = Math.max(2, ...(text.match(/`+/g) || []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}sql\n${text}\n${fence}`;
 }
 
 // --- Session edit approvals (#156) ---------------------------------------------
@@ -4900,6 +4909,8 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   const script = undoScript(plan);
   const batches = undoBatches(plan);
   if (!plan.steps.length && !plan.manual.length) { say(`Change history: the objects of change ${entry.id} are already as they were before it; nothing to undo.`); return; }
+  // What coop hands to the model is bounded: a huge definition is put back by hand.
+  if (script.length > MAX_UNDO_SCRIPT_CHARS) return refusal(`the undo script of change ${entry.id} is ${script.length} characters, more than the ${MAX_UNDO_SCRIPT_CHARS} coop hands to the model in one request; put the definitions back by hand (the Changes pane's History view shows the change)`);
   const lines: string[] = [`Undo live change ${entry.id} (${String(entry.ts).replace("T", " ").slice(0, 16)}, ${entry.class}${entry.objects?.length ? ` ${entry.objects.join(", ")}` : ""}) on the ${entry.environment} Warehouse ${entry.target}.`];
   if (!now.ok) lines.push(`Coop could not read the objects as they are now (${now.reason}), so it cannot tell whether they changed again since.`);
   else if (plan.unknown.length) lines.push(`CANNOT TELL IF CHANGED SINCE: ${plan.unknown.join(", ")}: the state now, or right after change ${entry.id}, was not read, so the undo may overwrite a later change.`);
