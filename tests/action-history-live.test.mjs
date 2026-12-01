@@ -788,3 +788,15 @@ test("the earlier change is found across day folders; an expired day folder simp
   assert.equal(g.against, "");
   assert.equal(g.diff, "@@ -0,0 +1,1 @@\n+ALTER VIEW dbo.vDays AS SELECT 2 AS a");
 });
+
+test("the connection-string test is linear on a large statement without ';', and still excludes a real connection string (Neon r3 Minor 4)", () => {
+  const sql = `UPDATE dbo.T SET a = 1 WHERE ${"Server = 1 AND Uid = 2 AND ".repeat(40_000)}1 = 1`;
+  assert.ok(sql.length > 1024 * 1024);
+  const start = process.hrtime.bigint();
+  assert.equal(lib.statementExclusion(sql), "");
+  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  assert.ok(ms < 2000, `took ${ms.toFixed(0)} ms (ceiling 2 s)`);
+  for (const conn of ["Server=tcp:x.database.windows.net,1433;Initial Catalog=dw;", "-- conn: Data Source=x;User ID=app;", `UPDATE dbo.Cfg SET c = 'Uid=app;' ${"x".repeat(2_000_000)}`]) {
+    assert.equal(lib.statementExclusion(conn), "secret-looking text", conn.slice(0, 60));
+  }
+});
