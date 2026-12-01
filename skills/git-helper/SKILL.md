@@ -38,7 +38,10 @@ Output a draft with these sections:
   `data_doc` impact) and its evidence confidence. "None observed" is not proof of
   zero impact; say so when coverage is partial or unknown.
 - **Standards & validation** — standards self-check outcome (rules not met, if any),
-  Tabular Editor BPA / `fabric-cicd` validate results and any tests run.
+  Tabular Editor BPA / `fabric-cicd` validate results and any tests run, each marked
+  PASS, FAIL or NOT RUN with what it does not prove.
+- **Decisions & assumptions** — what you decided or assumed along the way, and what is
+  still unproven.
 - **Rollback** — how to revert safely (backups, `git checkout` of uncommitted edits).
 
 ## Hard rules

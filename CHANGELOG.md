@@ -5,6 +5,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **Critical-thinking prompts read the right way round.** The coop-workflow line on
+  keeping judgment now says the *person's* judgment stays in the loop for what to build,
+  what a change touches and whether it is safe to ship (it said "your own"). `/devil`
+  reads built lineage and the local catalog only and leaves any live check for the
+  person to approve. The `git-helper` PR template carries the PASS/FAIL/NOT RUN and
+  Decisions & assumptions sections `/pr-description` already asked for.
+
 ### Added
 - **`schema_compare` points to the reviewer's detail page.** When the pinned
   coop-schema-compare writes `report-detail.md` beside `report.md`, the result's

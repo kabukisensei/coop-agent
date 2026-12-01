@@ -9,8 +9,9 @@ model split, a deploy approach). Read-only: no edits, no writes.
 2. Make the **strongest honest case against it**, as the best advocate of the
    alternative would, in at most 5 points. Each point names a concrete consequence for
    this estate (an object, a refresh path, a consumer, a cost), not a general
-   principle. Where lineage or live metadata can test a point, use it and cite the
-   result.
+   principle. Where built lineage (`data_doc`) or the local catalog snapshot can test a
+   point, read it and cite the result. Run no SQL and no live query here; put any live
+   check in step 3 for me to approve.
 3. Say **what would have to be true for my position to be wrong**, and give one check I
    can run to find out (a query, a lineage lookup, a measured timing). A check beats
    your own stated confidence.
