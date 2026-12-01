@@ -4333,6 +4333,64 @@ function Get-CoopPiShimPackage {
 # After a step that can move Pi (sync, the first-launch setup): ask again.
 function Reset-CoopLaunchPiVersion { $script:CoopLaunchPiVersion = $null }
 
+# Whole milliseconds from a JSON number, or $null when it is not a whole number.
+function ConvertTo-CoopWholeMillis($Value) {
+  if ($null -eq $Value -or $Value -is [bool]) { return $null }
+  if ($Value -is [int] -or $Value -is [long]) { return [int64]$Value }
+  if ($Value -is [double] -or $Value -is [decimal]) {
+    $d = [double]$Value
+    if ([double]::IsNaN($d) -or [double]::IsInfinity($d) -or $d -ne [math]::Floor($d)) { return $null }
+    if ($d -gt [int64]::MaxValue -or $d -lt [int64]::MinValue) { return $null }
+    return [int64]$d
+  }
+  return $null
+}
+
+# $true when `node lib/standards-cli.mjs refresh` would return skipped for the
+# reason lib/standards.mjs decides first: the state file's last successful check
+# is inside config/standards-registry.json canonical.freshness_seconds, the state
+# says ok, and it is not degraded or newer-than-the-check. A missing, unreadable,
+# or stale file returns $false and the launch spawns the refresh as it does today.
+# The node path also checks the cached checkout; this trusts the state file until
+# the window ends, which is the same horizon the clone already uses.
+function Test-CoopStandardsRefreshFresh {
+  try {
+    $registryPath = Join-Path $script:CoopRoot 'config\standards-registry.json'
+    $registry = [System.IO.File]::ReadAllText($registryPath) | ConvertFrom-Json
+    $fresh = ConvertTo-CoopWholeMillis (Get-CoopPsProp (Get-CoopPsProp $registry 'canonical') 'freshness_seconds')
+    if ($null -eq $fresh -or $fresh -lt 1) { return $false }
+    $statePath = if ($env:COOP_STANDARDS_STATE) { [string]$env:COOP_STANDARDS_STATE } else { Join-Path (Get-CoopStandardsRoot) 'status.json' }
+    if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) { return $false }
+    $state = [System.IO.File]::ReadAllText($statePath) | ConvertFrom-Json
+    if ($null -eq $state -or $state -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+    $ok = Get-CoopPsProp $state 'ok'
+    if (-not ($ok -is [bool]) -or -not $ok) { return $false }
+    $degraded = Get-CoopPsProp $state 'degraded'
+    if (($degraded -is [bool]) -and $degraded) { return $false }
+    $checked = ConvertTo-CoopWholeMillis (Get-CoopPsProp $state 'last_successful_check_ms')
+    if ($null -eq $checked -or $checked -eq 0) { return $false }
+    $attempt = [int64]0
+    $sawAttempt = $false
+    foreach ($prop in $state.PSObject.Properties) {
+      if ($prop.Name -eq 'last_attempt_ms') { $sawAttempt = $true }
+    }
+    if ($sawAttempt) {
+      $rawAttempt = Get-CoopPsProp $state 'last_attempt_ms'
+      if ($null -ne $rawAttempt) {
+        $parsedAttempt = ConvertTo-CoopWholeMillis $rawAttempt
+        if ($null -eq $parsedAttempt) { return $false }
+        $attempt = $parsedAttempt
+      }
+    }
+    if ($attempt -gt $checked) { return $false }
+    $epoch = New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
+    $now = [int64]([DateTime]::UtcNow.Subtract($epoch).TotalMilliseconds)
+    $age = $now - $checked
+    if ($age -lt ([int64]$fresh * [int64]1000)) { return $true }
+    return $false
+  } catch { return $false }
+}
+
 # The launch's standards refresh, started early so it runs beside the launch's
 # other checks instead of after them: the same command, bounded by its own
 # timeout, awaited where the launch always ran it (Wait-CoopStandardsRefresh).

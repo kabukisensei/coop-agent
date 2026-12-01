@@ -1138,7 +1138,8 @@ function Initialize-CoopLaunch {
   # The standards refresh is a network call that depends on nothing below: it
   # starts now and is awaited where it always ran.
   $standardsRefresh = $null
-  if (Test-Have 'node') { $standardsRefresh = Start-CoopStandardsRefresh }
+  $standardsFresh = Test-CoopStandardsRefreshFresh
+  if ((Test-Have 'node') -and -not $standardsFresh) { $standardsRefresh = Start-CoopStandardsRefresh }
   Set-CoopFirstRunLaunch -Window:$Window
 
   # Guard against launching into a known-broken extension load (agent/extension skew).
@@ -1202,7 +1203,7 @@ function Initialize-CoopLaunch {
   # PowerShell 5.1 cannot turn an offline credential diagnostic into a launch error.
   if ($standardsRefresh) {
     Wait-CoopStandardsRefresh $standardsRefresh
-  } elseif (Test-Have 'node') {
+  } elseif ((Test-Have 'node') -and -not $standardsFresh) {
     try { & node (Join-Path $script:CoopRoot 'lib\standards-cli.mjs') refresh 2>$null | Out-Null } catch { }
   }
   # F2: one line the first time this user's launches read the standards from this machine.

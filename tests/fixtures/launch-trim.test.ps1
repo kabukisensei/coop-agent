@@ -96,6 +96,41 @@ try {
   if ((-not $runHandled) -and $quietHandled) { Ok 'run falls through and a silent skip prints nothing further' }
   else { Ko "run/silent handled: run=$runHandled silent=$quietHandled" }
 
+  $registry = Get-Content -LiteralPath (Join-Path $root 'config\standards-registry.json') -Raw | ConvertFrom-Json
+  $freshSec = [int64]$registry.canonical.freshness_seconds
+  if ($freshSec -ge 1) { Ok "standards freshness window is $freshSec s from the registry" }
+  else { Ko "standards registry freshness: $freshSec" }
+  $epoch = New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
+  $nowMs = [int64]([DateTime]::UtcNow.Subtract($epoch).TotalMilliseconds)
+  $stateFile = Join-Path $unit 'status.json'
+  function Write-StandardsState([long]$Checked, [long]$Attempt, [bool]$OkState, [bool]$Degraded) {
+    $doc = @{ ok = $OkState; degraded = $Degraded; last_successful_check_ms = $Checked; last_attempt_ms = $Attempt }
+    [System.IO.File]::WriteAllText($stateFile, ($doc | ConvertTo-Json -Compress), $utf8)
+  }
+  $env:COOP_STANDARDS_STATE = $stateFile
+  Write-StandardsState ($nowMs - 1000) ($nowMs - 1000) $true $false
+  if (Test-CoopStandardsRefreshFresh) { Ok 'a check inside the registry window skips the standards refresh' }
+  else { Ko 'fresh standards state was not skipped' }
+  Write-StandardsState ($nowMs - ($freshSec * 1000)) ($nowMs - ($freshSec * 1000)) $true $false
+  if (-not (Test-CoopStandardsRefreshFresh)) { Ok 'a check exactly freshness_seconds old still refreshes' }
+  else { Ko 'a check at the freshness boundary was skipped' }
+  Write-StandardsState ($nowMs - 1000) ($nowMs - 1000) $false $false
+  if (-not (Test-CoopStandardsRefreshFresh)) { Ok 'a recent check that is not ok still refreshes' }
+  else { Ko 'ok:false was treated as fresh' }
+  Write-StandardsState ($nowMs - 1000) ($nowMs - 1000) $true $true
+  if (-not (Test-CoopStandardsRefreshFresh)) { Ok 'a degraded state still refreshes' }
+  else { Ko 'degraded:true was treated as fresh' }
+  Write-StandardsState ($nowMs - 5000) $nowMs $true $false
+  if (-not (Test-CoopStandardsRefreshFresh)) { Ok 'a failed attempt after the last good check still refreshes' }
+  else { Ko 'a newer failed attempt was treated as fresh' }
+  Remove-Item -LiteralPath $stateFile -Force
+  if (-not (Test-CoopStandardsRefreshFresh)) { Ok 'a missing standards state file still refreshes' }
+  else { Ko 'a missing state file was treated as fresh' }
+  [System.IO.File]::WriteAllText($stateFile, '{', $utf8)
+  if (-not (Test-CoopStandardsRefreshFresh)) { Ok 'an unreadable standards state file still refreshes' }
+  else { Ko 'a broken state file was treated as fresh' }
+  Remove-Item -LiteralPath Env:COOP_STANDARDS_STATE -ErrorAction SilentlyContinue
+
   # Launches: wrappers record every node and python start, then exec the real tools.
   $bin = Join-Path $t 'bin'
   $prefix = Join-Path $t 'prefix'
@@ -170,6 +205,24 @@ os.execv(real, argv)
   $log = Read-SpawnLog
   if ($r.Rc -eq 0 -and $log.Contains('fabric_token_runner.mjs') -and $log.Contains('launch-token')) { Ok 'when az is on PATH the token helper still runs' }
   else { Ko "az present: rc=$($r.Rc)" ($r.Out + $r.Err + "`n---spawn---`n" + $log) }
+
+  $env:PATH = "$bin$sep$basePath"
+  $standardsState = Join-Path $t 'launch-status.json'
+  $env:COOP_STANDARDS_STATE = $standardsState
+  $epoch = New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
+  $nowMs = [int64]([DateTime]::UtcNow.Subtract($epoch).TotalMilliseconds)
+  [System.IO.File]::WriteAllText($standardsState, (@{ ok = $true; degraded = $false; last_successful_check_ms = $nowMs; last_attempt_ms = $nowMs } | ConvertTo-Json -Compress), $utf8)
+  Clear-Spawn
+  $r = Invoke-Redirected $coop $silentProj
+  $log = Read-SpawnLog
+  if ($r.Rc -eq 0 -and -not $log.Contains('standards-cli.mjs')) { Ok 'a fresh standards state does not start standards-cli' }
+  else { Ko "fresh standards launch: rc=$($r.Rc)" ($r.Out + $r.Err + "`n---spawn---`n" + $log) }
+  [System.IO.File]::WriteAllText($standardsState, '{"ok":true,"degraded":false,"last_successful_check_ms":1,"last_attempt_ms":1}', $utf8)
+  Clear-Spawn
+  $r = Invoke-Redirected $coop $silentProj
+  $log = Read-SpawnLog
+  if ($r.Rc -eq 0 -and $log.Contains('standards-cli.mjs') -and $log.Contains('refresh')) { Ok 'a stale standards state still starts standards-cli refresh' }
+  else { Ko "stale standards launch: rc=$($r.Rc)" ($r.Out + $r.Err + "`n---spawn---`n" + $log) }
 } finally {
   Restore-Env $saved
   Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
