@@ -44,7 +44,10 @@ import { appendFileSync, existsSync, lstatSync, readFileSync, readlinkSync, real
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
-import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache } from "../../lib/action-history.mjs";
+import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache, liveDefinitionTexts } from "../../lib/action-history.mjs";
+import { captureTargets, captureDefinitions, captureSeconds, definitionReader, plainName, undoPlan, undoScript, scriptKey, MAX_CAPTURE_OBJECTS } from "../../lib/live-definitions.mjs";
+/** The before-definition reader (dev safety net); tests put a fake `run` here. */
+export { definitionReader };
 import { featureEnabled } from "../../lib/features.mjs";
 
 declare const Buffer: { from(value: string, encoding: "base64url"): { length: number; toString(encoding: "utf8" | "base64url"): string } };
@@ -2743,7 +2746,28 @@ export function liveSqlWriteRecord(event: any, deps: LiveReadResolverDeps, contr
   const word = (LIVE_SQL_CLASS.exec(masked)?.[1] || "").toUpperCase();
   const statementClass = word === "EXECUTE" ? "EXEC" : word === "REVOKE" || word === "DENY" ? "GRANT" : word || "other";
   const objects = [...new Set(parts.map((p) => p.object).filter(Boolean))];
-  return { tool: mutationName(effectiveMutationTarget(event)), environment, target: sqlWriteItem(event, deps, contract) || "", statementClass, objects, sql };
+  // Dev safety net: the definable objects (view, procedure, function, trigger,
+  // table) a CREATE, ALTER or DROP names, whose before-definitions are saved.
+  return { tool: mutationName(effectiveMutationTarget(event)), environment, target: sqlWriteItem(event, deps, contract) || "", statementClass, objects, sql, defines: captureTargets(parts) };
+}
+
+/** The one line a person sees after a dev/test live write ran: where to review
+ *  it and, when the row has saved definitions, how to undo it. */
+export function liveWriteNudge(entry: any): string {
+  const undo = entry?.restorable === "definitions" ? `undo: /history restore ${entry.id} (definitions only)` : "no undo (row data or no saved definitions)";
+  return `Live SQL ${entry?.environment} write recorded (change ${entry?.id}${entry?.restoreOf ? `, undo of ${entry.restoreOf}` : ""}): review it in the Changes pane (History) or Open in editor for SSMS; ${undo}.`;
+}
+
+/** The capture budget: the test override, else ~/.coop/config history.capture_seconds (8 s). */
+function captureBudgetMs(): number {
+  return typeof definitionReader.timeoutMs === "number" && definitionReader.timeoutMs > 0 ? definitionReader.timeoutMs : captureSeconds() * 1000;
+}
+
+/** The model's request to run an undo script, sent only after the person approved
+ *  it in the restore card; the call then takes the governed path like any write. */
+export function undoRequestText(entry: any, script: string, manualCount: number): string {
+  const manual = manualCount ? ` ${manualCount} further step(s) are manual and are not in this script; the person has them.` : "";
+  return `Change history: undo live change ${entry.id} on the ${entry.environment} Warehouse ${entry.target}. Run this script exactly as written, as ONE Warehouse SQL (execute_query) call, without editing it, then report the result in one line. It puts definitions back; do not touch row data.${manual}\n\`\`\`sql\n${script}\n\`\`\``;
 }
 
 // --- Session edit approvals (#156) ---------------------------------------------
@@ -3796,6 +3820,10 @@ class Session {
   /** Change history (CW2) is on and /history is registered in this instance: the
    *  history folder is blocked and calls are recorded. False runs no history code. */
   historyOn = false;
+  /** Dev safety net: an undo script the person approved in /history restore and
+   *  coop was asked to run; the live write whose text matches it is recorded as
+   *  the undo of that change. One at a time, for a quarter of an hour. */
+  pendingLiveRestore: { of: string; key: string; until: number } | null = null;
   readonly liveReadDeps: LiveReadResolverDeps;
   constructor(readonly pi: ExtensionAPI) {
     this.liveReadDeps = {
@@ -3809,6 +3837,7 @@ class Session {
     this.liveReadGrant = null;
     this.editApprovals.clear();
     this.modelingProduction = false;
+    this.pendingLiveRestore = null;
   }
   exec = (bin: string, args: string[], opts?: any) => this.pi.exec(bin, args, opts);
   governance(ctx: ExtensionContext): SessionGovernance { return ensureSessionGovernance(ctx.cwd); }
@@ -4713,7 +4742,10 @@ class HistoryRecorder {
       .finally(() => { this.writes.delete(job); });
     this.writes.add(job);
   }
-  call(event: any, ctx: ExtensionContext): void {
+  /** Once the call is allowed and before it runs. Asynchronous only for a dev/test
+   *  live write that defines objects: their before-definitions are read first
+   *  (bounded, fail open); every other call is noted without waiting. */
+  async call(event: any, ctx: ExtensionContext): Promise<void> {
     try {
       const id = String(event?.toolCallId || "");
       const tool = String(event?.toolName || "");
@@ -4730,7 +4762,21 @@ class HistoryRecorder {
       // A live SQL write: its own row, prompted or not (and not also a label-only row).
       const live = liveSqlWriteRecord(event, this.session.liveReadDeps, this.session.governance(ctx).sqlContract);
       if (live) {
-        this.pending.set(id, { kind: "live-sql", ...live, approval: this.session.callApproval, cwd: ctx.cwd });
+        const { defines, ...record } = live;
+        const item: any = { kind: "live-sql", ...record, approval: this.session.callApproval, cwd: ctx.cwd };
+        // The undo script the person approved, now being run: its row says so.
+        const pending = this.session.pendingLiveRestore;
+        if (pending && Date.now() < pending.until && scriptKey(live.sql) === pending.key) { item.restoreOf = pending.of; this.session.pendingLiveRestore = null; }
+        // Dev safety net: the before-definitions, read now, within the budget. A
+        // read that fails or times out leaves the reason; the write goes ahead.
+        if ((live.environment === "dev" || live.environment === "test") && defines.objects.length) {
+          const got = await captureDefinitions({ cwd: ctx.cwd, objects: defines.objects, environment: live.environment, timeoutMs: captureBudgetMs() });
+          if (got.ok) {
+            item.definitions = got.definitions.map((d) => ({ name: d.name, kind: d.kind, before: d.exists === false ? "absent" : d.definition, after: null, note: d.note }));
+            if (defines.more) item.capture = `${defines.more} object(s) past the cap of ${MAX_CAPTURE_OBJECTS} not captured`;
+          } else item.capture = got.reason;
+        }
+        this.pending.set(id, item);
       } else if (this.session.callApproval !== "none-needed") {
         this.pending.set(id, { kind: "call", tool, approval: this.session.callApproval, label: this.session.callLabel || tool, cwd: ctx.cwd });
       }
@@ -4752,8 +4798,21 @@ class HistoryRecorder {
     const job: Promise<void> = new Promise<void>((done) => setImmediate(done))
       .then(async () => {
         if (item.kind === "file") await recordFileChange({ ...item, after, toolCallId: id, session: sessionId, isError, isSecretPath });
-        else if (item.kind === "live-sql") await recordLiveSql({ ...item, toolCallId: id, session: sessionId, isError });
-        else await recordCallOnly({ cwd: item.cwd, tool: item.tool, toolCallId: id, session: sessionId, approval: item.approval, label: item.label, isError });
+        else if (item.kind === "live-sql") {
+          // The after-definitions, off the critical path (a write that failed changed nothing).
+          if (Array.isArray(item.definitions) && !isError) {
+            const got = await captureDefinitions({ cwd: item.cwd, objects: item.definitions.map((d: any) => ({ name: d.name, kind: d.kind })), environment: item.environment, timeoutMs: captureBudgetMs() });
+            if (got.ok) {
+              for (const d of item.definitions) {
+                const now = got.definitions.find((x) => plainName(x.name) === plainName(d.name));
+                if (now) d.after = now.exists === false ? "absent" : now.definition;
+              }
+            }
+          }
+          const entry = await recordLiveSql({ ...item, toolCallId: id, session: sessionId, isError });
+          // The nudge: once per dev/test write that ran, to the person only.
+          if (!isError && (entry.environment === "dev" || entry.environment === "test")) notifyQuiet(ctx, liveWriteNudge(entry), "info");
+        } else await recordCallOnly({ cwd: item.cwd, tool: item.tool, toolCallId: id, session: sessionId, approval: item.approval, label: item.label, isError });
       })
       .catch((error) => this.failed(ctx, error))
       .finally(() => { this.writes.delete(job); });
@@ -4795,15 +4854,77 @@ function historyStores(cwd: string, repoArg: string): { stores: Array<{ repoRoot
   return { stores: [{ ...storeFor(dir), rel: repoArg }] };
 }
 
+/**
+ * Dev safety net: undo one live change's definitions. The objects are read as they
+ * are now (bounded, read-only; a failure is said, not fatal), the undo script is
+ * built from the saved before-definitions (lib/live-definitions.mjs), the card
+ * shows the diff, what changed again since and the MANUAL steps, and only after
+ * the person approves is coop asked to run the script through the Warehouse SQL
+ * tool, where the guardrails judge it like any write (a DROP asks again). The
+ * write it makes is recorded as the undo of this change. Row data is never touched.
+ */
+async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: ExtensionContext, store: string, entry: any, say: (message: string, level?: "info" | "warning") => void): Promise<void> {
+  const refusal = (why: string) => { say(`Change history: ${why}.`, "warning"); };
+  const why = notRestorable(entry);
+  if (why) return refusal(why);
+  if (entry.environment !== "dev" && entry.environment !== "test") return refusal(`change ${entry.id} was on ${entry.environment}; coop undoes dev and test changes only`);
+  // The undo must land where the change did: this coop's one Warehouse write target.
+  const envNow = managedSqlEnvironment(session.liveReadDeps);
+  const itemNow = managedSqlItem(session.liveReadDeps) || "";
+  if (envNow !== entry.environment || (itemNow && entry.target && itemNow !== entry.target)) {
+    const here = envNow ? `${envNow === "production" ? "prod" : envNow}${itemNow ? ` Warehouse ${itemNow}` : ""}` : "not set";
+    return refusal(`change ${entry.id} was on the ${entry.environment} Warehouse ${entry.target || "(unnamed)"} and this coop's Warehouse target is ${here}, so the undo would land elsewhere; open coop in the folder whose project file names that target`);
+  }
+  const texts = liveDefinitionTexts(store, entry);
+  if (!texts.length || texts.every((t) => t.before === null)) return refusal(`the saved definitions of change ${entry.id} are gone (removed by the cleanup?)`);
+  const now = await captureDefinitions({ cwd: ctx.cwd, objects: texts.map((t) => ({ name: t.name, kind: t.kind })), environment: entry.environment, timeoutMs: captureBudgetMs() });
+  const currentOf = (name: string): string | null => {
+    if (!now.ok) return null;
+    const d = now.definitions.find((x) => plainName(x.name) === plainName(name));
+    return !d || d.exists === null ? null : d.exists === false ? "absent" : d.definition;
+  };
+  const plan = undoPlan(texts.map((t) => ({ ...t, current: currentOf(t.name) })));
+  const script = undoScript(plan);
+  if (!plan.steps.length && !plan.manual.length) { say(`Change history: the objects of change ${entry.id} are already as they were before it; nothing to undo.`); return; }
+  const lines: string[] = [`Undo live change ${entry.id} (${String(entry.ts).replace("T", " ").slice(0, 16)}, ${entry.class}${entry.objects?.length ? ` ${entry.objects.join(", ")}` : ""}) on the ${entry.environment} Warehouse ${entry.target}.`];
+  if (!now.ok) lines.push(`Coop could not read the objects as they are now (${now.reason}), so it cannot tell whether they changed again since.`);
+  if (plan.stale.length) lines.push(`CHANGED AGAIN SINCE: ${plan.stale.join(", ")} no longer match how change ${entry.id} left them; the undo overwrites those later changes too.`);
+  if (plan.diff) lines.push(cardDiff(plan.diff));
+  for (const s of plan.skipped) lines.push(`${s.object}: ${s.note}.`);
+  if (plan.manual.length) lines.push("MANUAL (shown, not run):", ...plan.manual.map((m) => `  ${m.object}: ${m.note}`));
+  if (plan.steps.length) lines.push(`The undo script (${plan.steps.length} statement(s)${plan.steps.some((s) => s.destructive) ? "; a DROP among them asks again" : ""}):`, promptBlock(script), ...plan.steps.filter((s) => s.note).map((s) => `  ${s.object}: ${s.note}`));
+  lines.push(plan.steps.length
+    ? "Coop runs it through the Warehouse SQL tool with the usual approvals. Definitions only: row data is never restored. Undo it?"
+    : "Every step is manual, so nothing would run. Close this to keep the before-definitions shown above.");
+  const stale = plan.stale.length > 0;
+  const refused = await session.ask(ctx, {
+    kind: "change-history", tool: "history", label: `undo live change ${entry.id}`, detail: `${entry.id}:undo${stale ? ":stale" : ""}${plan.steps.length ? "" : ":manual-only"}`,
+    title: stale ? "coop change history: undo over later changes?" : "coop change history: undo a live change",
+    question: lines.join("\n"),
+    headless: "coop change history: an undo needs your approval, which is unavailable in headless mode.",
+    declined: `coop change history: change ${entry.id} left as it is (you declined).`,
+  });
+  if (refused) { say(refused.reason); return; }
+  if (!plan.steps.length) { say(`Change history: change ${entry.id} has manual steps only; nothing was sent.`); return; }
+  // From here the script is an ordinary write request: the guardrails decide it.
+  session.pendingLiveRestore = { of: entry.id, key: scriptKey(script), until: Date.now() + 15 * 60_000 };
+  try { (pi as any).sendUserMessage(undoRequestText(entry, script, plan.manual.length)); } catch (error) {
+    session.pendingLiveRestore = null;
+    return refusal(`could not hand the undo of change ${entry.id} to coop (${String((error as any)?.message || error).slice(0, 120)}); nothing ran`);
+  }
+  say(`Change history: asked coop to run the undo of change ${entry.id} through the Warehouse SQL tool (the usual approvals apply); its row will read "undo of ${entry.id}".${plan.manual.length ? ` ${plan.manual.length} manual step(s) are not in it.` : ""}`);
+}
+
 /** /history (the person's, never the model's): the last 20 changes, and
  *  /history restore <id>, which always asks, backs the file up first and records
- *  its own line (restore-approved). A file's history lives in its own
+ *  its own line (restore-approved); for a live dev/test change with saved
+ *  before-definitions it is the undo above. A file's history lives in its own
  *  repository's store; both take a repository folder (`/history list <repo>`,
  *  `/history restore <id> <repo>`), and without one they cover the session's
  *  repository and every repository directly inside its folder. */
 function registerHistoryCommand(pi: ExtensionAPI, session: Session, history: HistoryRecorder): void {
   pi.registerCommand("history", {
-    description: "Change history: coop's last 20 edits here (/history list [repo]; /history restore <id> [repo] puts a file back, with approval and a backup)",
+    description: "Change history: coop's last 20 edits here (/history list [repo]; /history restore <id> [repo] puts a file back, or undoes a dev live change's definitions, with approval)",
     handler: async (args: any, ctx: ExtensionContext) => {
       const words = (Array.isArray(args) ? args.join(" ") : String(args || "")).trim().split(/\s+/).filter(Boolean);
       const say = (message: string, level: "info" | "warning" = "info") => notifyQuiet(ctx, message, level);
@@ -4816,7 +4937,7 @@ function registerHistoryCommand(pi: ExtensionAPI, session: Session, history: His
           .sort((x: any, y: any) => String(y.ts).localeCompare(String(x.ts))).slice(0, 20);
         const where = stores.length === 1 ? stores[0].repoRoot : `${stores[0]?.repoRoot ?? ctx.cwd} and ${stores.length - 1} repositor${stores.length === 2 ? "y" : "ies"} inside it`;
         const live = entries.some((e: any) => e.kind === "live-sql") ? [liveRetentionText(configuredLiveRetentionDays())] : [];
-        say([`Change history for ${where} (newest first; /history restore <id> puts a file back):`, ...historyLines(entries), ...live].join("\n"));
+        say([`Change history for ${where} (newest first; /history restore <id> puts a file back, or undoes a live change's definitions):`, ...historyLines(entries), ...live].join("\n"));
         return;
       }
       if (words[0] !== "restore" || words.length < 2) { say("Usage: /history [list [repo]] | /history restore <id> [repo]", "warning"); return; }
@@ -4828,7 +4949,10 @@ function registerHistoryCommand(pi: ExtensionAPI, session: Session, history: His
       if (!found.length) return refusal(`no change ${words[1]} in this repository's history (/history lists them)`);
       if (found.length > 1) return refusal(`change ${words[1]} is in more than one repository's history; name it: /history restore ${words[1]} <repo folder>`);
       const { repoRoot, store, entry } = found[0];
-      // A live SQL row (or any row that is not a file edit) is refused before its target is read as a path.
+      // A live SQL row with saved before-definitions is undone through the governed
+      // Warehouse SQL path; any other row that is not a file edit is refused before
+      // its target is read as a path.
+      if (entry.kind === "live-sql") return undoLiveChange(pi, session, ctx, store, entry, say);
       if (entry.kind !== "file") return refusal(notRestorable(entry));
       const file = realPath(resolve(repoRoot, String(entry.target || "")));
       const rel = relative(repoRoot, file);
@@ -4950,7 +5074,9 @@ export default function coopGuardrails(pi: ExtensionAPI) {
       session.callLabel = "";
       const decision = await enforce({ event, ctx, tool: String(event?.toolName ?? ""), command: "" }, session);
       if (decision.action === "block") return { block: true, reason: decision.reason };
-      if (history.on) history.call(event, ctx);
+      // The decision above is final; this only records (and, for a dev/test live
+      // write, reads the before-definitions first, bounded and fail open).
+      if (history.on) await history.call(event, ctx);
       return undefined;
     } catch {
       // An approval/policy failure is not permission. Never forward exception text:

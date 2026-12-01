@@ -229,6 +229,8 @@ echo "→ change history (CW2): the store, real writes through the guardrails, r
 COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history.test.mjs"
 echo "→ change history (CW2): live SQL writes recorded through the guardrails, their day folders and 30-day retention"
 COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history-live.test.mjs"
+echo "→ dev safety net: before-definitions captured ahead of dev/test live writes (fail open), the undo script, /history restore through the governed path, the nudge"
+COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history-undo.test.mjs"
 echo "→ change history (CW2) off: no history code on the tool path (the store module stubbed and counted)"
 # The guardrails with lib/action-history.mjs left as an import, two folders down,
 # so it resolves to the counting stub the test writes at history-stub/lib/.
@@ -358,6 +360,8 @@ node "$ROOT/tests/pilock.test.mjs"
 bash "$ROOT/tests/mcp-config.test.sh"
 python3 "$ROOT/tests/sql-query.test.py"
 python3 "$ROOT/tests/sql-impact.test.py"
+echo "→ dev safety net: the before-definition reader (lib/sql_definitions.py) runs fixed catalog reads with bound names, dev/test only"
+python3 "$ROOT/tests/sql-definitions.test.py"
 echo "→ committed dev catalog snapshot (SQ9: one file per object, manifest, staleness, never production)"
 python3 "$ROOT/tests/catalog-snapshot.test.py"
 echo "→ lineage docs from the live dev database (dev targets only, token in the child's environment, fresh snapshots never connect)"
