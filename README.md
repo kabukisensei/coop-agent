@@ -735,11 +735,38 @@ and blocked calls are not recorded. In the Changes pane's History view a live ro
 opens as a diff in the same viewer as a file: against the earlier live change to
 the same objects when there is one (a line says which), otherwise as all new.
 With Diff review comments on, you can comment on its lines and send the comments
-to coop like any diff's. It has a Copy button and no Restore: coop cannot undo a
-live change. `/history` lists the same rows. Live SQL rows are kept for 30 days
-(or `cleanup.days` when that is shorter), then their day folders are removed at
-session start and by the daily cleanup. The guardrails audit log still never
-holds SQL text.
+to coop like any diff's. It has a Copy button. `/history` lists the same rows.
+Live SQL rows are kept for 30 days (or `cleanup.days` when that is shorter), then
+their day folders are removed at session start and by the daily cleanup. The
+guardrails audit log still never holds SQL text.
+
+**Dev safety net (definitions only).** Before a dev or test write that creates,
+alters or drops a view, procedure, function, trigger or table runs, coop reads
+each named object's current definition (the catalog text for a module; a
+snapshot-shaped `CREATE TABLE` for a table's columns) with the same read-only
+helper and identity rules as any governed read, bounded (8 seconds in all by
+default, `history.capture_seconds` in `~/.coop/config` sets 1 to 120; at most
+25 objects) and fail open: if the read cannot run or times out, the write still
+goes ahead and the row says `before not captured: <why>`. An object that does
+not exist yet is recorded as "did not exist". After the write coop reads the
+definitions again and tells you once where to review it: `Live SQL dev write
+recorded (change <id>): review it in the Changes pane (History) or Open in
+editor for SSMS; undo: /history restore <id> (definitions only)`. Such a row
+has Restore in the History view and `/history restore <id>` works on it: coop
+builds the undo (`CREATE OR ALTER` with the before-definition for a changed
+module; `DROP` for an object that did not exist before, which asks as any drop
+does; for a table, a dropped column added back nullable and a column the write
+added dropped, while a changed type or nullability, an identity column and
+anything coop cannot read back are MANUAL, shown with the before-definition and
+never run), shows the diff, says when the object changed again since (its
+current definition differs from how the change left it), and only after you
+approve asks coop to run the script through the Warehouse SQL tool, where the
+usual approvals apply. The write it makes is recorded as the undo of that
+change and can itself be undone. Row data is never saved and never restored;
+INSERT, UPDATE, DELETE, MERGE and EXEC rows have no undo. Production and
+unknown targets are never read. The before-definitions live in the row's own
+day folder under the same rules as everything else in the history (local,
+never pushed, secret-looking text withheld).
 
 ---
 

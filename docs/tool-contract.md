@@ -1168,6 +1168,40 @@ entry the call's `environment` field names (`dev`, `test` or `prod`, or
 read as its environment, so a named `prod` is production). When the file declares
 two or more targets, coop names them for the agent once per session.
 
+### Dev safety net: before-definitions and undo (`lib/sql_definitions.py`, `lib/live-definitions.mjs`)
+
+Change history's live rows carry, for a dev or test write that creates, alters or
+drops a view, procedure, function, trigger or table, each object's definition
+before and after the write, and `/history restore <id>` undoes the definitions
+(never row data). The reader is `lib/sql_definitions.py`, a stdin/stdout helper
+in the shape of `lib/sql_query.py`: `{"objects": [{"name", "kind"}], "environment":
+"dev"|"test"|null}` in, `{"ok", "state", "target", "definitions": [{"name",
+"exists", "kind", "definition", "note"}]}` out. It resolves the target through
+`sql_query.open_connection` (the contract's ready `sql_targets` entry the
+environment names, or the legacy managed Fabric endpoint; the same tenant-pinned
+token and driver rules), refuses a target that is not dev or test before any
+read (`target_not_dev_or_test`), and runs only fixed catalog `SELECT`s with bound
+names: `sys.objects` joined to `sys.sql_modules` for a module's text (the text
+the catalog snapshot writes), `INFORMATION_SCHEMA.COLUMNS` for a table, rendered
+as the snapshot-shaped `CREATE TABLE` (`[name] type [IDENTITY(1,1)] NULL|NOT
+NULL`, one column per line; a target without `COLUMNPROPERTY` gets the same
+without identity). At most 25 objects, 8 s query timeout, definitions over 1 MB
+withheld with a note; a definition the principal may not view is `exists: true`
+with `definition: null`. No row data, credential, connection string or server
+name is in the answer. `lib/live-definitions.mjs` runs it from the guardrails
+with the Fabric Python found in the same places as `fabric_sql_query`
+(`COOP_FABRIC_PYTHON`, the `ms-fabric-cli` pipx venv, then
+`Get-CoopFabricPython`, whose answer is kept for ten minutes either way so a
+machine without it pays no PowerShell start per write), under the capture
+budget (`history.capture_seconds`, default 8), and fails open. The same module
+builds the undo (`undoPlan`, `undoScript`): `CREATE OR ALTER` from a module's
+before text, `DROP <kind>` for an object that did not exist before, column-level
+`ALTER TABLE ... ADD <col> <type> NULL` and `DROP COLUMN` for tables, and
+MANUAL for anything that could lose data that existed before. The script is run
+by coop through the Warehouse SQL MCP (`execute_query`) after the person
+approves it in the restore card, so it meets the same guardrails as any write;
+`docs/guardrails-reference.md` has the row fields and the approval flow.
+
 ### Microsoft skills catalog
 
 Official Microsoft skills resolve from `config/microsoft-skills.json` into

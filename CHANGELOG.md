@@ -5,6 +5,41 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **Dev safety net: before-definitions and undo for live dev and test SQL writes.**
+  Before a dev or test write that creates, alters or drops a view, procedure,
+  function, trigger or table runs, coop reads each named object's current
+  definition (the catalog text for a module, a snapshot-shaped `CREATE TABLE` for a
+  table's columns) with a new read-only helper, `lib/sql_definitions.py`, under the
+  same target and identity rules as any governed read: bounded (8 seconds in all by
+  default, `history.capture_seconds` in `~/.coop/config` sets 1 to 120; at most 25
+  objects), fail open (a read that cannot run or times out leaves `before not
+  captured: <why>` on the row and the write goes ahead), never for production,
+  unknown or another MCP server's target, and never for INSERT, UPDATE, DELETE,
+  MERGE or EXEC. The definitions are saved in the live row's own day folder, keyed
+  by object, under the history's existing rules (local, never pushed, secret-looking
+  text withheld, 30-day retention), and the after-definitions are read once the
+  write is done. Such a row has Restore in the Changes pane's History view and
+  `/history restore <id>` works on it: coop builds the undo (`CREATE OR ALTER` with
+  the before-definition for a changed module; `DROP` for an object that did not
+  exist before, which asks as any drop does; for a table, a dropped column added
+  back nullable and a column the write added dropped, with a changed type or
+  nullability, an identity column and anything unreadable shown as MANUAL and never
+  run), shows the diff, warns when an object changed again since the write, and
+  only after you approve asks coop to run the script through the Warehouse SQL
+  tool, where the usual approvals apply. The write it makes is recorded as the undo
+  of that change and can itself be undone. Row data is never saved and never
+  restored. After every dev or test write that ran, one notice says where to review
+  it (the Changes pane's History view, or Open in editor for SSMS) and how to undo
+  it.
+
+### Changed
+- **Change history** live rows say whether they can be undone: `(undo: /history
+  restore <id>; definitions only)` or why not; the History view's live rows and
+  `/history` no longer say "coop cannot undo a live change" for definition
+  changes. Change history stays on by default (since 0.43.1), and the dev write
+  path itself is unchanged.
+
 ## [0.45.0] — 2026-12-01
 
 ### Fixed
