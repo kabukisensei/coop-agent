@@ -4763,8 +4763,9 @@ class HistoryRecorder {
   }
   /** Once the call is allowed and before it runs. Asynchronous only for a dev/test
    *  live write that defines objects: their before-definitions are read first
-   *  (bounded, fail open); every other call is noted without waiting. */
-  async call(event: any, ctx: ExtensionContext): Promise<void> {
+   *  (bounded, fail open; a stopped turn ends the read at once); every other call
+   *  is noted without waiting. */
+  async call(event: any, ctx: ExtensionContext, signal?: AbortSignal): Promise<void> {
     try {
       const id = String(event?.toolCallId || "");
       const tool = String(event?.toolName || "");
@@ -4792,7 +4793,7 @@ class HistoryRecorder {
         // Dev safety net: the before-definitions, read now, within the budget. A
         // read that fails or times out leaves the reason; the write goes ahead.
         if ((live.environment === "dev" || live.environment === "test") && defines.objects.length) {
-          const got = await captureDefinitions({ cwd: ctx.cwd, objects: defines.objects, environment: live.environment, target: live.target, timeoutMs: captureBudgetMs() });
+          const got = await captureDefinitions({ cwd: ctx.cwd, objects: defines.objects, environment: live.environment, target: live.target, timeoutMs: captureBudgetMs(), signal });
           if (got.ok) {
             item.definitions = got.definitions.map((d) => ({ name: d.name, kind: d.kind, before: d.exists === false ? "absent" : d.definition, after: null, note: d.note }));
             if (defines.more) item.capture = `${defines.more} object(s) past the cap of ${MAX_CAPTURE_OBJECTS} not captured`;
@@ -5104,8 +5105,10 @@ export default function coopGuardrails(pi: ExtensionAPI) {
       const decision = await enforce({ event, ctx, tool: String(event?.toolName ?? ""), command: "" }, session);
       if (decision.action === "block") return { block: true, reason: decision.reason };
       // The decision above is final; this only records (and, for a dev/test live
-      // write, reads the before-definitions first, bounded and fail open).
-      if (history.on) await history.call(event, ctx);
+      // write, reads the before-definitions first, bounded and fail open). A turn
+      // stopped during that read blocks the call as one stopped before the check.
+      if (history.on) await history.call(event, ctx, signal);
+      if (signal?.aborted) return { block: true, reason: CALL_CANCELLED };
       return undefined;
     } catch {
       // An approval/policy failure is not permission. Never forward exception text:

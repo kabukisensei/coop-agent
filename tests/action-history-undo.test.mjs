@@ -129,9 +129,9 @@ test("a dev ALTER VIEW saves the before- and after-definitions, keyed by object,
   assert.match(e.definitions["dbo.vCustomer"].after, /^[0-9a-f]{64}$/);
   const texts = lib.liveDefinitionTexts(store(), e);
   assert.deepEqual(texts.map((t) => [t.name, t.kind, t.before, t.after]), [["dbo.vCustomer", "view", V1, V2]]);
-  // Two reads, both with only the object's name and kind and the environment: nothing else leaves coop.
+  // Two reads, both with only the object's name and kind, the environment and the budget: nothing else leaves coop.
   assert.equal(reader.calls.length, 2);
-  for (const c of reader.calls) assert.deepEqual(c.payload, { objects: [{ name: "dbo.vCustomer", kind: "view" }], environment: "dev" });
+  for (const c of reader.calls) assert.deepEqual(c.payload, { objects: [{ name: "dbo.vCustomer", kind: "view" }], environment: "dev", timeout_seconds: 8 });
   assert.equal(lib.notRestorable(e), "");
   assert.match(lib.historyLines([e])[0], new RegExp(`\\(undo: /history restore ${e.id}; definitions only\\)`));
   // The before read happened BEFORE the write ran (the first call saw V1).
@@ -164,6 +164,52 @@ test("capture fail-open: a reader that hangs past the budget, fails or has no Py
     assert.match(lib.notRestorable(e), /cannot undo a live database change to row data.*before not captured/);
     assert.match(lib.historyLines([e])[0], /\(coop cannot undo a live change; before not captured: /);
   }
+});
+
+test("the capture budget is the helper's query timeout too, and a turn stopped during the read ends it at once and blocks the call (review SN #12)", async () => {
+  reset();
+  // history.capture_seconds 30: the helper is asked for a 30 s query timeout, not the 8 s default.
+  setConfig({ features: { history: true }, history: { capture_seconds: 30 } });
+  const reader = fakeReader({ "dbo.vcustomer": V1 });
+  cg.definitionReader.run = reader.run;
+  const g = load({ pick: "session" });
+  await g.start();
+  await g.sql("ALTER VIEW dbo.vCustomer AS SELECT 2 AS a");
+  await cg.historySettled();
+  assert.equal(reader.calls[0].payload.timeout_seconds, 30);
+  assert.equal(reader.calls[0].opts.timeoutMs, 30_000);
+  assert.equal((await ld.captureDefinitions({ objects: [{ name: "dbo.v", kind: "view" }], environment: "dev", timeoutMs: 1500, run: async (p) => ({ ok: true, state: "ok", definitions: [], budget: p.timeout_seconds }) })).ok, true);
+  const seen = [];
+  await ld.captureDefinitions({ objects: [{ name: "dbo.v", kind: "view" }], environment: "dev", timeoutMs: 1500, run: async (p) => { seen.push(p.timeout_seconds); return { ok: true, state: "ok", definitions: [] }; } });
+  await ld.captureDefinitions({ objects: [{ name: "dbo.v", kind: "view" }], environment: "dev", timeoutMs: 500_000, run: async (p) => { seen.push(p.timeout_seconds); return { ok: true, state: "ok", definitions: [] }; } });
+  assert.deepEqual(seen, [2, 120], "whole seconds, rounded up, never over 120");
+  // The person stops the turn while the before read is under way: the read ends at once and the call is blocked as a stopped one.
+  reset();
+  cg.definitionReader.timeoutMs = 5000;
+  const hang = fakeReader({}, { mode: "hang" });
+  cg.definitionReader.run = hang.run;
+  const h = load({ pick: "session" });
+  await h.start();
+  const controller = new AbortController();
+  h.ctx.signal = controller.signal;
+  const toolCallId = "undo-abort";
+  const input = sqlCall("ALTER VIEW dbo.vCustomer AS SELECT 3 AS a");
+  const started = Date.now();
+  const pending = h.handlers.tool_call({ type: "tool_call", toolName: "mcp", toolCallId, input }, h.ctx);
+  await new Promise((done) => setTimeout(done, 50));
+  controller.abort();
+  const decision = await pending;
+  assert.ok(Date.now() - started < 3000, "the stop ends the wait, not the budget");
+  assert.equal(decision?.block, true);
+  assert.match(String(decision?.reason), /turn was stopped before this call was checked/);
+  assert.equal(hang.calls.length, 1);
+  cg.definitionReader.timeoutMs = null;
+  // A signal already stopped: the reader is not even asked.
+  const quiet = fakeReader({});
+  const stopped = new AbortController();
+  stopped.abort();
+  assert.deepEqual(await ld.captureDefinitions({ objects: [{ name: "dbo.v", kind: "view" }], environment: "dev", timeoutMs: 1000, signal: stopped.signal, run: quiet.run }), { ok: false, reason: "the turn was stopped" });
+  assert.equal(quiet.calls.length, 0);
 });
 
 test("not captured: production (blocked anyway), another MCP server's execute_query (unknown), row-data and EXEC statements, and reads", async () => {
@@ -666,7 +712,7 @@ test("no secrets or row data: a before-definition with a secret pattern is withh
   assert.ok(!everything.includes("hunter2"), "the secret is in no row and no blob");
   assert.ok(!everything.includes("Server=tcp"), "no connection string is stored");
   for (const c of reader.calls) {
-    assert.deepEqual(Object.keys(c.payload).sort(), ["environment", "objects"]);
+    assert.deepEqual(Object.keys(c.payload).sort(), ["environment", "objects", "timeout_seconds"]);
     for (const o of c.payload.objects) assert.deepEqual(Object.keys(o).sort(), ["kind", "name"]);
   }
   const texts = lib.liveDefinitionTexts(store(), e);

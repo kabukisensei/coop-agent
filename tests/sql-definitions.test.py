@@ -75,6 +75,11 @@ assert sd.execute(None)["state"] == "input_invalid"
 assert sd.execute({"objects": [{"name": "dbo.v"}], "extra": 1})["state"] == "input_invalid"
 assert sd.execute({"objects": [{"name": "dbo.v"}], "environment": "prod"})["state"] == "input_invalid"
 assert sd.execute({"objects": "dbo.v"})["state"] == "input_invalid"
+# The caller's capture budget is the query timeout too (review SN #12): 1 to 120 whole seconds.
+for bad in (0, 121, "8", 8.5, True):
+    assert sd.execute({"objects": [{"name": "dbo.v"}], "environment": "dev", "timeout_seconds": bad})["state"] == "input_invalid", bad
+assert sd._timeout_seconds(None) == sd.QUERY_TIMEOUT == 8
+assert sd._timeout_seconds(120) == 120 and sd._timeout_seconds(1) == 1
 
 
 # --- a fake connection: every statement is a catalog SELECT with bound names ---------
@@ -128,7 +133,7 @@ class FakeConnection:
         self.closed = True
 
 
-def run(catalog, names, target_env="dev", payload_env="dev", legacy_label=""):
+def run(catalog, names, target_env="dev", payload_env="dev", legacy_label="", **extra):
     """execute() over a fake connection: (answer, connection, what the resolver was asked).
     `seen["opened"]` lists each open_connection call, so a refusal shows none."""
     conn = FakeConnection(catalog)
@@ -150,7 +155,7 @@ def run(catalog, names, target_env="dev", payload_env="dev", legacy_label=""):
         mock.patch.object(sd, "_environment_arg", lambda cwd, env: env),
         mock.patch.object(sd, "_legacy_environment", lambda: legacy_label),
     ):
-        out = sd.execute({"objects": [{"name": n, "kind": "view"} for n in names], "environment": payload_env})
+        out = sd.execute({"objects": [{"name": n, "kind": "view"} for n in names], "environment": payload_env, **extra})
     return out, conn, seen
 
 
@@ -179,6 +184,8 @@ assert out["target"] == {"environment": "dev", "kind": "fabric_warehouse", "data
 assert conn.closed
 assert conn.timeout == sd.QUERY_TIMEOUT
 assert seen["environment"] == "dev", "the dev entry is named to the resolver"
+out_t, conn_t, _ = run({"[dbo].[v]": {"type": "V", "definition": "x"}}, ["dbo.v"], timeout_seconds=30)
+assert out_t["ok"] and conn_t.timeout == 30, "the budget the caller names is the query timeout"
 # Every statement is a SELECT over the catalog with the names bound, never inlined.
 for sql, params in conn.cursor_obj.statements:
     assert sql.startswith("SELECT "), sql

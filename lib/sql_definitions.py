@@ -12,7 +12,7 @@ endpoint's label on the legacy one-target path) before any token is minted or
 connection opened; an unknown or blank label is refused like production.
 
 stdin:  {"objects": [{"name": "dbo.vCustomer", "kind": "view"}, ...],
-         "environment": "dev" | "test" | null}
+         "environment": "dev" | "test" | null, "timeout_seconds": 1..120 (optional)}
 stdout: {"ok": true, "state": "ok", "target": {...},
          "definitions": [{"name": "dbo.vCustomer", "exists": true, "kind": "view",
                           "definition": "CREATE VIEW ..."},
@@ -46,7 +46,10 @@ import warehouse_mcp as wmcp
 
 MAX_OBJECTS = 25
 MAX_DEFINITION_CHARS = 1_000_000
+# The per-statement query timeout: the caller's capture budget (`timeout_seconds`,
+# the same 1 to 120 as history.capture_seconds), else 8 s.
 QUERY_TIMEOUT = 8
+MAX_TIMEOUT_SECONDS = 120
 
 # sys.objects.type -> the kind coop names.
 OBJECT_KINDS = {
@@ -244,11 +247,23 @@ def _legacy_environment() -> str:
     return label.strip().lower() if isinstance(label, str) else ""
 
 
+def _timeout_seconds(raw: Any) -> int | None:
+    """The per-statement query timeout the caller asks for (its capture budget,
+    1 to MAX_TIMEOUT_SECONDS), QUERY_TIMEOUT when absent, None when invalid."""
+    if raw is None:
+        return QUERY_TIMEOUT
+    value = _int(raw)
+    return value if value is not None and 1 <= value <= MAX_TIMEOUT_SECONDS else None
+
+
 def execute(payload: Any, *, cwd: Path | None = None) -> dict[str, Any]:
-    if not isinstance(payload, dict) or set(payload) - {"objects", "environment"}:
+    if not isinstance(payload, dict) or set(payload) - {"objects", "environment", "timeout_seconds"}:
         return sql_query.result("input_invalid")
     environment = payload.get("environment")
     if environment is not None and environment not in ("dev", "test"):
+        return sql_query.result("input_invalid")
+    timeout = _timeout_seconds(payload.get("timeout_seconds"))
+    if timeout is None:
         return sql_query.result("input_invalid")
     objects = parse_objects(payload.get("objects"))
     if objects is None:
@@ -271,7 +286,7 @@ def execute(payload: Any, *, cwd: Path | None = None) -> dict[str, Any]:
         # The connection resolved the target again: it must be the one checked above.
         if connected.summary() != target.summary():
             return sql_query.result("target_mismatch")
-        connection.timeout = QUERY_TIMEOUT
+        connection.timeout = timeout
         cursor = connection.cursor()
         definitions = []
         for display, schema, name in objects:
