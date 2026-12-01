@@ -24,6 +24,8 @@ const { mountChanges, historyOn, commentsOn, restorePrompt, historyRegisteredIn 
 
 let n = 0;
 let failed = 0;
+/** The new-side lines the diff viewer draws, as text. */
+const diffLines = (box) => box.querySelectorAll("[data-line]").map((r) => (r.querySelector(".diff-text") || r).textContent);
 // Each check reports on its own, so one failure does not hide the next.
 const check = async (name, fn) => {
   try { await fn(); n++; console.log(`  ✓ ${name}`); } catch (error) { failed++; console.log(`  ✗ ${name}\n    ${String(error && error.message || error).split("\n")[0]}`); }
@@ -247,7 +249,8 @@ await check("a live SQL row: labelled Live SQL with environment, class, objects 
   // The newest (the live row) is selected: its statement, a Copy, no Restore.
   assert.equal(box.querySelector(".change-restore"), null);
   assert.match(box.querySelector(".change-head").textContent, /coop cannot undo a live change/i);
-  assert.equal(box.querySelector(".live-statement").textContent, sql, "the statement as stored, CRLF kept");
+  assert.deepEqual(diffLines(box), ["UPDATE dbo.Customer", "SET a = 1;"], "the statement as an all-new diff in the file diff viewer");
+  assert.match(box.querySelector(".live-compared").textContent, /^first recorded live change to these objects$/);
   dom.click(box.querySelector(".change-copy"));
   await dom.settle();
   assert.deepEqual(copied, [sql]);
@@ -257,7 +260,7 @@ await check("a live SQL row: labelled Live SQL with environment, class, objects 
 
 // --- Round 2 (Neon's review) ------------------------------------------------------
 /** A repository with live rows, and the pane mounted on its History view. */
-async function mountLive(name, rows, extra = {}) {
+async function mountLive(name, rows, extra = {}, opts = {}) {
   const r = join(root, name);
   mkdirSync(r, { recursive: true });
   spawnSync("git", ["init", "-q", r]);
@@ -274,26 +277,28 @@ async function mountLive(name, rows, extra = {}) {
     copy: async () => ({ success: true }),
     ...extra,
   };
-  mountChanges(box, {}, { coop, cwd: () => r, setPrompt: () => {}, getPrompt: () => "", commentsOn: () => true, historyOn: () => true, historyRegistered: () => true });
+  const prompts = [];
+  const comments = { on: opts.comments !== false };
+  const api = mountChanges(box, {}, { coop, cwd: () => r, setPrompt: (t) => prompts.push(t), getPrompt: () => "", commentsOn: () => comments.on, historyOn: () => true, historyRegistered: () => true });
   await dom.settle();
   dom.click(box.querySelector(".change-views").querySelectorAll("button")[1]);
   await dom.settle();
-  return { box, dom };
+  return { box, dom, api, prompts, comments, repo: r };
 }
 const byTitle = (box, title) => box.querySelectorAll("button").find((b) => b.getAttribute("title") === title);
 
-await check("typing in Find or switching Side by side never blanks an open live SQL statement; the diff toolbar is hidden for it", async () => {
+await check("typing in Find or switching Side by side never blanks an open live SQL statement; the diff toolbar works on it", async () => {
   const sql = "UPDATE dbo.T SET a = 1;";
   const { box, dom } = await mountLive("live-toolbar", [{ sql }]);
-  assert.equal(box.querySelector(".live-statement").textContent, sql);
+  assert.deepEqual(diffLines(box), [sql]);
   const search = box.querySelectorAll("input").find((i) => i.getAttribute("type") === "search");
-  assert.equal(search.parentNode.hidden, true, "the find / Side by side toolbar is hidden");
+  assert.notEqual(search.parentNode.hidden, true, "the find / Side by side toolbar is there, as for a file diff");
   search.value = "dbo";
   dom.fire(search, "input");
   dom.click(byTitle(box, "Show the diff as one column or side by side"));
   await dom.settle();
-  assert.ok(box.querySelector(".live-statement"), "the statement is still shown");
-  assert.equal(box.querySelector(".live-statement").textContent, sql);
+  assert.ok(box.querySelector("[data-line]"), "the statement is still shown");
+  assert.match(box.querySelector(".change-diff").textContent, /UPDATE dbo\.T SET a = 1;/);
 });
 
 await check("Copy says Copy failed when the copy is refused, and a second click does not leave the first reset timer running", async () => {
@@ -324,14 +329,61 @@ await check("HTML-like characters in a statement and its objects stay text; excl
   const rows = box.querySelectorAll(".history-row");
   assert.match(rows[0].textContent, /\[dbo\]\.\[<img src=x onerror=alert\(1\)>\]/);
   assert.equal(box.querySelectorAll("img").length + box.querySelectorAll("script").length, 0, "no element made from the text");
-  assert.equal(box.querySelector(".live-statement").textContent, sql);
+  assert.deepEqual(diffLines(box), [sql]);
   assert.match(rows[1].textContent, /error$/);
   dom.click(rows[1]);
   await dom.settle();
-  assert.equal(box.querySelector(".live-statement"), null);
+  assert.equal(box.querySelector("[data-line]"), null);
   assert.match(box.querySelector(".change-diff").textContent, /statement was not kept \(secret-looking text\)/);
   assert.equal(box.querySelector(".change-copy"), null, "nothing to copy");
   assert.ok(!box.textContent.includes("Sup3r"));
+});
+
+// --- Round 3: a live SQL row is a diff of its statement and takes review comments --
+
+await check("a live ALTER shows as a diff against the earlier live change to the same object, with a line saying so", async () => {
+  const v1 = "CREATE VIEW dbo.vCustomer AS\r\nSELECT CustomerKey, Name\r\nFROM stg.Customer\r\nWHERE Status <> 'Retired';\r\n";
+  const v2 = "ALTER VIEW [dbo].[vCustomer] AS\r\nSELECT CustomerKey, Name, Email\r\nFROM stg.Customer\r\nWHERE Status <> 'Retired';\r\n";
+  const { box, dom } = await mountLive("live-compare", [{ sql: v1, statementClass: "CREATE", objects: ["dbo.vCustomer"] }, { sql: v2, statementClass: "ALTER", objects: ["[dbo].[vCustomer]"] }]);
+  assert.match(box.querySelector(".live-compared").textContent, /^compared with the earlier live change on \[dbo\]\.\[vCustomer\] at \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(change [0-9a-f]{8}\)$/);
+  assert.match(box.querySelector(".change-head").textContent, /Live SQL · dev · ALTER \[dbo\]\.\[vCustomer\] on DevWH/);
+  const removed = box.querySelectorAll("[data-old-line]").map((r) => r.textContent).join("\n");
+  assert.match(removed, /CREATE VIEW dbo\.vCustomer AS/);
+  assert.match(removed, /SELECT CustomerKey, Name$/m);
+  assert.ok(diffLines(box).includes("SELECT CustomerKey, Name, Email"));
+  assert.ok(diffLines(box).includes("WHERE Status <> 'Retired';"), "context lines are drawn as in a file diff");
+  assert.equal(box.querySelector(".change-restore"), null, "still no Restore");
+  assert.ok(box.querySelector(".change-copy"));
+});
+
+await check("comments on a live SQL row: added like a file diff's, sent naming the live change, kept through a refresh", async () => {
+  const { box, dom, api, prompts } = await mountLive("live-comment", [{ sql: "ALTER VIEW dbo.vCustomer AS\nSELECT CustomerKey,\n  Name\nFROM stg.Customer;", statementClass: "ALTER", objects: ["dbo.vCustomer"] }]);
+  const id = (box.querySelector(".change-head").textContent.match(/change ([0-9a-f]{8})/) || [])[1];
+  assert.ok(id);
+  dom.click(box.querySelector('[data-line="3"]'));
+  const form = box.querySelector(".review-form");
+  assert.ok(form, "a click on a statement line opens the comment form");
+  form.querySelector("input").value = "use the display name";
+  dom.click(form.querySelector(".primary"));
+  assert.equal(box.querySelectorAll(".review-marker").length, 1);
+  api.refresh();
+  await dom.settle();
+  assert.equal(box.querySelectorAll(".review-marker").length, 1, "the comment survives a refresh (keyed by the history entry id)");
+  dom.click(box.querySelector(".review-bar").querySelector(".primary"));
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0], `Review comments on the Changes pane (repo live-comment):\n1. live SQL change ${id} (dev ALTER dbo.vCustomer on DevWH) line 3 (new) \`Name\`: use the display name\nRevise under the usual rules; answer each by number.`);
+});
+
+await check("comments off: a live SQL row is just a diff (no comment form, no Fix this line); turning them on applies at once", async () => {
+  const { box, dom, comments } = await mountLive("live-nocomment", [{ sql: "UPDATE dbo.T SET a = 1;" }], {}, { comments: false });
+  assert.deepEqual(diffLines(box), ["UPDATE dbo.T SET a = 1;"]);
+  dom.click(box.querySelector('[data-line="1"]'));
+  assert.equal(box.querySelector(".fix-line"), null);
+  assert.equal(box.querySelector(".review-bar"), null);
+  comments.on = true;
+  dom.window.dispatchEvent(new CustomEvent("coop:features"));
+  dom.click(box.querySelector('[data-line="1"]'));
+  assert.ok(box.querySelector(".review-form"), "turned on in Settings: it applies at once");
 });
 
 if (failed) { console.log(`  ✗ ${failed} change history pane test(s) FAILED`); process.exit(1); }

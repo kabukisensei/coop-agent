@@ -2,8 +2,10 @@
 // this repository's recorded changes and one change's diff, read-only, from the
 // store lib/action-history.mjs keeps under <profile dir>/history. Nothing here
 // writes; Restore in the pane only fills the prompt with /history restore <id>.
-import { configuredLiveRetentionDays, entryDiff, findEntry, liveRetentionText, liveStatement, readEntries, storeFor } from "../../lib/action-history.mjs";
+import { configuredLiveRetentionDays, earlierLiveChange, entryDiff, findEntry, liveRetentionText, liveStatement, readEntries, storeFor } from "../../lib/action-history.mjs";
 import { configPath } from "../../lib/paths.mjs";
+import { unifiedDiff } from "../../lib/text-diff.mjs";
+import { LIMITS } from "./changes.mjs";
 
 export const HISTORY_ROWS = 200;
 const OFF = "Change history is off for this client (Settings, Features).";
@@ -26,6 +28,29 @@ export function historyRows(dir, { on, env = process.env, limit = HISTORY_ROWS }
   return { success: true, data: { repoRoot, entries, liveNote } };
 }
 
+const when = (ts) => String(ts || "").replace("T", " ").slice(0, 16);
+
+/**
+ * A live SQL row as a diff of its statement: against the newest earlier live
+ * change to the same objects (what changed), else all added (the first one coop
+ * recorded). `compared` says which in one line. Past the file diffs' limits (a new
+ * file over LIMITS.newFileBytes, a diff over LIMITS.diffBytes) it is tooLarge, as
+ * a file's would be; the statement itself still comes back for Copy.
+ */
+export function liveDiff(store, entry, statement) {
+  const earlier = earlierLiveChange(store, entry);
+  const objects = (entry.objects || []).join(", ");
+  const before = earlier ? liveStatement(store, earlier) : null;
+  let compared = "first recorded live change to these objects";
+  if (earlier && before !== null) compared = `compared with the earlier live change on ${objects} at ${when(earlier.ts)} (change ${earlier.id})`;
+  else if (earlier) compared = `the earlier live change on ${objects} at ${when(earlier.ts)} (change ${earlier.id}) is no longer kept, so the whole statement shows as new`;
+  const against = before === null ? "" : earlier.id;
+  if (before === null && Buffer.byteLength(statement, "utf8") > LIMITS.newFileBytes) return { diff: "", tooLarge: true, compared, against };
+  const diff = unifiedDiff(before === null ? "" : before, statement);
+  if (Buffer.byteLength(diff, "utf8") > LIMITS.diffBytes) return { diff: "", tooLarge: true, compared, against };
+  return { diff, compared: diff ? compared : `${compared}: no lines changed`, against };
+}
+
 /** One change's diff: { success, data: { diff } } or { success, data: { error } } for a change with none. */
 export function historyDiff(dir, id, { on, env = process.env } = {}) {
   if (!on) return { success: false, error: OFF };
@@ -36,7 +61,7 @@ export function historyDiff(dir, id, { on, env = process.env } = {}) {
     if (entry.excluded) return { success: true, data: { live: true, error: `Its statement was not kept (${entry.excluded}). Coop cannot undo a live change.` } };
     const statement = liveStatement(store, entry);
     if (statement === null) return { success: true, data: { live: true, error: "Its statement is gone (removed by the cleanup?). Coop cannot undo a live change." } };
-    return { success: true, data: { live: true, statement } };
+    return { success: true, data: { live: true, statement, ...liveDiff(store, entry, statement) } };
   }
   if (entry.kind !== "file") return { success: true, data: { error: "Not a file edit (a live change or a command), so there is no diff here and it is not restorable here." } };
   if (entry.excluded) return { success: true, data: { error: `Its content was not kept (${entry.excluded}), so there is no diff to show.` } };

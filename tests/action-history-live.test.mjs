@@ -240,7 +240,7 @@ test("history off: a live write records nothing and no live cleanup runs", async
   assert.equal(existsSync(old), false);
 });
 
-test("/history lists live rows with the retention line once; the window's read path shows the statement, no diff, no restore", async () => {
+test("/history lists live rows with the retention line once; the window's read path shows the statement as a diff, no restore", async () => {
   reset(); setSwitch(true); managed("dev");
   const g = load();
   await g.start();
@@ -265,7 +265,7 @@ test("/history lists live rows with the retention line once; the window's read p
   assert.equal(rows.data.liveNote, "Live SQL rows are kept for 30 days.");
   const d = view.historyDiff(repo, live.id, { on: true });
   assert.equal(d.data.statement, "MERGE INTO dbo.M AS t USING dbo.S AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = s.a;");
-  assert.equal(d.data.diff, undefined);
+  assert.equal(d.data.diff, "@@ -0,0 +1,1 @@\n+MERGE INTO dbo.M AS t USING dbo.S AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = s.a;", "the first change to dbo.M: all new");
   assert.equal(lib.entryDiff(store(), lib.findEntry(store(), live.id)), null);
   // /history restore refuses it.
   await g.commands.history.handler(`restore ${live.id}`, g.ctx);
@@ -637,6 +637,64 @@ test("a statement over the cap with secret-looking text past the cut is excluded
   assert.equal(existsSync(join(store(), "live", e.day, "blobs")), false, "no blob was written");
   assert.ok(!logText(e).includes("hunter2"));
   assert.match(lib.historyLines([e])[0], /statement not kept: secret-looking text/);
+});
+
+test("a live row is a diff: against the newest earlier live change to the same objects, else all new", async () => {
+  reset(); setSwitch(true);
+  let t = Date.now() - 60_000;
+  const rec = (statementClass, objects, sql, extra = {}) => lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", target: "DevWH", statementClass, objects, sql, now: new Date(t += 1000), ...extra });
+  const v1 = longDefinition();
+  const first = await rec("CREATE", ["dbo.vCustomer"], v1);
+  await rec("UPDATE", ["dbo.vCustomer"], "UPDATE dbo.vCustomer SET a = 1"); // not a definition: skipped
+  await rec("ALTER", ["dbo.vOther"], "ALTER VIEW dbo.vOther AS SELECT 1 AS x"); // other objects: skipped
+  const v2 = longDefinition("[dbo].[vCustomer]", ",\r\n  a.Email");
+  const second = await rec("ALTER", ["[dbo].[vCustomer]"], v2);
+  const v3 = v2.replace("'Retired'", "'Retired', 'Closed'");
+  const third = await rec("ALTER", ["DBO.VCUSTOMER"], v3);
+  const d1 = view.historyDiff(repo, first.id, { on: true }).data;
+  assert.equal(d1.compared, "first recorded live change to these objects");
+  assert.match(d1.diff, /^@@ -0,0 \+1,\d+ @@\n\+CREATE OR ALTER VIEW dbo\.vCustomer AS\n/);
+  assert.equal(d1.diff.split("\n").slice(1).map((l) => l.slice(1)).join("\n"), v1.replace(/\r\n/g, "\n").replace(/\n$/, ""), "every line, all added");
+  const d2 = view.historyDiff(repo, second.id, { on: true }).data;
+  assert.match(d2.compared, new RegExp(`^compared with the earlier live change on \\[dbo\\]\\.\\[vCustomer\\] at .+ \\(change ${first.id}\\)$`));
+  assert.equal(d2.against, first.id);
+  assert.equal(d2.diff, unifiedDiffOf(v1, v2));
+  assert.match(d2.diff, /^-CREATE OR ALTER VIEW dbo\.vCustomer AS$/m);
+  assert.match(d2.diff, /^\+  a\.Email$/m);
+  const d3 = view.historyDiff(repo, third.id, { on: true }).data;
+  assert.equal(d3.against, second.id, "the newest earlier row wins");
+  assert.equal(d3.diff, unifiedDiffOf(v2, v3));
+  assert.equal(d3.diff.split("\n").filter((l) => /^[-+]/.test(l)).length, 2, "only the changed line");
+  assert.equal(d3.statement, v3);
+  // The audit file still never contains SQL.
+  assert.ok(!existsSync(AUDIT) || !readFileSync(AUDIT, "utf8").includes("Retired"));
+});
+
+const { unifiedDiff: unifiedDiffOf } = await import(pathToFileURL(join(ROOT, "lib", "text-diff.mjs")).href);
+
+test("an earlier change whose text was not kept says so; a statement past the file diff limit degrades like a file", async () => {
+  reset(); setSwitch(true);
+  let t = Date.now() - 60_000;
+  const rec = (sql, objects = ["dbo.vSecret"]) => lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", statementClass: "ALTER", objects, sql, now: new Date(t += 1000) });
+  const hidden = await rec("ALTER VIEW dbo.vSecret AS SELECT 'Password=hunter2' AS c");
+  const next = await rec("ALTER VIEW dbo.vSecret AS SELECT 1 AS c");
+  assert.equal(hidden.excluded, "secret-looking text");
+  // An excluded row keeps no objects, so it is never matched: the next one is first.
+  assert.equal(view.historyDiff(repo, next.id, { on: true }).data.compared, "first recorded live change to these objects");
+  // The earlier statement's blob is gone (its day expired): said, and all new.
+  const gone1 = await rec("ALTER VIEW dbo.vGone AS SELECT 1 AS c", ["dbo.vGone"]);
+  const gone2 = await rec("ALTER VIEW dbo.vGone AS SELECT 2 AS c", ["dbo.vGone"]);
+  rmSync(join(store(), "live", rowOf(gone1).day, "blobs", `${gone1.statement}.gz`));
+  const g2 = view.historyDiff(repo, gone2.id, { on: true }).data;
+  assert.match(g2.compared, new RegExp(`earlier live change on dbo\\.vGone at .+ \\(change ${gone1.id}\\) is no longer kept, so the whole statement shows as new$`));
+  assert.match(g2.diff, /^@@ -0,0 \+1,1 @@\n\+ALTER VIEW dbo\.vGone AS SELECT 2 AS c$/);
+  const big = `CREATE VIEW dbo.vBig AS SELECT ${Array.from({ length: 40_000 }, (_, i) => `${i} AS c${i}`).join(",\n")}`;
+  assert.ok(Buffer.byteLength(big) > 512 * 1024 && Buffer.byteLength(big) < lib.STATEMENT_CAP_BYTES);
+  const e = await rec(big, ["dbo.vBig"]);
+  const d = view.historyDiff(repo, e.id, { on: true }).data;
+  assert.equal(d.tooLarge, true, "over the new-file limit: too large, like a file");
+  assert.equal(d.diff, "");
+  assert.equal(d.statement, big, "Copy still has the whole statement");
 });
 
 test("pi-mcp-adapter's server-less prefixed proxy call is coop's managed Warehouse (Neon r2 Minor 3)", async () => {
