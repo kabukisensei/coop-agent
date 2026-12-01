@@ -4915,9 +4915,11 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   if (!now.ok) lines.push(`Coop could not read the objects as they are now (${now.reason}), so it cannot tell whether they changed again since.`);
   else if (plan.unknown.length) lines.push(`CANNOT TELL IF CHANGED SINCE: ${plan.unknown.join(", ")}: the state now, or right after change ${entry.id}, was not read, so the undo may overwrite a later change.`);
   if (plan.stale.length) lines.push(`CHANGED AGAIN SINCE: ${plan.stale.join(", ")} no longer match how change ${entry.id} left them; the undo overwrites those later changes too.`);
+  if (entry.capture) lines.push(`Not captured: ${entry.capture}; those objects are not in this undo.`);
   if (plan.diff) lines.push(cardDiff(plan.diff));
   for (const s of plan.skipped) lines.push(`${s.object}: ${s.note}.`);
-  if (plan.manual.length) lines.push("MANUAL (shown, not run):", ...plan.manual.map((m) => `  ${m.object}: ${m.note}`));
+  // A MANUAL item the diff does not show comes with its before-definition, so it can be put back by hand.
+  if (plan.manual.length) lines.push("MANUAL (shown, not run):", ...plan.manual.flatMap((m) => [`  ${m.object}: ${m.note}`, ...(m.before && !plan.diffed.includes(m.object) ? [promptBlock(m.before)] : [])]));
   if (plan.steps.length) lines.push(`The undo script (${plan.steps.length} statement(s)${batches.length > 1 ? `, run as ${batches.length} calls: a module's CREATE OR ALTER runs alone` : ""}${plan.steps.some((s) => s.destructive) ? "; a DROP among them asks again" : ""}):`, promptBlock(script), ...plan.steps.filter((s) => s.note).map((s) => `  ${s.object}: ${s.note}`));
   lines.push(plan.steps.length
     ? `Coop runs ${batches.length > 1 ? "them" : "it"} through the Warehouse SQL tool with the usual approvals. Definitions only: row data is never restored. Undo it?`

@@ -713,6 +713,50 @@ test("a definition holding a connection string without a password is withheld li
   assert.ok(!everything.includes("Initial Catalog") && !everything.includes("Data Source"), "no connection string is stored");
 });
 
+test("the restore card shows a MANUAL item's before-definition when the diff cannot, and what the capture left out (review SN #9)", async () => {
+  // The plan says which objects its diff shows.
+  const typed = T1.replace("[a] int NOT NULL", "[a] bigint NULL");
+  assert.deepEqual(ld.undoPlan([{ name: "dbo.T", kind: "table", before: T1, after: typed, current: typed }]).diffed, ["dbo.T"]);
+  const unshown = ld.undoPlan([{ name: "dbo.vCustomer", kind: "view", before: V1, after: null, current: null }]);
+  assert.deepEqual([unshown.diffed, unshown.manual[0].before], [[], V1]);
+  // Through the guardrails: the after read failed and the reader cannot connect now: MANUAL, with the before text in the card.
+  reset();
+  const reader = fakeReader({ "dbo.vcustomer": V1 });
+  cg.definitionReader.run = reader.run;
+  const questions = [];
+  const g = load({ pick: "session" });
+  g.ctx.ui.select = async (title, options) => { questions.push(title); return options[0]; };
+  g.ctx.ui.confirm = async (title, message) => { questions.push(`${title}\n${message}`); return true; };
+  await g.start();
+  const p = g.sql("ALTER VIEW dbo.vCustomer AS\nSELECT id, name, city FROM dbo.Customer;");
+  await new Promise((done) => setImmediate(done));
+  cg.definitionReader.run = fakeReader({}, { mode: "state", state: "connection_failed" }).run;
+  await p;
+  await cg.historySettled();
+  const [change] = await all();
+  await g.restore(change.id);
+  const card = questions.at(-1);
+  assert.match(card, /MANUAL \(shown, not run\):\n  dbo\.vCustomer: its state now could not be read[^\n]*the before-definition is shown\n  CREATE VIEW dbo\.vCustomer AS\n  SELECT id, name FROM dbo\.Customer;\n/);
+  assert.match(card, /Every step is manual, so nothing would run/);
+  assert.equal(g.sent.length, 0);
+  // Over the cap: the row says what was left out, in the list and in the card.
+  const many = fakeReader({});
+  cg.definitionReader.run = many.run;
+  const p2 = g.sql(Array.from({ length: 27 }, (_, i) => `DROP VIEW dbo.v${i};`).join("\n"));
+  await new Promise((done) => setImmediate(done));
+  for (let i = 0; i < 27; i++) many.catalog[`dbo.v${i}`] = `CREATE VIEW dbo.v${i} AS SELECT 1 AS a`;
+  await p2;
+  const [wide] = await all();
+  assert.equal(Object.keys(wide.definitions).length, 25);
+  assert.equal(wide.capture, "2 object(s) past the cap of 25 not captured");
+  assert.equal(wide.restorable, "definitions");
+  assert.equal(lib.liveUndoText(wide), `(undo: /history restore ${wide.id}; definitions only; 2 object(s) past the cap of 25 not captured)`);
+  assert.match(lib.historyLines([wide])[0], /definitions only; 2 object\(s\) past the cap of 25 not captured\)/);
+  await g.restore(wide.id);
+  assert.match(questions.at(-1), /Not captured: 2 object\(s\) past the cap of 25 not captured; those objects are not in this undo\./);
+  assert.equal(g.sent.length, 1);
+});
+
 test("the store module alone: recordLiveSql keys definitions by object, keeps blobs in the day folder, and liveDefinitionTexts reads them back", async () => {
   reset();
   const e = await lib.recordLiveSql({ cwd: repo, tool: "fabric-sqlendpoint/execute_query", environment: "dev", target: "DevWH", statementClass: "DROP", objects: ["dbo.T", "dbo.vX"], sql: "DROP TABLE dbo.T; DROP VIEW dbo.vX;",
