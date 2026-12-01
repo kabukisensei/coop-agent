@@ -267,17 +267,45 @@ try {
     }
   });
 
-  await t("fix 3: a non-ASCII name under .coop/rules/ fails closed (git quotes it; blocked as source, as on main)", async () => {
+  await t("a non-ASCII name is the path: a rules file asks, a docs file is allowed, source stays blocked", async () => {
     stage(".coop/rules/café.md", "# Café\n");
     try {
       confirms = []; confirmAnswer = true;
       const r = await bash('git commit -m "cafe"');
-      assert.equal(blocked(r), true, JSON.stringify(r));
-      assert.match(r.reason, /never commit source/);
-      assert.equal(confirms.length, 0);
+      assert.equal(blocked(r), false, JSON.stringify(r));
+      assert.equal(confirms.length, 1, "one approval card");
+      assert.match(confirms[0], /This commit changes the client's instructions, which steer coop for everyone on the team once shared:\n {2}\.coop\/rules\/café\.md\nCommit them\?/);
+      confirms = []; confirmAnswer = false;
+      const declined = await bash('git commit -m "cafe"');
+      assert.equal(blocked(declined), true, JSON.stringify(declined));
+      assert.match(declined.reason, /blocked a commit of the client's instructions \(\.coop\/rules\/\) \(you declined\)/);
+      assert.doesNotMatch(declined.reason, /never commit source/);
     } finally {
       unstageAll();
-      fs.rmSync(join(repo, ".coop", "rules", "café.md"));
+      fs.rmSync(join(repo, ".coop", "rules", "café.md"), { force: true });
+    }
+    fs.mkdirSync(join(repo, "docs"), { recursive: true });
+    stage("docs/café.md", "# Café\n");
+    try {
+      confirms = []; confirmAnswer = false;
+      const docs = await bash('git commit -m "docs cafe"');
+      assert.equal(blocked(docs), false, JSON.stringify(docs));
+      assert.equal(confirms.length, 0, "a non-ASCII docs file stays auto-allowed");
+    } finally {
+      unstageAll();
+      fs.rmSync(join(repo, "docs", "café.md"), { force: true });
+    }
+    stage("sql/café.sql", "CREATE VIEW dbo.v AS SELECT 1 AS x;\n");
+    try {
+      confirms = []; confirmAnswer = true;
+      const sql = await bash('git commit -m "sql cafe"');
+      assert.equal(blocked(sql), true, JSON.stringify(sql));
+      assert.match(sql.reason, /never commit source/);
+      assert.match(sql.reason, /sql\/café\.sql/);
+      assert.equal(confirms.length, 0, "source still has no approval card");
+    } finally {
+      unstageAll();
+      fs.rmSync(join(repo, "sql", "café.sql"), { force: true });
     }
   });
 

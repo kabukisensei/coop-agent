@@ -803,9 +803,11 @@ export function sqlImpactLines(details: any, mapping?: ReturnType<typeof tableMa
       const flags = item.resolved === false
         ? `, unresolved${item.mentioned_in_definition === false ? ", not named in the definition" : ""}`
         : "";
-      const uses = name === "downstream" && Array.isArray(item.columns)
-        ? (item.columns.length ? ` uses ${item.columns.join(", ")}` : " uses no column by name")
-        : "";
+      const uses = name !== "downstream" ? ""
+        : item.columns === "not readable" ? " columns not readable"
+        : Array.isArray(item.columns)
+          ? (item.columns.length ? ` uses ${item.columns.join(", ")}` : " uses no column by name")
+          : "";
       lines.push(`- ${qualified} (${item.type || "unknown"}${flags})${uses}`);
     }
   }

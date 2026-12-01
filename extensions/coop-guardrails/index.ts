@@ -1270,7 +1270,11 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
   const diff = async (extra: string[]): Promise<string[] | null> => {
     let res: { stdout: string; code: number };
     try {
-      res = await pi.exec("git", ["-C", repoDir, ...extra], { cwd });
+      // core.quotePath=false: otherwise git quotes a non-ASCII path
+      // (".../caf\303\251.md") and the rules and docs checks miss it. -c wins
+      // over the machine's git config, so the check does not depend on it.
+      // ASCII paths are unchanged.
+      res = await pi.exec("git", ["-C", repoDir, "-c", "core.quotePath=false", ...extra], { cwd });
     } catch {
       return null; // not a repo / git missing → cannot determine
     }
