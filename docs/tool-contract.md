@@ -686,7 +686,11 @@ files than the limit or an oversized or unreadable file, each named in `notes`;
 an object such a side may hold is an `unknown` change, never an add or a drop)
 and `path`: the folder
 `.coop/schema-compare/<source>-to-<target>/` beside the contract, holding
-`report.md` (the same table for people) and `deploy.sql`. The result line tells the
+`report.md` (the same table for people), `deploy.sql` and, with coop-schema-compare 0.1.17
+or later, `report-detail.md` (what differs in each object, for a reviewer: written in the same
+run from the catalogs already read, so it adds no read, connection or approval; the result's
+`detail` is its bare file name, empty when the package wrote none, and the result line points a
+person to it without the model reading it). The result line tells the
 model that the list is the whole diff (report.md repeats it, so it is not read)
 and that `deploy.sql` is opened only to promote, so a compare costs one tool
 result.

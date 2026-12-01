@@ -3328,9 +3328,12 @@ export default function coopTools(pi: ExtensionAPI) {
       const where = details?.changes_truncated
         ? `The first ${Array.isArray(details?.changes) ? details.changes.length : 0} changes are listed below; the full table is ${details?.path}/report.md. The script, ${details?.path}/deploy.sql, is for promoting: open it only when the user wants to promote.`
         : `Every change is listed below; ${details?.path}/report.md repeats this table for people, so do not read it. The script, ${details?.path}/deploy.sql, is for promoting: open it only when the user wants to promote.`;
+      // report-detail.md (coop-schema-compare 0.1.17+) is the reviewer's account of what differs:
+      // named for the person, never read to answer.
+      const reviewer = typeof details?.detail === "string" && details.detail ? ` For a reviewer, ${details?.path}/${details.detail} says what changed in each object; point the user to it and do not read it.` : "";
       const text = details?.ok
         ? modelText(
-          `schema_compare: ${side(details.source)} -> ${side(details.target)}: ${details.counts?.total ?? 0} difference(s) (${details.counts?.add ?? 0} add, ${details.counts?.alter ?? 0} alter, ${details.counts?.drop ?? 0} drop, ${details.counts?.destructive ?? 0} destructive${details.counts?.cosmetic ? `; ${details.counts.cosmetic} formatting or column-order only` : ""}). Script: ${details.script?.statements ?? 0} statement(s) to run, ${details.script?.commented ?? 0} commented out, ${details.script?.destructive ?? 0} destructive object(s). ${where} Nothing was applied; a run against the target goes through the governed write path, one statement at a time, after the user has read the script.`,
+          `schema_compare: ${side(details.source)} -> ${side(details.target)}: ${details.counts?.total ?? 0} difference(s) (${details.counts?.add ?? 0} add, ${details.counts?.alter ?? 0} alter, ${details.counts?.drop ?? 0} drop, ${details.counts?.destructive ?? 0} destructive${details.counts?.cosmetic ? `; ${details.counts.cosmetic} formatting or column-order only` : ""}). Script: ${details.script?.statements ?? 0} statement(s) to run, ${details.script?.commented ?? 0} commented out, ${details.script?.destructive ?? 0} destructive object(s). ${where}${reviewer} Nothing was applied; a run against the target goes through the governed write path, one statement at a time, after the user has read the script.`,
           lines,
           "see report.md",
         )
