@@ -983,6 +983,19 @@ function Build-CoopPiArgs {
 # WARNING_STATES. This function only splits that validated frame and keeps the
 # state-to-message table.
 function Get-CoopFabricMcpToken {
+  # No Azure CLI: the helper's only Azure result is azure_cli_unavailable, and
+  # it is silent when nothing needs a token. Skip node and python in those
+  # cases and print the same warning. When `az` is on PATH, the helper runs
+  # exactly as before (a planted or rejected `az` included).
+  if (-not (Test-Have 'az')) {
+    $py = Get-CoopPython
+    if (-not $py) { return '' }
+    if (-not (Test-Have 'node')) {
+      Coop-Warn 'live SQL sign-in unavailable: token helper supervisor is unavailable'
+      return ''
+    }
+    if (Write-CoopFabricTokenAzSkip (Get-CoopFabricTokenAzSkip)) { return '' }
+  }
   $py = Get-CoopPython
   if (-not $py) { return '' }
   $agentDir = Get-CoopEffectiveAgentDir

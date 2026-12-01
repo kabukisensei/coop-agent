@@ -3624,6 +3624,147 @@ function Get-CoopAzFailureText {
   return $text
 }
 
+# The launch-token helper's no-`az` answer, without starting node or python.
+# lib/warehouse_mcp.py `launch-token` reaches Azure only when a ready sql_targets
+# default or a registered managed Warehouse entry needs a token. With no `az` on
+# PATH that call's only Azure result is azure_cli_unavailable. Anything this
+# check cannot classify (a sql_targets section, an entry whose helper path is
+# another install's byte-identical copy) returns 'run' and the helper still starts.
+# 'silent': nothing to sign in for. 'config_invalid': the managed entry is present
+# and not registered. 'azure': the helper would warn that Azure CLI is missing.
+function Get-CoopFabricTokenAzSkip {
+  $project = Find-CoopContractAbove
+  if (-not $project -and $env:COOP_PROJECT_YML -and (Test-Path -LiteralPath $env:COOP_PROJECT_YML -PathType Leaf)) {
+    $project = [string]$env:COOP_PROJECT_YML
+  }
+  if (-not $project) {
+    $bundled = Join-Path $script:CoopRoot '.coop\project.yml'
+    if (Test-Path -LiteralPath $bundled -PathType Leaf) { $project = $bundled }
+  }
+  if ($project) {
+    try {
+      $text = [System.IO.File]::ReadAllText($project)
+    } catch { return 'run' }
+    if ([regex]::IsMatch($text, '(?m)^sql_targets[ \t]*:')) { return 'run' }
+  }
+  $config = Join-Path (Get-CoopEffectiveAgentDir) 'mcp-adapter.json'
+  if ($script:CoopMcpConfig -and (Test-Path -LiteralPath $script:CoopMcpConfig -PathType Leaf)) { $config = $script:CoopMcpConfig }
+  $doc = $null
+  if (Test-Path -LiteralPath $config -PathType Leaf) {
+    try { $doc = [System.IO.File]::ReadAllText($config) | ConvertFrom-Json } catch { $doc = $null }
+  }
+  $entry = Get-CoopManagedSqlEndpointEntry $doc
+  if ($null -eq $entry) { return 'silent' }
+  $status = Get-CoopSqlEndpointEntryStatus $entry
+  if ($status -eq 'registered') { return 'azure' }
+  if ($status -eq 'unsure') { return 'run' }
+  return 'config_invalid'
+}
+
+# Prints the warning Get-CoopFabricMcpToken prints for a short-circuit and returns
+# $true. 'run' (and anything else) prints nothing and returns $false.
+function Write-CoopFabricTokenAzSkip([string]$Skip) {
+  if ($Skip -eq 'silent') { return $true }
+  if ($Skip -eq 'azure') {
+    Coop-Warn 'live SQL sign-in unavailable: Azure CLI is not installed or not on PATH'
+    return $true
+  }
+  if ($Skip -eq 'config_invalid') {
+    Coop-Warn 'live SQL sign-in unavailable: managed configuration is invalid; run coop sync'
+    return $true
+  }
+  return $false
+}
+
+function Get-CoopPsProp($Obj, [string]$Name) {
+  if ($null -eq $Obj -or $Obj -isnot [System.Management.Automation.PSCustomObject]) { return $null }
+  foreach ($p in $Obj.PSObject.Properties) {
+    if ($p.Name -eq $Name) { return $p.Value }
+  }
+  return $null
+}
+
+function Get-CoopManagedSqlEndpointEntry($Doc) {
+  $meta = Get-CoopPsProp $Doc '_coop'
+  $managed = Get-CoopPsProp $meta 'managed_servers'
+  if ($null -eq $managed) { return $null }
+  $found = $false
+  foreach ($name in @($managed)) {
+    if ([string]$name -eq 'fabric-sqlendpoint') { $found = $true }
+  }
+  if (-not $found) { return $null }
+  $servers = Get-CoopPsProp $Doc 'mcpServers'
+  return (Get-CoopPsProp $servers 'fabric-sqlendpoint')
+}
+
+function Test-CoopWholeMillis($Value, [int64]$Min, [int64]$Max) {
+  if ($null -eq $Value -or $Value -is [bool]) { return $false }
+  $n = [int64]0
+  if ($Value -is [int] -or $Value -is [long]) { $n = [int64]$Value }
+  elseif ($Value -is [double] -or $Value -is [decimal] -or $Value -is [float]) {
+    $d = [double]$Value
+    if ([double]::IsNaN($d) -or [double]::IsInfinity($d) -or $d -ne [math]::Floor($d)) { return $false }
+    $n = [int64]$d
+  } else { return $false }
+  return ($n -ge $Min -and $n -le $Max)
+}
+
+# 'registered', 'unavailable', or 'unsure' (helper path is another coop install's
+# copy; warehouse_mcp.same_request_headers_helper may still accept it).
+function Get-CoopSqlEndpointEntryStatus($Entry) {
+  if ($null -eq $Entry -or $Entry -isnot [System.Management.Automation.PSCustomObject]) { return 'unavailable' }
+  $names = @($Entry.PSObject.Properties.Name | Sort-Object)
+  $want = @('_coop_target', 'auth', 'lifecycle', 'requestHeadersCommand', 'requestTimeoutMs', 'url')
+  if (($names -join '|') -ne ($want -join '|')) { return 'unavailable' }
+  $auth = Get-CoopPsProp $Entry 'auth'
+  if (-not ($auth -is [bool]) -or $auth) { return 'unavailable' }
+  if ([string](Get-CoopPsProp $Entry 'lifecycle') -ne 'lazy') { return 'unavailable' }
+  if (-not (Test-CoopWholeMillis (Get-CoopPsProp $Entry 'requestTimeoutMs') 1000 3600000)) { return 'unavailable' }
+  $url = Get-CoopPsProp $Entry 'url'
+  if ($url -isnot [string]) { return 'unavailable' }
+  $header = Get-CoopPsProp $Entry 'requestHeadersCommand'
+  if ($null -eq $header -or $header -isnot [System.Management.Automation.PSCustomObject]) { return 'unavailable' }
+  $headerNames = @($header.PSObject.Properties.Name | Sort-Object)
+  if (($headerNames -join '|') -ne 'args|command|timeoutMs') { return 'unavailable' }
+  if ([string](Get-CoopPsProp $header 'command') -ne 'node') { return 'unavailable' }
+  $headerArgs = @(Get-CoopPsProp $header 'args')
+  if ($headerArgs.Count -ne 2) { return 'unavailable' }
+  if ([string]$headerArgs[1] -ne $url) { return 'unavailable' }
+  $timeoutMs = Get-CoopPsProp $header 'timeoutMs'
+  if ($timeoutMs -is [bool] -or -not (Test-CoopWholeMillis $timeoutMs 10000 10000)) { return 'unavailable' }
+  $target = Get-CoopPsProp $Entry '_coop_target'
+  if ($null -eq $target -or $target -isnot [System.Management.Automation.PSCustomObject]) { return 'unavailable' }
+  $targetNames = @($target.PSObject.Properties.Name | Sort-Object)
+  $targetWant = @('client', 'environment', 'item_id', 'item_name', 'item_type', 'reason', 'scope', 'tenant_id', 'workspace_id')
+  if (($targetNames -join '|') -ne ($targetWant -join '|')) { return 'unavailable' }
+  foreach ($key in $targetWant) {
+    if ((Get-CoopPsProp $target $key) -isnot [string]) { return 'unavailable' }
+  }
+  $globalUrl = 'https://api.fabric.microsoft.com/v1/mcp/dataPlane/sqlEndpoint'
+  $shapeOk = $false
+  if ($url -eq $globalUrl) {
+    if ((Get-CoopPsProp $target 'scope') -eq 'global' -and (Get-CoopPsProp $target 'workspace_id') -eq '' -and (Get-CoopPsProp $target 'item_id') -eq '') { $shapeOk = $true }
+  } else {
+    $m = [regex]::Match($url, '^https://api\.fabric\.microsoft\.com/v1/mcp/dataPlane/workspaces/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/items/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/sqlEndpoint$')
+    if ($m.Success) {
+      $ws = $m.Groups[1].Value.ToLowerInvariant()
+      $id = $m.Groups[2].Value.ToLowerInvariant()
+      $tws = ([string](Get-CoopPsProp $target 'workspace_id')).Trim().ToLowerInvariant()
+      $tid = ([string](Get-CoopPsProp $target 'item_id')).Trim().ToLowerInvariant()
+      if ((Get-CoopPsProp $target 'scope') -eq 'item' -and $tws -eq $ws -and $tid -eq $id) { $shapeOk = $true }
+    }
+  }
+  if (-not $shapeOk) { return 'unavailable' }
+  $ours = [System.IO.Path]::GetFullPath((Join-Path $script:CoopRoot 'lib\fabric_request_headers.mjs'))
+  $theirs = [string]$headerArgs[0]
+  if ($theirs -eq $ours) { return 'registered' }
+  try {
+    if ([System.IO.Path]::IsPathRooted($theirs) -and ([System.IO.Path]::GetFullPath($theirs) -eq $ours)) { return 'registered' }
+  } catch { }
+  if ([System.IO.Path]::GetFileName($theirs) -eq 'fabric_request_headers.mjs' -and [System.IO.Path]::IsPathRooted($theirs)) { return 'unsure' }
+  return 'unavailable'
+}
+
 function Invoke-CoopAzPreflight {
   if ($env:COOP_SKIP_AZ -eq '1') { return }
   if (-not (Test-Have 'az')) { return }

@@ -719,6 +719,7 @@ print("resume verdict contract OK")
     @{ Name = 'pi-exit-code';           Lane = 'gate';     Head = 'Pi''s own non-zero exit passes through; only a Pi that cannot start is a launch failure' },
     @{ Name = 'pi-resolve';             Lane = 'gate';     Head = 'Pi version, Pi entry and Python found with fewer process starts, same answers (OPT-1, OPT-4)' },
     @{ Name = 'mcp-retarget';           Lane = 'gate';     Head = 'managed Warehouse MCP entry follows the launch folder' },
+    @{ Name = 'launch-trim';            Lane = 'gate';     Head = 'launch skips unchanged token, standards, and MCP work' },
     @{ Name = 'profile-root';           Lane = 'gate';     Head = 'one profile root: COOP_DIR parent of .coop, one agent-dir chain (S3, #220)' },
     @{ Name = 'contract-root';          Lane = 'gate';     Head = 'Get-CoopContractRootProposal: one committed contract at the client Git root (C1)' },
     @{ Name = 'client-folder';          Lane = 'gate';     Head = 'the client folder record (client.json), the one root rule, Get-CoopClientLine, coop folders (F1)' },
