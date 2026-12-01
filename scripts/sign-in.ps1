@@ -204,7 +204,9 @@ function Invoke-CoopSignIn {
     $rc = 1
   }
   Write-Host "  log: $($script:SignInLog)"
-  if (-not $NoPause) { Start-Sleep -Seconds $(if ($rc) { 30 } else { 3 }) }
+  # Success does not pause: "opened the coop window" is already in sign-in.log,
+  # and the window is up. A failed launch stays on screen long enough to read.
+  if (-not $NoPause -and $rc) { Start-Sleep -Seconds 30 }
   return $rc
 }
 

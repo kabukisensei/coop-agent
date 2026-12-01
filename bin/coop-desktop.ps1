@@ -53,18 +53,16 @@ if (-not $coop) {
 # instead of the user folder the shortcut starts in (Enter-CoopShortcutFolder).
 $env:COOP_SHORTCUT = '1'
 
-# Run coop in THIS window, forwarding any extra args. On a clean exit the window
-# closes; on an error we pause so the message stays on screen for a non-technical user.
+# Run coop in THIS window, forwarding any extra args, in the host that is
+# already running. coop.ps1 is legal on Windows PowerShell 5.1, so a shortcut
+# (that host) does not start a second pwsh to parse it again. `exit` inside
+# the called script returns here with $LASTEXITCODE, so a failed launch still
+# reaches the pause below. On a clean exit the window closes; on an error we
+# pause so the message stays on screen for a non-technical user.
 $code = 0
 try {
-  if ($coop -like '*.ps1') {
-    $psExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
-    & $psExe -NoProfile -ExecutionPolicy Bypass -File $coop @args
-    $code = $LASTEXITCODE
-  } else {
-    & $coop @args
-    $code = $LASTEXITCODE
-  }
+  & $coop @args
+  $code = $LASTEXITCODE
 } catch {
   Write-Host ''
   Write-Host "coop hit a problem: $($_.Exception.Message)" -ForegroundColor Red
@@ -78,3 +76,4 @@ if ($code -and $code -ne 0) {
   Read-Host 'Press Enter to close'
   exit $code
 }
+exit 0
