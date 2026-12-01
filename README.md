@@ -720,6 +720,27 @@ today's configured log. Ordinary read-only Q&A/status checks are excluded, and a
 user can explicitly opt out for a particular task. The flag authorizes the log
 append, not a commit or push.
 
+### Change history: live SQL writes
+
+With Change history on, every live Warehouse SQL write coop runs (asked about or
+riding a dev session approval) gets its own History row once its result is back:
+time, session, tool, environment (dev, test, prod or unknown), the Warehouse name
+from coop's own config, the statement class (CREATE, ALTER, DROP, INSERT, UPDATE,
+DELETE, MERGE, TRUNCATE, EXEC, GRANT or other), the objects it names, ok or error,
+and the full statement as it ran, literal values, comments and line breaks
+included (up to 1 MB; a longer one is cut with a marker naming its true length).
+Secret-looking text (a token, a password value, a connection string) is the only
+thing withheld: such a statement keeps its row but not its text. Reads, declined
+and blocked calls are not recorded. In the Changes pane's History view a live row
+opens as a diff in the same viewer as a file: against the earlier live change to
+the same objects when there is one (a line says which), otherwise as all new.
+With Diff review comments on, you can comment on its lines and send the comments
+to coop like any diff's. It has a Copy button and no Restore: coop cannot undo a
+live change. `/history` lists the same rows. Live SQL rows are kept for 30 days
+(or `cleanup.days` when that is shorter), then their day folders are removed at
+session start and by the daily cleanup. The guardrails audit log still never
+holds SQL text.
+
 ---
 
 ## Standards resolution

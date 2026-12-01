@@ -138,6 +138,21 @@ export function historyRegisteredIn(commands) {
 
 const APPROVAL_TEXT = { "none-needed": "no approval needed", "asked-once": "you approved it", "session-grant": "a session approval", "production-desk": "approved at the desk (production)", "restore-approved": "a restore you approved" };
 
+/** A live SQL row's one line: "Live SQL · dev · UPDATE dbo.T on DevWH". */
+export function liveRowText(entry) {
+  const objects = Array.isArray(entry && entry.objects) && entry.objects.length ? ` ${entry.objects.join(", ")}` : "";
+  const target = entry && entry.target ? ` on ${entry.target}` : "";
+  return `Live SQL · ${(entry && entry.environment) || "unknown"} · ${(entry && entry.class) || "other"}${objects}${target}`;
+}
+
+/** What a review comment on a live SQL row names instead of a file path:
+ *  "live SQL change <id> (dev ALTER dbo.V on DevWH)". */
+export function liveReviewPath(entry) {
+  const e = entry || {};
+  const objects = Array.isArray(e.objects) && e.objects.length ? ` ${e.objects.join(", ")}` : "";
+  return `live SQL change ${String(e.id || "").replace(/[^0-9a-f]/gi, "")} (${e.environment || "unknown"} ${e.class || "other"}${objects}${e.target ? ` on ${e.target}` : ""})`;
+}
+
 /** True only when the window's feature list says Diff review comments is on. */
 export function commentsOn(view) {
   return featureOnIn(view, "comments");
@@ -336,7 +351,7 @@ export function reviewPrompt(comments) {
 export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, commentsOn: isCommentsOn, historyOn: isHistoryOn, historyRegistered: isHistoryRegistered }) {
   // `model` is the parsed diff, parsed once when the diff arrives; `ticket` names
   // the latest diff request, so a late answer for an earlier one is dropped.
-  const state = { files: [], drafts: [], draftsDir: "", selected: "", mode: "unified", query: "", active: 0, matches: [], diff: null, loading: false, repos: [], repo: null, comments: [], anchor: null, model: null, nextComment: 1, ticket: 0, lastBatch: [], lastPrompt: "" };
+  const state = { files: [], drafts: [], draftsDir: "", selected: "", mode: "unified", query: "", active: 0, matches: [], diff: null, loading: false, repos: [], repo: null, comments: [], anchor: null, model: null, nextComment: 1, ticket: 0, lastBatch: [], lastPrompt: "", live: null };
   // Diff review comments (CW3): read at every use, so a Settings change applies at once.
   const reviewing = () => { try { return typeof isCommentsOn === "function" && isCommentsOn() === true; } catch { return false; } };
   // Change history (CW2): a History view beside "Uncommitted", only while the switch is on.
@@ -398,6 +413,17 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     fill(list, ...state.history.map((entry) => {
       const key = `history:${entry.id}`;
       const when = String(entry.ts || "").replace("T", " ").slice(0, 16);
+      if (entry.kind === "live-sql") {
+        const item = el("li", { class: `change-file history-row live-sql${key === state.selected ? " active" : ""}`, role: "option", "aria-selected": key === state.selected ? "true" : "false", tabindex: "0",
+          title: `${when} · ${entry.tool} · ${APPROVAL_TEXT[entry.approval] || entry.approval} · session ${String(entry.session || "").slice(0, 8)}${entry.excluded ? ` · statement not kept: ${entry.excluded}` : ""} · coop cannot undo a live change` },
+          el("span", { class: "change-status history", text: "S", title: "A live SQL write (recorded; coop cannot undo a live change)" }),
+          el("span", { class: "history-when", text: when }),
+          el("span", { class: "history-live", text: liveRowText(entry) }),
+          el("span", { class: "chip", text: entry.result === "error" ? "error" : "ok" }));
+        item.addEventListener("click", () => selectHistory(entry.id));
+        item.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectHistory(entry.id); } });
+        return item;
+      }
       const note = entry.kind !== "file" ? "not restorable here" : entry.excluded ? "content not kept" : entry.created ? "created the file" : "";
       const item = el("li", { class: `change-file history-row${key === state.selected ? " active" : ""}`, role: "option", "aria-selected": key === state.selected ? "true" : "false", tabindex: "0",
         title: `${when} · ${entry.tool} · ${APPROVAL_TEXT[entry.approval] || entry.approval} · session ${String(entry.session || "").slice(0, 8)}${entry.excluded ? ` · ${entry.excluded}` : ""}` },
@@ -417,6 +443,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     state.active = 0;
     renderHistoryList();
     const entry = state.history.find((e) => e.id === id);
+    if (entry && entry.kind === "live-sql") { await selectLive(entry, ticket); return; }
     const restorable = Boolean(entry && entry.kind === "file" && !entry.excluded && !entry.created);
     const repo = state.repos.find((r) => r.id === state.repo);
     const action = !restorable ? null
@@ -431,6 +458,35 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     renderDiffView(true);
   }
 
+  // A live SQL row: its statement as a diff (against the earlier live change to
+  // the same objects, else all new) in the same viewer as a file's, a Copy button,
+  // never Restore. With Diff review comments on, its lines take comments, keyed by
+  // the row's id (`history:<id>`), so they survive a refresh like a file's.
+  async function selectLive(entry, ticket) {
+    const id = entry.id;
+    const head = `${liveRowText(entry)} (change ${id}, ${String(entry.ts || "").replace("T", " ").slice(0, 16)}, ${entry.result === "error" ? "error" : "ok"})`;
+    const note = el("span", { class: "change-restore-note", text: "Coop cannot undo a live change; ask coop for a reverse script if you need one." });
+    fill(fileHead, el("code", { text: head }), note);
+    fill(diffBox, el("div", { class: "working" }, el("span", { class: "spinner" }), el("span", { text: "Reading the statement" })));
+    const result = await coop.historyDiff(id);
+    if (ticket !== state.ticket || state.selected !== `history:${id}`) return;
+    const data = result && result.success ? result.data || {} : { error: (result && result.error) || "Could not read that change." };
+    if (typeof data.statement !== "string") { setDiff({ error: data.error || "Its statement was not kept." }); state.live = entry; renderDiffView(); return; }
+    let reset = null;
+    const copy = el("button", { type: "button", class: "btn change-copy", title: "Copy the statement", onclick: async () => {
+      let done = null;
+      try { done = typeof coop.copy === "function" ? await coop.copy(data.statement) : null; } catch { done = null; }
+      copy.textContent = done && done.success ? "Copied" : "Copy failed";
+      clearTimeout(reset);
+      reset = setTimeout(() => { copy.textContent = "Copy"; }, 1400);
+    } }, "Copy");
+    fill(fileHead, el("code", { text: head }), copy, note, data.compared ? el("span", { class: "live-compared", text: data.compared }) : null);
+    setDiff({ diff: data.diff || "", tooLarge: data.tooLarge === true });
+    state.live = entry;
+    reanchorFile(state.selected, data.diff || "", state.model);
+    renderDiffView(true);
+  }
+
   async function loadHistory() {
     fill(summary, el("span", { class: "spinner" }), el("span", { text: " Reading the change history" }));
     const result = await coop.history();
@@ -438,7 +494,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     if (!result || !result.success) { state.history = []; summary.textContent = (result && result.error) || "Could not read the change history."; renderHistoryList(); clearDiff(); fill(fileHead); return; }
     state.history = result.data.entries || [];
     const n = state.history.length;
-    summary.textContent = n ? `${n} ${n === 1 ? "change" : "changes"} coop made in this repository, newest first (kept on this computer only)` : "No changes recorded for this repository yet.";
+    summary.textContent = n ? `${n} ${n === 1 ? "change" : "changes"} coop made in this repository, newest first (kept on this computer only)${result.data.liveNote ? `. ${result.data.liveNote}` : ""}` : "No changes recorded for this repository yet.";
     const target = state.history.some((e) => `history:${e.id}` === state.selected) ? state.selected.slice(8) : (state.history[0] && state.history[0].id) || "";
     renderHistoryList();
     if (target) await selectHistory(target);
@@ -480,6 +536,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
   // The diff to show (null: none), parsed once here.
   function setDiff(diff) {
     state.diff = diff;
+    state.live = null;
     const readable = Boolean(diff) && !diff.binary && !diff.tooLarge && !diff.gone && !diff.error;
     state.model = readable ? diffModel(diff.diff || "") : null;
   }
@@ -502,13 +559,13 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
       return;
     }
     const model = state.model;
-    if (!model || !model.hunks.length) { fill(diffBox, el("p", { class: "pane-empty", text: "No lines changed: the file was renamed or its permissions changed." })); count.textContent = ""; renderReviewBar(); return; }
-    const review = reviewing() && state.view !== "history"; // a recorded change takes no comments
+    if (!model || !model.hunks.length) { fill(diffBox, el("p", { class: "pane-empty", text: state.live ? "No lines changed since the earlier live change to these objects." : "No lines changed: the file was renamed or its permissions changed." })); count.textContent = ""; renderReviewBar(); return; }
+    const review = reviewing() && liveOrNotHistory(); // a recorded file change takes no comments; a live SQL row does
     const { node, matches } = renderDiff(model, { mode: state.mode, query: state.query, active: state.active, comments: review });
     state.matches = matches;
     count.textContent = state.query ? (matches.length ? `${Math.min(state.active + 1, matches.length)} of ${matches.length}` : "No matches") : "";
     fill(diffBox, node);
-    if (review) decorate(node);
+    if (review) decorate(node); else renderReviewBar(); // a read-only recorded file diff: no bar left from a live row
     if (scroll) { const hit = node.querySelector(".hit.active"); if (hit) hit.scrollIntoView({ block: "center" }); }
   }
 
@@ -644,8 +701,9 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
   }
 
   diffBox.addEventListener("click", (event) => {
-    if (state.view === "history") return; // a recorded change is read-only here; Restore acts on it
+    if (!liveOrNotHistory()) return; // a recorded file change is read-only here; Restore acts on it
     if (event.target.closest(".fix-line")) return;
+    if (state.live && !reviewing()) return; // a live SQL row takes review comments only (no file to fix)
     if (reviewing()) { commentClick(event); return; }
     const selection = window.getSelection ? String(window.getSelection()) : "";
     if (selection) return;
@@ -659,6 +717,8 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
 
   // --- Diff review comments (CW3) ----------------------------------------------
   const reviewBar = el("div", { class: "pane-toolbar review-bar", role: "group", "aria-label": "Review comments" });
+  // The Uncommitted view, or a live SQL row open in History.
+  const liveOrNotHistory = () => state.view !== "history" || Boolean(state.live);
   const fileKey = (path = state.selected) => `${state.repo === null ? "" : state.repo}\u0000${path}`;
   const currentRepo = () => state.repos.find((r) => r.id === state.repo) || null;
   const unsent = () => state.comments.filter((c) => !c.sent);
@@ -678,7 +738,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
   }
 
   function renderReviewBar() {
-    if (!reviewing() || !state.comments.length || state.view === "history") { reviewBar.remove(); return; }
+    if (!reviewing() || !state.comments.length || !liveOrNotHistory()) { reviewBar.remove(); return; }
     const fresh = unsent().length;
     const waiting = nextBatch().length;
     fill(reviewBar,
@@ -794,7 +854,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
         const repo = currentRepo();
         state.comments.push({
           id: state.nextComment++, key: fileKey(), repoLabel: repo ? repo.label : "",
-          path: reviewPath({ rel: repo ? repo.rel || "" : "", selected: state.selected }),
+          path: state.live ? liveReviewPath(state.live) : reviewPath({ rel: repo ? repo.rel || "" : "", selected: state.selected }),
           side: target.side, hunk: target.hunk, from: target.from, to: target.to,
           ...commentContext(state.model, target.side, target.from, target.to),
           note, sent: false, status: "", diffText: (state.diff && state.diff.diff) || "",

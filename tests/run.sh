@@ -227,6 +227,8 @@ echo "→ daily lineage refresh (CW6): the session-start line from the last run 
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/docs-refresh-notice.test.mjs"
 echo "→ change history (CW2): the store, real writes through the guardrails, restore, the folder block"
 COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history.test.mjs"
+echo "→ change history (CW2): live SQL writes recorded through the guardrails, their day folders and 30-day retention"
+COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history-live.test.mjs"
 echo "→ change history (CW2) off: no history code on the tool path (the store module stubbed and counted)"
 # The guardrails with lib/action-history.mjs left as an import, two folders down,
 # so it resolves to the counting stub the test writes at history-stub/lib/.
