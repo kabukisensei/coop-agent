@@ -710,3 +710,39 @@ test("pi-mcp-adapter's server-less prefixed proxy call is coop's managed Warehou
   assert.equal(e.target, "DevWH");
   assert.equal(e.environment, "dev");
 });
+
+// --- Round 4 (Neon round 3): the diff/comments path ---------------------------
+
+/** A several-thousand-line reporting view (~300 KB), as one live statement. */
+function bigView(name = "dbo.vBig") {
+  return [`CREATE VIEW ${name} AS SELECT`, ...Array.from({ length: 6000 }, (_, i) => `  CASE WHEN c.StatusCode = ${i} THEN N'Status ${i}' END AS s${i},`), "  1 AS z FROM stg.T;", ""].join("\n");
+}
+
+test("an all-new or DROP <-> large CREATE live statement diffs in linear time, all added / all removed (Neon r3 Major 1)", async () => {
+  reset(); setSwitch(true);
+  let t = Date.now() - 60_000;
+  const rec = (statementClass, objects, sql) => lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", target: "DevWH", statementClass, objects, sql, now: new Date(t += 1000) });
+  const big = bigView();
+  const lines = big.replace(/\n$/, "").split("\n");
+  assert.ok(Buffer.byteLength(big) > 300 * 1024 && Buffer.byteLength(big) < 512 * 1024 && lines.length > 5000, "several thousand lines, ~300 KB, under the new-file limit");
+  const fresh = await rec("CREATE", ["dbo.vNew"], big.replace("dbo.vBig", "dbo.vNew"));
+  const drop1 = await rec("DROP", ["dbo.vBig"], "DROP VIEW dbo.vBig;");
+  const created = await rec("CREATE", ["dbo.vBig"], big);
+  const dropped = await rec("DROP", ["dbo.vBig"], "DROP VIEW dbo.vBig;");
+  const rss0 = process.resourceUsage().maxRSS;
+  const start = process.hrtime.bigint();
+  const d1 = view.historyDiff(repo, fresh.id, { on: true }).data;
+  const d2 = view.historyDiff(repo, created.id, { on: true }).data;
+  const d3 = view.historyDiff(repo, dropped.id, { on: true }).data;
+  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  const grewMb = (process.resourceUsage().maxRSS - rss0) / 1024;
+  assert.ok(ms < 2000, `three diffs took ${ms.toFixed(0)} ms (ceiling 2 s)`);
+  assert.ok(grewMb < 150, `peak memory grew ${grewMb.toFixed(0)} MB (an O(N^2) edit trace is ~300 MB)`);
+  assert.equal(d1.compared, "first recorded live change to these objects");
+  assert.equal(d1.diff, [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l.replace("dbo.vBig", "dbo.vNew")}`)].join("\n"));
+  assert.equal(d2.against, drop1.id);
+  assert.equal(d2.diff, ["@@ -1,1 +1," + lines.length + " @@", "-DROP VIEW dbo.vBig;", ...lines.map((l) => `+${l}`)].join("\n"));
+  assert.equal(d2.diff, unifiedDiffOf("DROP VIEW dbo.vBig;", big), "the same text unifiedDiff gives");
+  assert.equal(d3.against, created.id);
+  assert.equal(d3.diff, [`@@ -1,${lines.length} +1,1 @@`, ...lines.map((l) => `-${l}`), "+DROP VIEW dbo.vBig;"].join("\n"));
+});
