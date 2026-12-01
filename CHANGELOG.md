@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.45.0] — 2026-12-01
+
 ### Added
 - **Critical-thinking prompts.** `/blindspots` lists what you may not know you don't
   know before a task, `/devil` argues the other side of a decision you have taken a
