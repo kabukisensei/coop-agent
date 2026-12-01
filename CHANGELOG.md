@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.44.0] — 2026-12-01
+
 ### Added
 - **Change history records live SQL writes.** Every Warehouse SQL write coop runs, asked about or not, gets a "Live SQL" History row with its environment, target, statement class, objects, ok/error and the full statement text, literal values included (capped at 1 MB; secret-looking text is the only thing withheld), shown by `/history` and the Changes pane's History view with a Copy button and no Restore. In the History view a live row is a diff against the earlier live change to the same objects (or all new for the first), and with Diff review comments on you can comment on its lines like any diff. These rows are kept for 30 days (or `cleanup.days` when shorter) in their own day folders. Reads, declined and blocked calls are not recorded, and the audit log still never holds SQL.
 
