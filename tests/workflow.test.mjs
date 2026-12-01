@@ -160,5 +160,6 @@ for (const name of ["blindspots", "devil", "quiz"]) {
   assert.ok(/[Rr]ead-only/.test(body), `/${name} is read-only`);
 }
 assert.match(readFileSync(join(ROOT, "prompts/devil.md"), "utf8"), /do not send\s+client data to another model/, "/devil keeps client data on the signed-in model");
+assert.match(readFileSync(join(ROOT, "prompts/devil.md"), "utf8"), /Run no SQL and no live\s+query/, "/devil reads local lineage only and leaves live checks to the person");
 
 console.log("✓ workflow slice tests passed");
