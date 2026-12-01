@@ -185,12 +185,13 @@ test("secret-looking statement text is never stored; the row still is", async ()
   for (const word of ["hunter2", "Sup3r-s3cret", "abcdefghijklmnopqrstuvwxyz0123"]) assert.ok(!log.includes(word), `${word} is not in the log`);
 });
 
-test("a statement over 8 KB is cut with a marker naming its true length; CRLF is kept byte for byte", async () => {
+test("a statement over the 1 MB cap is cut with a marker naming its true length; CRLF is kept byte for byte", async () => {
   reset(); setSwitch(true); managed("dev");
   const g = load();
   await g.start();
-  const long = `INSERT INTO dbo.Big (a) VALUES ${Array.from({ length: 2000 }, (_, i) => `(${i})`).join(", ")}`;
-  assert.ok(Buffer.byteLength(long) > 8192);
+  const long = `INSERT INTO dbo.Big (a) VALUES ${Array.from({ length: 200_000 }, (_, i) => `(${i})`).join(", ")}`;
+  assert.equal(lib.STATEMENT_CAP_BYTES, 1024 * 1024);
+  assert.ok(Buffer.byteLength(long) > lib.STATEMENT_CAP_BYTES);
   await g.sql(long);
   const crlf = "CREATE TABLE dbo.Crlf (\r\n  a int\r\n);\r\n";
   await g.sql(crlf);
@@ -199,9 +200,9 @@ test("a statement over 8 KB is cut with a marker naming its true length; CRLF is
   assert.equal(big.truncated, true);
   assert.equal(big.statementBytes, Buffer.byteLength(long));
   const text = lib.liveStatement(store(), big);
-  assert.ok(text.startsWith(long.slice(0, 8192)));
-  assert.match(text, new RegExp(`truncated at 8 KB; its full length was ${Buffer.byteLength(long)} bytes`));
-  assert.ok(Buffer.byteLength(text) < 8192 + 200);
+  assert.ok(text.startsWith(long.slice(0, lib.STATEMENT_CAP_BYTES)));
+  assert.match(text, new RegExp(`truncated at 1 MB; its full length was ${Buffer.byteLength(long)} bytes`));
+  assert.ok(Buffer.byteLength(text) < lib.STATEMENT_CAP_BYTES + 200);
   const small = rows.find((e) => e.objects.includes("dbo.Crlf"));
   assert.equal(small.class, "CREATE");
   assert.equal(small.truncated, undefined);
@@ -415,38 +416,6 @@ test("object names come from real quoted identifiers only, in their own order", 
   assert.deepEqual(byObj("[dbo].[odd]]name]").objects, ["[dbo].[odd]]name]"]);
 });
 
-// Each one stored its text before (Neon's review, finding 2).
-const BYPASSES = [
-  ["a comment between PASSWORD and =", "ALTER LOGIN app WITH PASSWORD /* c */ = 'Sup3r-s3cret!'"],
-  ["a line comment between PASSWORD and =", "ALTER LOGIN app WITH PASSWORD -- c\n= 'Sup3r-s3cret!'"],
-  ["a comment between SECRET and =", "CREATE DATABASE SCOPED CREDENTIAL c WITH IDENTITY = 'x', SECRET /* c */ = 'Sup3r-s3cret!'"],
-  ["a comment between IDENTIFIED and BY", "CREATE LOGIN app IDENTIFIED /* c */ BY 'Sup3r-s3cret!'"],
-  ["PASSWORD with no =", "CREATE USER app WITH PASSWORD 'Sup3r-s3cret!'"],
-  ["SECRET with no =", "ALTER DATABASE SCOPED CREDENTIAL c WITH IDENTITY = 'x', SECRET N'Sup3r-s3cret!'"],
-  ["OLD_PASSWORD alone", "ALTER LOGIN app WITH OLD_PASSWORD = 'Sup3r-s3cret!'"],
-  ["sp_addlogin", "EXEC sp_addlogin 'app', 'Sup3r-s3cret!'"],
-  ["sp_password", "EXEC sp_password 'old', 'Sup3r-s3cret!', 'app'"],
-  ["sp_addlinkedsrvlogin @rmtpassword", "EXEC sp_addlinkedsrvlogin @rmtsrvname='s', @rmtpassword='Sup3r-s3cret!'"],
-  ["sp_setapprole", "EXEC sp_setapprole 'r', 'Sup3r-s3cret!'"],
-  ["a @...token parameter", "EXEC dbo.SetCfg @AppToken = 'Sup3r-s3cret!'"],
-  ["a @...key parameter", "EXEC dbo.SetCfg @MasterKey = 'Sup3r-s3cret!'"],
-  ["ENCRYPTBYPASSPHRASE", "UPDATE dbo.T SET c = ENCRYPTBYPASSPHRASE('Sup3r-s3cret!', c)"],
-  ["DECRYPTBYPASSPHRASE", "SELECT DECRYPTBYPASSPHRASE('Sup3r-s3cret!', c) AS v INTO dbo.X FROM dbo.T"],
-  ["KEY_SOURCE", "CREATE SYMMETRIC KEY k WITH KEY_SOURCE = 'Sup3r-s3cret!', ALGORITHM = AES_256 ENCRYPTION BY CERTIFICATE c"],
-  ["HTTP Basic", "INSERT INTO dbo.Hdr VALUES ('Authorization: Basic dXNlcjpwYXNz')"],
-  ["a URL-encoded SAS signature", "INSERT INTO dbo.U VALUES ('https://a.blob.core.windows.net/c?sv=2022&sig%3DSup3rs3cret')"],
-];
-for (const [name, sql] of BYPASSES) {
-  test(`secret-looking text is not stored: ${name}`, async () => {
-    reset(); setSwitch(true);
-    const e = rowOf(await lib.recordLiveSql({ cwd: repo, tool: "fabric-sqlendpoint/execute_query", environment: "dev", target: "DevWH", statementClass: "other", objects: ["dbo.T"], sql }));
-    assert.equal(e.excluded, "secret-looking text");
-    assert.equal(e.statement, null);
-    assert.equal(existsSync(join(store(), "live", e.day, "blobs")), false, "no blob was written");
-    assert.ok(!logText(e).includes("Sup3r") && !logText(e).includes("dXNlcjpwYXNz"), "the secret is not in log.jsonl");
-  });
-}
-
 test("ordinary statements are still stored (the secret rules do not catch everyday SQL)", async () => {
   reset(); setSwitch(true);
   for (const sql of ["UPDATE dbo.Users SET PasswordHash = HASHBYTES('SHA2_256', s) WHERE id = 1", "EXEC dbo.Load @Day = '2026-11-30', @Batch = 3", "INSERT INTO dbo.Notes (t) VALUES ('Basic plan')"]) {
@@ -570,17 +539,17 @@ test("a prod write approved under a prod unlock is recorded as prod; a dev write
   } finally { rmSync(unlock, { force: true }); managed("dev"); }
 });
 
-test("a multibyte statement over 8 KB is cut on a character boundary", async () => {
+test("a multibyte statement over the 1 MB cap is cut on a character boundary", async () => {
   reset(); setSwitch(true);
-  const sql = `INSERT INTO dbo.U (t) VALUES (N'${"é€😀".repeat(1200)}')`;
-  assert.ok(Buffer.byteLength(sql) > 8192);
+  const sql = `INSERT INTO dbo.U (t) VALUES (N'${"é€😀".repeat(120_000)}')`;
+  assert.ok(Buffer.byteLength(sql) > lib.STATEMENT_CAP_BYTES);
   const e = rowOf(await lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", sql }));
   assert.equal(e.truncated, true);
   const text = lib.liveStatement(store(), e);
   assert.ok(!text.includes("�"), "no broken character");
   const kept = text.slice(0, text.indexOf("\n-- [coop: statement truncated"));
   assert.ok(sql.startsWith(kept));
-  assert.ok(Buffer.byteLength(kept) <= 8192 && Buffer.byteLength(kept) > 8192 - 4);
+  assert.ok(Buffer.byteLength(kept) <= lib.STATEMENT_CAP_BYTES && Buffer.byteLength(kept) > lib.STATEMENT_CAP_BYTES - 4);
 });
 
 test("the model is blocked from live/<day>/log.jsonl and its blobs/", async () => {
@@ -605,6 +574,70 @@ test("the model is blocked from live/<day>/log.jsonl and its blobs/", async () =
 });
 
 // --- Round 3: keep the literal values; a live row is a diff that takes comments --
+
+/** A long CASE and CTE body, multi-line with CRLF: an ordinary reporting definition. */
+function longDefinition(name = "dbo.vCustomer", extra = "") {
+  const cases = Array.from({ length: 400 }, (_, i) => `    WHEN c.StatusCode = ${i} THEN N'Status ${i} (d365 code ${1000 + i})'`).join("\r\n");
+  return [
+    `CREATE OR ALTER VIEW ${name} AS`,
+    "WITH active AS (",
+    "  SELECT c.CustomerKey, c.Name, c.Email, c.StartDate",
+    "  FROM stg.d365_Customer AS c",
+    "  WHERE c.Status <> 'Retired' AND c.StartDate >= '2024-01-01' AND c.Email <> 'a@b.com'",
+    ")",
+    "SELECT a.CustomerKey, a.Name, -- O'Brien and Zoë stay as written",
+    "  CASE",
+    cases,
+    "    ELSE N'Unknown' END AS StatusName,",
+    `  CAST(12.50 AS decimal(9, 2)) AS Fee${extra}`,
+    "FROM active AS a;",
+    "",
+  ].join("\r\n");
+}
+
+test("ordinary SQL with literals is stored in full, byte for byte, and comes back identical from the History view", async () => {
+  reset(); setSwitch(true);
+  const statements = [
+    longDefinition(),
+    "UPDATE dbo.Employee SET Status = 'Retired', LeftOn = '2026-11-30', Email = 'a@b.com' WHERE Name = N'José O''Brien' AND EmployeeId = 1042;",
+    "EXEC dbo.LoadCustomer @CustomerKey = 1001, @SourceKey = 7, @Day = '2026-11-30';",
+    "MERGE dbo.DimDate AS t\r\nUSING stg.Date AS s ON t.DateKey = s.DateKey\r\nWHEN NOT MATCHED THEN INSERT (DateKey, Label) VALUES (s.DateKey, 'FY27 Q2');\r\n",
+  ];
+  assert.ok(Buffer.byteLength(statements[0]) > 8 * 1024, "the definition is past the old 8 KB cap");
+  for (const sql of statements) {
+    const e = rowOf(await lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", target: "DevWH", statementClass: "ALTER", objects: ["dbo.X"], sql }));
+    assert.equal(e.excluded, undefined, sql.slice(0, 60));
+    assert.equal(e.truncated, undefined);
+    assert.equal(e.statementBytes, Buffer.byteLength(sql));
+    assert.equal(lib.liveStatement(store(), e), sql, "the blob holds it exactly");
+    assert.equal(view.historyDiff(repo, e.id, { on: true }).data.statement, sql, "the History view (and so Copy) gets it exactly");
+  }
+});
+
+test("the backstop is hasSecretText plus the connection-string test on the raw text, nothing more", async () => {
+  reset(); setSwitch(true);
+  for (const sql of ["UPDATE dbo.Cfg SET c = 'jdbc:sqlserver://x;user=sa'", "UPDATE dbo.Cfg SET c = 'Data Source=x;Initial Catalog=y;'", "UPDATE dbo.Cfg SET c = 'Authorization: Bearer abc'", "UPDATE dbo.Cfg SET api_key = 'q9Zx7Lm2'", "-- token=ghp_abcdefghijklmnopqrstuvwxyz0123\nUPDATE dbo.T SET a = 1"]) {
+    assert.equal(lib.statementExclusion(sql), "secret-looking text", sql);
+  }
+  // The round-2 SQL denylist is gone: these are stored as written.
+  for (const sql of ["EXEC dbo.Load @CustomerKey = 1001", "EXEC sp_addlogin 'app', 'x'", "UPDATE dbo.T SET c = ENCRYPTBYPASSPHRASE('k', c)"]) {
+    assert.equal(lib.statementExclusion(sql), "", sql);
+  }
+});
+
+test("a statement over the cap with secret-looking text past the cut is excluded, not stored cut", async () => {
+  reset(); setSwitch(true);
+  const sql = `${longDefinition().repeat(Math.ceil(lib.STATEMENT_CAP_BYTES / Buffer.byteLength(longDefinition())) + 1)}\r\n-- conn: Server=tcp:x.database.windows.net;Password=hunter2;`;
+  assert.ok(sql.indexOf("hunter2") > lib.STATEMENT_CAP_BYTES, "the secret is past the cut");
+  const e = rowOf(await lib.recordLiveSql({ cwd: repo, tool: "t", environment: "dev", statementClass: "ALTER", objects: ["dbo.vCustomer"], sql }));
+  assert.equal(e.excluded, "secret-looking text");
+  assert.equal(e.statement, null);
+  assert.equal(e.truncated, undefined, "no truncation marker for text that was not stored");
+  assert.deepEqual(e.objects, []);
+  assert.equal(existsSync(join(store(), "live", e.day, "blobs")), false, "no blob was written");
+  assert.ok(!logText(e).includes("hunter2"));
+  assert.match(lib.historyLines([e])[0], /statement not kept: secret-looking text/);
+});
 
 test("pi-mcp-adapter's server-less prefixed proxy call is coop's managed Warehouse (Neon r2 Minor 3)", async () => {
   reset(); setSwitch(true); managed("dev");
