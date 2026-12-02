@@ -246,9 +246,10 @@ await check("a live SQL row: labelled Live SQL with environment, class, objects 
   assert.match(rows[0].textContent, /Live SQL · dev · UPDATE dbo\.Customer on DevWH/);
   assert.match(rows[0].textContent, /ok$/);
   assert.match(box.querySelector(".pane-summary").textContent, /Live SQL rows are kept for 30 days\.$/);
-  // The newest (the live row) is selected: its statement, a Copy, no Restore.
+  // The newest (the live row, row data) is selected: its statement, a Copy, no Restore.
   assert.equal(box.querySelector(".change-restore"), null);
-  assert.match(box.querySelector(".change-head").textContent, /coop cannot undo a live change/i);
+  assert.match(box.querySelector(".change-head").textContent, /coop cannot undo this live change/i);
+  assert.equal(rows[0].getAttribute("title").includes("cannot undo this live change"), true);
   assert.deepEqual(diffLines(box), ["UPDATE dbo.Customer", "SET a = 1;"], "the statement as an all-new diff in the file diff viewer");
   assert.match(box.querySelector(".live-compared").textContent, /^first recorded live change to these objects$/);
   dom.click(box.querySelector(".change-copy"));
@@ -410,6 +411,35 @@ await check("the review bar goes away when going from a commented live SQL row t
   dom.click(rows[0]);
   await dom.settle();
   assert.ok(box.querySelector(".review-bar"), "back on the live row, its comment and bar are there again");
+});
+
+// --- Dev safety net: a live row with saved before-definitions has Restore -----------
+
+await check("a live DDL row with saved before-definitions offers Restore (/history restore <id>); one without says why not", async () => {
+  const defs = [{ name: "dbo.vCustomer", kind: "view", before: "CREATE VIEW dbo.vCustomer AS\nSELECT 1 AS a;", after: "CREATE VIEW dbo.vCustomer AS\nSELECT 2 AS a;" }];
+  const { box, dom, prompts, repo: r } = await mountLive("live-undo", [
+    { sql: "ALTER VIEW dbo.vCustomer AS\nSELECT 2 AS a;", statementClass: "ALTER", objects: ["dbo.vCustomer"], definitions: defs },
+    { sql: "ALTER VIEW dbo.vOther AS\nSELECT 1 AS a;", statementClass: "ALTER", objects: ["dbo.vOther"], capture: "timed out after 8 s" },
+  ]);
+  const rows = view.historyRows(r, { on: true, env }).data.entries;
+  assert.equal(rows[0].restorable, false, "the newest (capture failed) has no undo");
+  assert.match(rows[0].undoNote, /before not captured: timed out after 8 s/);
+  assert.equal(rows[1].restorable, true);
+  assert.deepEqual(rows[1].defined, ["dbo.vCustomer"]);
+  assert.ok(rows.every((e) => !("definitions" in e)), "blob names stay in the main process");
+  const items = box.querySelectorAll(".history-row");
+  assert.match(items[0].getAttribute("title"), /cannot undo this live change \(before not captured: timed out after 8 s\)/);
+  assert.match(items[1].getAttribute("title"), /Restore undoes its definitions \(never row data\)/);
+  // The failed-capture row is selected first: no Restore, the reason shown.
+  assert.equal(box.querySelector(".change-restore"), null);
+  assert.match(box.querySelector(".change-head").textContent, /before not captured: timed out after 8 s/);
+  dom.click(items[1]);
+  await dom.settle();
+  const restore = box.querySelector(".change-restore");
+  assert.ok(restore, "the row with saved definitions has Restore");
+  assert.match(box.querySelector(".change-head").textContent, /before-definitions saved for dbo\.vCustomer/);
+  dom.click(restore);
+  assert.deepEqual(prompts, [`/history restore ${rows[1].id}`]);
 });
 
 if (failed) { console.log(`  ✗ ${failed} change history pane test(s) FAILED`); process.exit(1); }

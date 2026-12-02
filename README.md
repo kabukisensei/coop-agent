@@ -390,7 +390,7 @@ it is close to and stops.
 | `coop project home [<folder>]` | Show this Windows user's client folder record (client, folder, project file), or set it to `<folder>` (the folder given becomes the client folder; the project file is the one found in or above it) |
 | `coop folders` | Print the three places coop uses (this machine, this client, the repository) with their real paths; read-only |
 | `coop cleanup [status\|now\|days <N>\|off]` | This client's saved sessions, backups and drafts: coop removes the ones older than 45 days once a day when it starts. `status` (the default) shows how much is there and how much is due, `now` removes it at once, `days <N>` changes the age, `off` keeps everything. The setting is `cleanup.days` in `~/.coop/config`. Logs cap themselves and each update deletes its own download The same daily run removes what coop and its parts leave behind: the memory extension's recovery copies after 7 days, Pi's per-call temp files after 2 days, the retired `coop web` profile, this user's standards copies once the machine folder is in use, and backups older than the cleanup age in a `.backups` folder from before v0.38.0 (the repository's or the client folder's; one with a file git tracks is left alone). A backup of 50 MB or more goes after 7 days, a file named `NUL` in the launch folder, the repository, the client folder or the home folder after 1 day, and a window data folder (`desktop\data`) that no window has opened for the cleanup age goes whole; the one used last always stays. A folder literally named `%SystemDrive%` in those same folders goes too. |
-| `coop settings [--json]`, `coop settings set <key> on\|off` | This client's features (SQL source control starts off, the other four on; any can be turned off) and its other settings (cleanup age, startup). The features: Client instructions (`instructions`), Change history (`history`), Diff review comments (`comments`), Daily lineage refresh (`docs-refresh`) and SQL source control (`sql-source`, the same switch as `/sql-source on\|off`). Client instructions: with it on, the client home repository's `.coop/rules/` files (`AGENTS.md`, optional `product.md`, `tech.md`, `structure.md`, and `corrections.md`) reach coop as a hidden note with its own 2,000-token cap, only as they are on the repository's upstream main branch (plus corrections approved here with the card; a local unpushed edit is not loaded and is counted), a line that tries to relax a coop rule or holds a secret is dropped and named, `/correct` adds a correction after an Add / Edit / No card, and committing those files asks. Change history: with it on, coop keeps a private, local log of its own file edits (`~/.coop/history`, never pushed; secrets and data files are recorded without content), `/history` lists them and `/history restore <id>` puts a file back after asking, with a backup first; the window's Changes pane has a History view. The model never sees it. Daily lineage refresh: with it on, once a day, 20 minutes after Windows sign-in or after coop starts (whichever comes first, never during start-up), a background script reads the dev database again and rebuilds the lineage docs in the repository's docs folder (changed docs show in Changes; nothing is committed; a dev target that names production is never read); doctor and the next session start show one line (`Docs refreshed 08:21, 3 files changed.` or why it was skipped), and `/setup-docs refresh` runs it now. Saved in `~/.coop/config` (`features.*`, and `sql_source_control.enabled` for SQL source control) through the one writer, `lib/features.mjs`, which keeps every other key and leaves a file it cannot read as it is. The window's Settings shows the same list ("Features (this client)"). `coop config` stays Pi's own command. |
+| `coop settings [--json]`, `coop settings set <key> on\|off` | This client's features (SQL source control starts off, the other four on; any can be turned off) and its other settings (cleanup age, startup). The features: Client instructions (`instructions`), Change history (`history`), Diff review comments (`comments`), Daily lineage refresh (`docs-refresh`) and SQL source control (`sql-source`, the same switch as `/sql-source on\|off`). Client instructions: with it on, the client home repository's `.coop/rules/` files (`AGENTS.md`, optional `product.md`, `tech.md`, `structure.md`, and `corrections.md`) reach coop as a hidden note with its own 2,000-token cap, only as they are on the repository's upstream main branch (plus corrections approved here with the card; a local unpushed edit is not loaded and is counted), a line that tries to relax a coop rule or holds a secret is dropped and named, `/correct` adds a correction after an Add / Edit / No card, and committing those files asks. Change history: with it on, coop keeps a private, local log of its own file edits (`~/.coop/history`, never pushed; secrets and data files are recorded without content), `/history` lists them and `/history restore <id>` puts a file back after asking, with a backup first, or undoes a dev/test live change's definitions (the dev safety net, below); the window's Changes pane has a History view. The model never sees it. Daily lineage refresh: with it on, once a day, 20 minutes after Windows sign-in or after coop starts (whichever comes first, never during start-up), a background script reads the dev database again and rebuilds the lineage docs in the repository's docs folder (changed docs show in Changes; nothing is committed; a dev target that names production is never read); doctor and the next session start show one line (`Docs refreshed 08:21, 3 files changed.` or why it was skipped), and `/setup-docs refresh` runs it now. Saved in `~/.coop/config` (`features.*`, and `sql_source_control.enabled` for SQL source control) through the one writer, `lib/features.mjs`, which keeps every other key and leaves a file it cannot read as it is. The window's Settings shows the same list ("Features (this client)"). `coop config` stays Pi's own command. |
 | `coop project status\|get\|share [--root <dir>] [--force]` | The shared project file from a shell: compare `.coop/project.yml` with the team's copy on origin, get the team's version (a fast-forward pull when nothing else would move, else only that file with a backup), or share yours (commits only that file and pushes the current branch; `--force` from a branch other than the default). Same code as `/project-get`, `/project-share` and the window's Project pane |
 
 `coop data-doc` **flows straight through** to `coop-data-doc` — every subcommand
@@ -735,11 +735,40 @@ and blocked calls are not recorded. In the Changes pane's History view a live ro
 opens as a diff in the same viewer as a file: against the earlier live change to
 the same objects when there is one (a line says which), otherwise as all new.
 With Diff review comments on, you can comment on its lines and send the comments
-to coop like any diff's. It has a Copy button and no Restore: coop cannot undo a
-live change. `/history` lists the same rows. Live SQL rows are kept for 30 days
-(or `cleanup.days` when that is shorter), then their day folders are removed at
-session start and by the daily cleanup. The guardrails audit log still never
-holds SQL text.
+to coop like any diff's. It has a Copy button. `/history` lists the same rows.
+Live SQL rows are kept for 30 days (or `cleanup.days` when that is shorter), then
+their day folders are removed at session start and by the daily cleanup. The
+guardrails audit log still never holds SQL text.
+
+**Dev safety net (definitions only).** Before a dev or test write that creates,
+alters or drops a view, procedure, function, trigger or table runs, coop reads
+each named object's current definition (the catalog text for a module; a
+snapshot-shaped `CREATE TABLE` for a table's columns) with the same read-only
+helper and identity rules as any governed read, bounded (8 seconds in all by
+default, `history.capture_seconds` in `~/.coop/config` sets 1 to 120; at most
+25 objects) and fail open: if the read cannot run or times out, the write still
+goes ahead and the row says `before not captured: <why>`. An object that does
+not exist yet is recorded as "did not exist". After the write coop reads the
+definitions again and tells you once where to review it: `Live SQL dev write
+recorded (change <id>): review it in the Changes pane (History) or Open in
+editor for SSMS; undo: /history restore <id> (definitions only)`. Such a row
+has Restore in the History view and `/history restore <id>` works on it: coop
+builds the undo (`CREATE OR ALTER` with the before-definition for a changed
+module; `DROP` for an object that did not exist before, which asks as any drop
+does; for a table, a dropped column added back nullable and a column the write
+added dropped, while a changed type or nullability, an identity column and
+anything coop cannot read back are MANUAL, shown with the before-definition and
+never run), shows the diff, says when the object changed again since (its
+current definition differs from how the change left it) or when it cannot tell,
+and only after you approve asks coop to run the script through the Warehouse
+SQL tool, one call per statement that T-SQL wants alone in its batch (a
+`CREATE OR ALTER` of a view, procedure, function or trigger), where the usual
+approvals apply. The writes it makes are recorded as the undo of that
+change and can themselves be undone. Row data is never saved and never restored;
+INSERT, UPDATE, DELETE, MERGE and EXEC rows have no undo. Production and
+unknown targets are never read. The before-definitions live in the row's own
+day folder under the same rules as everything else in the history (local,
+never pushed, secret-looking text withheld).
 
 ---
 

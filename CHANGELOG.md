@@ -5,10 +5,81 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **Dev safety net: before-definitions and undo for live dev and test SQL writes.**
+  Before a dev or test write that creates, alters or drops a view, procedure,
+  function, trigger or table runs, coop reads each named object's current
+  definition (the catalog text for a module, a snapshot-shaped `CREATE TABLE` for a
+  table's columns) with a new read-only helper, `lib/sql_definitions.py`, under the
+  same target and identity rules as any governed read: bounded (8 seconds in all by
+  default, `history.capture_seconds` in `~/.coop/config` sets 1 to 120; at most 25
+  objects), fail open (a read that cannot run or times out leaves `before not
+  captured: <why>` on the row and the write goes ahead), never for production,
+  unknown or another MCP server's target, and never for INSERT, UPDATE, DELETE,
+  MERGE or EXEC. The definitions are saved in the live row's own day folder, keyed
+  by object, under the history's existing rules (local, never pushed, secret-looking
+  text withheld, 30-day retention), and the after-definitions are read once the
+  write is done. Such a row has Restore in the Changes pane's History view and
+  `/history restore <id>` works on it: coop builds the undo (`CREATE OR ALTER` with
+  the before-definition for a changed module; `DROP` for an object that did not
+  exist before, which asks as any drop does; for a table, a dropped column added
+  back nullable and a column the write added dropped, with a changed type or
+  nullability, an identity column and anything unreadable shown as MANUAL and never
+  run), shows the diff, warns when an object changed again since the write, and
+  only after you approve asks coop to run the script through the Warehouse SQL
+  tool, one call per batch (a module's `CREATE OR ALTER` is the only statement in
+  its batch, as T-SQL requires), where the usual approvals apply. The writes it
+  makes are recorded as the undo of that change and can themselves be undone. Row
+  data is never saved and never restored. After every dev or test write that ran,
+  one notice says where to review it (the Changes pane's History view, or Open in
+  editor for SSMS) and how to undo it.
+
+- **`schema_compare` points to the reviewer's detail page.** When the pinned
+  coop-schema-compare writes `report-detail.md` beside `report.md`, the result's
+  new `detail` field carries its bare file name and the result line tells the
+  user where to read what changed in each object. It is never read to answer,
+  since it can hold client SQL. An older package writes none and nothing changes.
+
 ### Changed
 - **New tool pins:** coop-data-doc 1.6.6, coop-schema-compare 0.1.18. Setup keeps a live source's repo (SQL or Power BI) and treats the live dev database as the SQL source, so a Power BI-only answer no longer writes a config that fails with "live_sources.dev.repo names 'sql', which is not under `repos`"; schema compare also writes `report-detail.md`, a per-object companion to `report.md` for a reviewer.
 
 ### Fixed
+- **Dev safety net, pre-merge review fixes.** The before-definition reader
+  resolves the target and requires a dev or test label before any token is minted
+  or connection opened, on the contract path and on the legacy one-target path
+  (the managed endpoint's label; production, blank or unknown is refused), as the
+  catalog snapshot does. The undo runs one Warehouse SQL call per batch instead of
+  one batch for every statement. An object whose after-definition or current state
+  was not read is said in the card (`CANNOT TELL IF CHANGED SINCE`) instead of
+  being overwritten silently; a MANUAL item the diff does not show comes with its
+  before-definition, and the card and `/history` say what the capture left out. The
+  reader must reach the write's own target (database and environment). A call
+  that starts with a module's `CREATE` or `ALTER` captures that module alone, so
+  the DDL and `#temp` tables in a procedure's body are never captured or undone, and
+  a name the reader does not support no longer fails the whole read. The undo
+  request to the model is fenced against backtick runs and refused over 128,000
+  characters; a definition holding a connection string is withheld like a
+  statement. A table whose columns the catalog does not give has no definition
+  (no undo that drops every column). A stopped helper takes its child processes
+  with it. Bracketed names with dots or spaces keep one key each, and a bare name
+  resolves in the principal's default schema as the statement did. A long
+  commented header no longer makes the undo builder's regex exponential. The
+  capture budget is the helper's query timeout too, and a turn stopped during the
+  read ends it and blocks the call.
+- **Dev safety net, second review round.** The undo builder reads a definition's
+  leading comments in one pass: a dash banner (`--------`) or a run of block
+  comments ahead of a line that is not `CREATE` used to take exponential time in
+  the regex that replaced the first one. A turn stopped during the before read now
+  reaches the reader process: the running helper (or the PowerShell that finds the
+  Fabric Python) is stopped with its process tree, nothing is started after the
+  stop, and a stopped resolver's answer is not remembered. A stopped call no longer
+  uses up the approved undo script's key, so the model's next try is still recorded
+  as the undo. `history.capture_seconds` must be a number (`true` is no longer read
+  as 1 second). An undo is refused when this coop's Warehouse is not named, as it
+  is when it is named differently. The reader's process test runs stub helpers under
+  the real Python instead of `.cmd` files, which Node refuses without a shell on
+  Windows.
+
 - **Critical-thinking prompts read the right way round.** The coop-workflow line on
   keeping judgment now says the *person's* judgment stays in the loop for what to build,
   what a change touches and whether it is safe to ship (it said "your own"). `/devil`
@@ -16,12 +87,6 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   person to approve. The `git-helper` PR template carries the PASS/FAIL/NOT RUN and
   Decisions & assumptions sections `/pr-description` already asked for.
 
-### Added
-- **`schema_compare` points to the reviewer's detail page.** When the pinned
-  coop-schema-compare writes `report-detail.md` beside `report.md`, the result's
-  new `detail` field carries its bare file name and the result line tells the
-  user where to read what changed in each object. It is never read to answer,
-  since it can hold client SQL. An older package writes none and nothing changes.
 
 ## [0.45.0] — 2026-12-01
 
