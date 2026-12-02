@@ -62,6 +62,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -257,15 +258,32 @@ def _project(cwd: Path) -> tuple[dict[str, Any] | None, Path | None]:
     return (project if isinstance(project, dict) else {}), Path(found)
 
 
+# The two Windows reparse tags that point somewhere else: a symbolic link and a
+# junction (mount point). Every other reparse point (OneDrive and other Cloud Files
+# placeholders, deduplicated or compressed files) is the folder or file itself.
+_LINK_TAGS = frozenset({
+    getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+    getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+})
+
+
 def _is_link(path: Path) -> bool:
-    """A symbolic link, or on Windows a junction or any other reparse point."""
+    """A symbolic link, or on Windows a junction: a name that points somewhere
+    else, so a write through it would land in a folder coop did not name. A
+    reparse point of any other kind (a OneDrive folder, a Cloud Files
+    placeholder) is not a link: the reparse TAG decides, never the attribute."""
     try:
         if path.is_symlink():
             return True
-        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+        isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
+        if isjunction is not None and isjunction(path):
+            return True
+        st = os.lstat(path)
     except OSError:
         return False
-    return bool(attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    if not getattr(st, "st_file_attributes", 0) & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        return False
+    return getattr(st, "st_reparse_tag", 0) in _LINK_TAGS
 
 
 def ensure_live_ignore(live_folder: Path) -> str:

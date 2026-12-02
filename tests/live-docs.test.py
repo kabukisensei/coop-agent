@@ -420,6 +420,47 @@ with tempfile.TemporaryDirectory() as tmp:
     (folderish / "live" / ".gitignore").mkdir(parents=True)
     assert ld.ensure_live_ignore(folderish / "live") == "not_written", "a .gitignore that is a folder is not 'present'"
 
+    # On Windows the reparse TAG decides, never the attribute: a symbolic link or a
+    # junction points somewhere else; a OneDrive (Cloud Files) folder or placeholder,
+    # a deduplicated file and every other reparse point is the thing itself, so a
+    # repo under OneDrive gets its live/.gitignore. Faked lstat answers (no Windows
+    # needed): the decision is the same on every platform.
+    class WindowsStat:
+        def __init__(self, tag: int, reparse: bool = True) -> None:
+            self.st_mode = stat.S_IFDIR | 0o777
+            self.st_file_attributes = 0x10 | (0x400 if reparse else 0)
+            self.st_reparse_tag = tag
+    cases = [
+        ("OneDrive folder (IO_REPARSE_TAG_CLOUD)", 0x9000001A, True, False),
+        ("Cloud Files placeholder (a CLOUD_* tag)", 0x9000401A, True, False),
+        ("deduplicated (IO_REPARSE_TAG_DEDUP)", 0x80000013, True, False),
+        ("symbolic link (IO_REPARSE_TAG_SYMLINK)", 0xA000000C, True, True),
+        ("junction (IO_REPARSE_TAG_MOUNT_POINT)", 0xA0000003, True, True),
+        ("a plain folder with no reparse point", 0, False, False),
+        ("a link tag without the reparse attribute is not read", 0xA000000C, False, False),
+    ]
+    with mock.patch.object(Path, "is_symlink", return_value=False), mock.patch.object(os.path, "isjunction", return_value=False, create=True):
+        for label, tag, reparse, want in cases:
+            with mock.patch.object(os, "lstat", return_value=WindowsStat(tag, reparse)):
+                assert ld._is_link(Path(tmp) / "any") is want, f"{label}: want {want}"
+        # An lstat answer without st_reparse_tag at all (Python before 3.8, or not Windows): not a link.
+        class BareStat:
+            st_mode = stat.S_IFDIR | 0o777
+            st_file_attributes = 0x10 | 0x400
+        with mock.patch.object(os, "lstat", return_value=BareStat()):
+            assert ld._is_link(Path(tmp) / "any") is False, "no tag to read: not a link"
+    # The whole decision through ensure_live_ignore: a OneDrive live/ gets the ignore file.
+    cloud = fresh("onedrive")
+    (cloud / "live").mkdir()
+    with mock.patch.object(os, "lstat", side_effect=lambda p, *a, **k: WindowsStat(0x9000001A)):
+        assert ld.ensure_live_ignore(cloud / "live") == "written", "a Cloud Files folder is not a link"
+    assert (cloud / "live" / ".gitignore").read_bytes() == b"*\n"
+    # is_symlink and isjunction say link: a link whatever the tag says.
+    with mock.patch.object(Path, "is_symlink", return_value=True):
+        assert ld._is_link(cloud / "live") is True
+    with mock.patch.object(os.path, "isjunction", return_value=True, create=True):
+        assert ld._is_link(cloud / "live") is True
+
     for key in (ld.TOOL_ENV, "COOP_TEST_RECORD", ld.TOKEN_ENV):
         os.environ.pop(key, None)
 
