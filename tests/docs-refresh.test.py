@@ -229,11 +229,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         out = ld.refresh(cwd=root, config=str(config))
         assert out["state"] == "dev_is_prod", out
     assert not any(c["argv"][0] in ("snapshot", "config-set") for c in calls(record)), calls(record)
+    assert not (root / "live").exists(), "a setup or refresh refused as dev_is_prod leaves no live/ behind"
     del os.environ["COOP_PROJECT_YML"]
 
     # --- build ------------------------------------------------------------------------
     record.unlink()
     (root / "live" / "dev").mkdir(parents=True)
+    assert not (root / "live" / ".gitignore").exists(), "nothing wrote the ignore yet: the build below must"
     docs = root / "data-docs"
     docs.mkdir()
     (docs / "same.md").write_text("same\n", encoding="utf-8")
@@ -245,7 +247,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     out = ld.execute({"command": "build", "config": str(config), "timeout_seconds": 60}, cwd=root)
     # changed.md, removed.md and the new site page: same.md is rewritten with the same bytes
     assert out == {"ok": True, "state": "ok", "files_changed": 3}, out
-    assert (root / "live" / ".gitignore").read_text(encoding="utf-8") == "*\n", "live/ is kept out of the repository"
+    assert (root / "live" / ".gitignore").read_bytes() == b"*\n", "live/ is kept out of the repository (LF on every platform)"
     builds = [c for c in calls(record) if c["argv"][0] == "build"]
     assert [c["argv"] for c in builds] == [["build", "--non-interactive"]] and Path(builds[0]["cwd"]).resolve() == root.resolve(), builds
     assert {c["argv"][0] for c in calls(record)} == {"show-config", "build"}, "nothing but show-config and build"

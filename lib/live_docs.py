@@ -25,6 +25,16 @@ part: which databases, under which identity, and how old a snapshot may get.
   the config's folder, exactly as the session-start refresh rebuilds, plus how
   many files in the config's `output.dir` and `site_dir` it changed (a content
   hash before and after; nothing else is read or written).
+- `live/.gitignore` (`*`): `live/` is coop's own copy of the dev definitions,
+  never committed or synced anywhere. The ignore is written before the first
+  snapshot can land, by `setup` (once the config names `live/`, so a setup that
+  fails leaves no folder behind) and by `refresh` (just before the first snapshot
+  under `live/`), as well as by `build` when the folder is there; only when
+  missing, never overwritten (create-new, LF), only in the `live/` folder beside
+  the config (the folder `setup` puts the snapshot repos under), and never through
+  a link or junction or over a `.gitignore` that is not a plain file. A folder
+  that cannot be written is `live_ignore: "not_written"` in the answer and blocks
+  nothing else.
 - `dev_is_prod`: a dev entry that names a production database is refused before
   anything is resolved or minted (`setup` and `refresh`): the same server and
   database, workspace and item, or Lakehouse SQL endpoint as any `prod` entry
@@ -247,6 +257,41 @@ def _project(cwd: Path) -> tuple[dict[str, Any] | None, Path | None]:
     return (project if isinstance(project, dict) else {}), Path(found)
 
 
+def _is_link(path: Path) -> bool:
+    """A symbolic link, or on Windows a junction or any other reparse point."""
+    try:
+        if path.is_symlink():
+            return True
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def ensure_live_ignore(live_folder: Path) -> str:
+    """`live/.gitignore` holding `*`, before any snapshot lands there: "written",
+    "present" (a plain file, left exactly as it is) or "not_written" (the folder
+    or the file could not be created, or `live/` or the `.gitignore` is a link,
+    a junction or a folder: the `*` would land somewhere coop did not name;
+    nothing else stops). The only code path that writes this file."""
+    ignore = live_folder / ".gitignore"
+    try:
+        if _is_link(live_folder) or _is_link(ignore):
+            return "not_written"
+        if ignore.exists():
+            return "present" if ignore.is_file() else "not_written"
+        live_folder.mkdir(parents=True, exist_ok=True)
+        # create-new: a file another process wrote meanwhile is never overwritten
+        with open(ignore, "x", encoding="utf-8", newline="\n") as fh:
+            fh.write("*\n")
+    except FileExistsError:
+        # the file landed meanwhile: present; a file where the folder should be: not written
+        return "present" if ignore.is_file() and not _is_link(ignore) else "not_written"
+    except OSError:
+        return "not_written"
+    return "written"
+
+
 def _resolve(spec: str, cwd: Path) -> tuple[sql_query.ResolvedTarget | None, str, str, dict[str, Any] | None]:
     """(target, host, token, None) for one dev spec, or (None, '', '', error)."""
     target, error = sql_query.resolve_target(cwd=cwd, environment=spec)
@@ -304,7 +349,9 @@ def setup(*, cwd: Path, config: Any) -> dict[str, Any]:
     )
     if code != 0:
         return result("config_not_written" if code > 0 else "tool_unavailable" if code == -1 else "tool_timeout")
-    return result("ok", sources=sources)
+    # Only now that the config names live/ as the snapshot folder: ignored from its
+    # first file. A setup that failed above leaves no live/ behind.
+    return result("ok", sources=sources, live_ignore=ensure_live_ignore(config_path.parent / LIVE_FOLDER))
 
 
 # --- the config's live sources -----------------------------------------------------
@@ -340,6 +387,8 @@ def _live_sources(config: dict[str, Any], config_path: Path) -> list[dict[str, A
                 "server": str(entry.get("server", "")),
                 "database": str(entry.get("database", "")),
                 "folder": (config_path.parent / os.path.expanduser(path)).resolve(),
+                # the same folder with no link followed: is it under live/ by name?
+                "named": Path(os.path.normpath(config_path.parent.resolve() / os.path.expanduser(path))),
             }
         )
     return out
@@ -453,6 +502,13 @@ def refresh(*, cwd: Path, config: Any, max_age_days: Any = None, now: datetime |
             first_error = first_error or error
             continue
         resolved.append((server, target.database, token))
+    # live/.gitignore just before the first snapshot that lands under the live/
+    # folder beside the config (the folder setup puts the sources under; the leaf is
+    # not resolved, so a link there is seen as one and refused). A folder coop did
+    # not name is never given an ignore file, and a refresh that reads nothing
+    # leaves no live/ behind.
+    live_folder = config_path.parent.resolve() / LIVE_FOLDER
+    live_ignore = ""
     taken = 0
     for source in due:
         match = next((r for r in resolved if _same(r[0], source["server"]) and _same(r[1], source["database"])), None)
@@ -461,6 +517,8 @@ def refresh(*, cwd: Path, config: Any, max_age_days: Any = None, now: datetime |
                 return {**first_error, "sources": rows}
             rows.append({"name": source["name"], "state": "not_a_dev_target"})
             continue
+        if not live_ignore and source["named"].parent == live_folder:
+            live_ignore = ensure_live_ignore(live_folder)
         before = snapshot_files(source["folder"])
         since = str(_manifest(source["folder"]).get("taken_at") or "")
         data, code = _run_json(
@@ -497,7 +555,10 @@ def refresh(*, cwd: Path, config: Any, max_age_days: Any = None, now: datetime |
             row["changes_file"] = f"{LIVE_FOLDER}/{CHANGES_FILE}" if record_changes(config_path.parent / LIVE_FOLDER, section) else ""
         rows.append(row)
     failed = [row for row in rows if row["state"] not in ("taken", "fresh")]
-    return result("ok" if not failed else "partial" if taken else "failed", sources=rows, taken=taken)
+    out = result("ok" if not failed else "partial" if taken else "failed", sources=rows, taken=taken)
+    if live_ignore:
+        out["live_ignore"] = live_ignore
+    return out
 
 
 # --- the daily refresh's rebuild ---------------------------------------------------
@@ -547,12 +608,10 @@ def build(*, cwd: Path, config: Any, timeout_seconds: Any = None) -> dict[str, A
         if isinstance(output.get(key), str) and output[key]
     ]
     live = config_path.parent / LIVE_FOLDER
-    try:
-        # live/ is one teammate's copy of the dev definitions (coop-tools ignoreLiveFolder)
-        if live.is_dir() and not (live / ".gitignore").exists():
-            (live / ".gitignore").write_text("*\n", encoding="utf-8")
-    except OSError:
-        pass
+    # live/ is one teammate's copy of the dev definitions: the same ignore file the
+    # same way (LF, create-new), only when the folder is there and is not a link.
+    if live.is_dir() and not _is_link(live):
+        ensure_live_ignore(live)
     before = _tree_hashes(folders)
     limit = min(BUILD_TIMEOUT_SECONDS, timeout_seconds) if timeout_seconds is not None else BUILD_TIMEOUT_SECONDS
     try:

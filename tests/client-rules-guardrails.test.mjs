@@ -459,11 +459,14 @@ try {
     assert.equal(cg.isClientCorrectionsPath(".coop/rules/corrections.md.bak"), false);
   });
 
-  await t("Change history on (the default): a denied edit or a non-edit call still reads nothing under .coop/rules/; only an approved edit snapshots the file", async () => {
+  await t("Change history on (every file edit): a denied edit or a non-edit call still reads nothing under .coop/rules/; only an approved edit snapshots the file", async () => {
     resetHard();
     const config = join(process.env.HOME, ".coop", "config");
     const pinned = fs.readFileSync(config, "utf8");
-    fs.rmSync(config); // no config: every default, Change history on
+    // Change history on (its default) with history.paths "all": the default scope
+    // (SQL, TMDL, Power BI definitions, the daily log) would skip a .md before
+    // reading it, and this check's positive control is a snapshot of AGENTS.md.
+    fs.writeFileSync(config, JSON.stringify({ features: { history: true }, history: { paths: "all" } }));
     // Change history is wired when the guardrails load (/history registered), so
     // this check gets its own instance, loaded with the switch on.
     const onHandlers = {};
