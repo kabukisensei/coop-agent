@@ -5,6 +5,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **New tool pins:** coop-data-doc 1.6.6, coop-schema-compare 0.1.18. Setup keeps a live source's repo (SQL or Power BI) and treats the live dev database as the SQL source, so a Power BI-only answer no longer writes a config that fails with "live_sources.dev.repo names 'sql', which is not under `repos`"; schema compare also writes `report-detail.md`, a per-object companion to `report.md` for a reviewer.
+
 ### Fixed
 - **Critical-thinking prompts read the right way round.** The coop-workflow line on
   keeping judgment now says the *person's* judgment stays in the loop for what to build,
