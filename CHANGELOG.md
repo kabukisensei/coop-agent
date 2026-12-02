@@ -34,6 +34,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   one notice says where to review it (the Changes pane's History view, or Open in
   editor for SSMS) and how to undo it.
 
+- **`schema_compare` points to the reviewer's detail page.** When the pinned
+  coop-schema-compare writes `report-detail.md` beside `report.md`, the result's
+  new `detail` field carries its bare file name and the result line tells the
+  user where to read what changed in each object. It is never read to answer,
+  since it can hold client SQL. An older package writes none and nothing changes.
+
 ### Fixed
 - **Dev safety net, pre-merge review fixes.** The before-definition reader
   resolves the target and requires a dev or test label before any token is minted
@@ -71,12 +77,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the real Python instead of `.cmd` files, which Node refuses without a shell on
   Windows.
 
-### Changed
-- **Change history** live rows say whether they can be undone: `(undo: /history
-  restore <id>; definitions only)` or why not; the History view's live rows and
-  `/history` no longer say "coop cannot undo a live change" for definition
-  changes. Change history stays on by default (since 0.43.1), and the dev write
-  path itself is unchanged.
+- **Critical-thinking prompts read the right way round.** The coop-workflow line on
+  keeping judgment now says the *person's* judgment stays in the loop for what to build,
+  what a change touches and whether it is safe to ship (it said "your own"). `/devil`
+  reads built lineage and the local catalog only and leaves any live check for the
+  person to approve. The `git-helper` PR template carries the PASS/FAIL/NOT RUN and
+  Decisions & assumptions sections `/pr-description` already asked for.
+
 
 ## [0.45.0] — 2026-12-01
 

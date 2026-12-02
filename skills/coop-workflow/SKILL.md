@@ -318,9 +318,10 @@ These sharpen the principles above; reach for them on non-trivial or multi-step 
   workspace), report a problem as a finding only with what shows it: the query
   and its output, the `file:line`, or the tool result. Anything you could not
   show is listed apart as "not verified", with what would settle it.
-- **Keep the reasoning where it matters.** Hand off freely where a wrong answer is cheap;
-  keep your own judgment where someone else lives with the result (what to build, what
-  a change touches, whether it is safe to ship). Before a non-trivial task, offer the
+- **Keep the reasoning where it matters.** Routine work where a wrong answer is cheap
+  can go ahead inside an approved plan; keep the person's judgment in the loop where
+  someone else lives with the result (what to build, what a change touches, whether it
+  is safe to ship). Before a non-trivial task, offer the
   person `/blindspots` and, when they have taken a firm stance, `/devil`; before they
   accept a risky change (production, destructive, shared models), offer `/quiz`. Offer,
   never force. When asked, give the decisions and assumptions you made along the way,

@@ -23,7 +23,9 @@ Required steps:
 3. Report from the tool result alone: the counts (adds, alters, drops,
    destructive, and how many are formatting or column-order only), then the
    change list the result carries. Do not read `report.md` (it repeats the list
-   for people). Call out every destructive change and every rebuilt table (the
+   for people), and not `report-detail.md` either: when the result names it,
+   point the user to it as the reviewer's account of what changed in each object
+   (a person reads it; it can hold client SQL). Call out every destructive change and every rebuilt table (the
    new table is empty: a full load follows). Cosmetic changes still deploy, so
    the two sides end up identical; say so when the user asks whether to skip them.
 4. Promoting is the user's call. Open `deploy.sql` only when they want to
