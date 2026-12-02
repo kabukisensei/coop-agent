@@ -114,11 +114,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   before its first snapshot under `live/` (so a run that fails or reads nothing
   leaves no folder behind), through one function the build uses too: only when
   missing, create-new with LF, only in the `live/` folder beside
-  `coop-data-doc.yml`, and never through a `live/` that is a link or junction or
-  over a `.gitignore` that is a link or a folder. A folder that cannot be written
-  is reported as `live_ignore: "not_written"` and said once in `/setup-docs`, and
-  nothing else stops. coop's local copy of the dev warehouse is never committed or
-  synced to Fabric.
+  `coop-data-doc.yml` (a snapshot repo at any depth under it counts), and never
+  through a `live/` that is a link or junction or over a `.gitignore` that is a
+  link or a folder; on Windows the reparse tag decides, so a repository under
+  OneDrive or another Cloud Files folder is not taken for a link. A folder that
+  cannot be written is reported as `live_ignore: "not_written"` and said once in
+  `/setup-docs`, `/setup-docs refresh` and the session-start refresh, and nothing
+  else stops. coop's local copy of the dev warehouse is never committed or synced
+  to Fabric.
 - **Critical-thinking prompts read the right way round.** The coop-workflow line on
   keeping judgment now says the *person's* judgment stays in the loop for what to build,
   what a change touches and whether it is safe to ship (it said "your own"). `/devil`

@@ -521,10 +521,11 @@ def refresh(*, cwd: Path, config: Any, max_age_days: Any = None, now: datetime |
             continue
         resolved.append((server, target.database, token))
     # live/.gitignore just before the first snapshot that lands under the live/
-    # folder beside the config (the folder setup puts the sources under; the leaf is
-    # not resolved, so a link there is seen as one and refused). A folder coop did
-    # not name is never given an ignore file, and a refresh that reads nothing
-    # leaves no live/ behind.
+    # folder beside the config (the folder setup puts the sources under, at any
+    # depth: `./live/dev`, `./live/<team>/dev`; the leaf is not resolved, so a link
+    # there is seen as one and refused). The `*` goes into live/ itself, the one
+    # folder coop names, never into the source folder; a source elsewhere gets none,
+    # and a refresh that reads nothing leaves no live/ behind.
     live_folder = config_path.parent.resolve() / LIVE_FOLDER
     live_ignore = ""
     taken = 0
@@ -535,7 +536,7 @@ def refresh(*, cwd: Path, config: Any, max_age_days: Any = None, now: datetime |
                 return {**first_error, "sources": rows}
             rows.append({"name": source["name"], "state": "not_a_dev_target"})
             continue
-        if not live_ignore and source["named"].parent == live_folder:
+        if not live_ignore and live_folder in source["named"].parents:
             live_ignore = ensure_live_ignore(live_folder)
         before = snapshot_files(source["folder"])
         since = str(_manifest(source["folder"]).get("taken_at") or "")

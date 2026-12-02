@@ -1705,6 +1705,8 @@ async function refreshLiveDocs(pi: ExtensionAPI, ctx: any): Promise<void> {
   if (!ymlPath || liveRefreshStarted.has(ymlPath) || !hasLiveSources(safeRead(ymlPath))) return;
   liveRefreshStarted.add(ymlPath);
   const out = await runFabricSqlHelper({ command: "refresh", config: ymlPath, max_age_days: LIVE_DOCS_MAX_AGE_DAYS }, undefined, ctx.cwd, "live_docs.py");
+  // A clone whose live/ could not take its .gitignore: said here too, once per config.
+  warnLiveIgnore(ctx, out);
   if (!out?.taken) {
     // nothing due, or no sign-in in this session: say nothing unless a read was tried and failed
     if (Array.isArray(out?.sources) && out.sources.some((row: any) => row.state !== "fresh")) notify(ctx, `Lineage docs were not refreshed from dev: ${liveDocsSummary(out)}`, "warning");

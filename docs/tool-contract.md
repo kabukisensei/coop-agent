@@ -470,14 +470,16 @@ at `setup`, `refresh` and `build`, so the dev definitions are ignored before the
 first snapshot lands and never reach `git add -A`, a commit or a sync: only when the
 file is missing (create-new, LF; an existing one is never overwritten), only once
 the work that needs `live/` is certain to run (`setup` after the config is written,
-`refresh` just before the first snapshot under `live/`, so a run that fails or reads
-nothing leaves no folder behind), only in the `live/` folder beside
-`coop-data-doc.yml`, the folder `setup` puts the snapshot repos under (a snapshot
-repo someone moved elsewhere by hand gets none), and never through a `live/` that is
-a link or junction or over a `.gitignore` that is a link or a folder. `live_ignore`
-in the answer is `written`, `present` or `not_written` (the folder or file could not
-be created, or is a link); `not_written` stops nothing, and `/setup-docs` says it in
-one warning line.
+`refresh` just before the first snapshot under `live/`, at any depth below it, so a
+run that fails or reads nothing leaves no folder behind), only in the `live/` folder
+beside `coop-data-doc.yml`, the folder `setup` puts the snapshot repos under (a
+snapshot repo someone moved elsewhere by hand gets none), and never through a
+`live/` that is a link or junction or over a `.gitignore` that is a link or a folder
+(on Windows the reparse tag decides: a symbolic link or a junction is a link, a
+OneDrive or other Cloud Files folder is the folder itself). `live_ignore` in the
+answer is `written`, `present` or `not_written` (the folder or file could not be
+created, or is a link); `not_written` stops nothing, and `/setup-docs`, `/setup-docs
+refresh` and the session-start refresh say it in one warning line.
 
 `setup` and `refresh` never resolve or mint for a dev entry that names production (`dev_is_prod`): the same server and database, workspace and item, or Lakehouse `sql_endpoint_id` as any `prod` entry (`sql_targets.prod` or a named set's), or, when the dev entry's own set has no real production entry (a `TODO` template names nothing), a server, database or set name that reads as production (`prod`, `production`, `prd`, `live`, as `lib/sqlsc.mjs` checks) or equals `fabric.environment_names.prod`. `setup` stops with `dev_is_prod`; `refresh` skips that target (a source on it is `not_a_dev_target`) and answers `dev_is_prod` when it was the only one.
 
