@@ -1,0 +1,33 @@
+﻿#!/usr/bin/env pwsh
+#
+# scripts/tools-follow.ps1 - the worker that brings this account's tools to the
+# package's pins on a machine install (lib/common.ps1, "This account's tools
+# follow the package"; F3; the dev VM, 2026-12-02). A launch starts it detached
+# (Start-CoopToolsFollowAtLaunch) once Pi or the window is up, in the built-in
+# Windows PowerShell, hidden, below normal priority, when the account's tools are
+# behind the package. It runs Invoke-CoopToolsFollowRun: the fleet plan's pipx
+# tools, the Microsoft Fabric CLI with its runtime libraries and the npm
+# authoring tools, each through the same convergence function `coop install` and
+# `coop update` run (a component at its pin is an offline no-op; exact pins
+# only), records <profile>\desktop\tools-follow.json and appends to
+# <profile>\logs\tools-follow.log; the next launch tells the outcome. Running it
+# by hand is harmless: `coop update` does the same work with a console.
+#
+# Windows PowerShell 5.1 syntax. Dot-sourcing this file runs nothing.
+param([switch]$Run)
+
+if ($MyInvocation.InvocationName -ne '.') {
+  if (-not $Run) {
+    Write-Output 'usage: tools-follow.ps1 -Run   (a coop launch starts this by itself; coop update does the same work now)'
+    exit 2
+  }
+  # Continue, not Stop: the convergence functions redirect native stderr, which
+  # under Stop is a terminating error on Windows PowerShell 5.1.
+  $ErrorActionPreference = 'Continue'
+  . (Join-Path $PSScriptRoot '../lib/common.ps1')
+  # Add-CoopUpdateLogLine: the log cut to its newest half past 1 MB, shared with the update task.
+  . (Join-Path $PSScriptRoot 'auto-update.ps1')
+  $result = Invoke-CoopToolsFollowRun
+  Write-Output "coop tools follow: $result"
+  exit 0
+}

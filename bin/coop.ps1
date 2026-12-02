@@ -1132,11 +1132,16 @@ function Initialize-CoopLaunch {
   Invoke-CoopLaunchPreflight
   Write-CoopLaunchTiming 'extension check' $timing
 
-  # A terminal launch never runs the account's setup (it takes minutes); the
-  # window's first launch or `coop update` does. Say so when this package's
-  # pins have not reached this account yet (B6; Aaron 2026-10-21).
+  # A terminal launch never runs the account's setup in this console (it takes
+  # minutes); the window's first launch or `coop update` does. On a machine
+  # install whose pins have not reached this account yet, the tools follow the
+  # package in the background (Write-CoopToolsFollowLines says so, below); the
+  # lines here cover what that does not: nothing recorded for the account yet,
+  # or the extensions and settings of a new version (B6; Aaron 2026-10-21).
+  $script:CoopToolsFollowPlan = Get-CoopToolsFollowLaunchPlan
   if (-not $Window -and (Test-CoopBundledSetupPending)) {
-    if (Test-CoopBundledToolsPending) { Coop-Warn 'new tool pins for this coop: run coop update' }
+    if (@('due', 'running', 'wait') -contains $script:CoopToolsFollowPlan.Action) { }
+    elseif (Test-CoopBundledToolsPending) { Coop-Warn 'new tool pins for this coop: open the coop window once, or run: coop update' }
     else { Coop-Warn 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)' }
   }
 
@@ -1168,6 +1173,13 @@ function Initialize-CoopLaunch {
   # The window's first launch wrote the profile with the account's name: say so once.
   if ($Window) { Write-CoopProfileDefaultedLine }
   Write-CoopLaunchTiming 'update lines, sign-in startup and daily cleanup' $timing
+  # Then this account's tools following the package (the plan was decided above):
+  # what starts in the background once Pi or the window is up
+  # (Start-CoopToolsFollowAtLaunch), or how the last run went, once (console and
+  # the window's notices). Its own timing line: the up-to-date path is a few
+  # milliseconds (three small files, no process).
+  Write-CoopToolsFollowLines
+  Write-CoopLaunchTiming 'this account''s tools follow the package' $timing
   # The shared mcp-adapter.json plus this launch's own copy, so a coop started
   # later on another folder never retargets this one (Get-CoopFolderMcpConfigPath),
   # from one generator run.
@@ -1228,6 +1240,9 @@ function Invoke-LaunchPi {
   # console until it exits). The waiter never gets the launch token or the
   # first-run marker (scripts\docs-refresh.ps1 Start-CoopDocsRefreshWaiter).
   [void](Start-CoopDocsRefreshAtLaunch)
+  # This account's tools follow the package (a machine install whose pins are
+  # behind): the detached worker starts now, as Pi takes this console.
+  [void](Start-CoopToolsFollowAtLaunch)
   try {
     Invoke-CoopPiProcess -PiArgs $allArgs
   } finally {
@@ -1329,22 +1344,41 @@ function Invoke-CoopDesktop {
   Set-Location -LiteralPath $cwd
   if (-not $appExe -and $script:CoopWindowExe) { $appExe = $script:CoopWindowExe }
   $setupWatch = [System.Diagnostics.Stopwatch]::StartNew()
-  if (-not $printSpec -and (Test-CoopBundledSetupPending) -and -not (Test-CoopBundledToolsPending)) {
-    # A new version with the tool pins this account already has (most releases):
-    # the extensions and settings are refreshed, nothing is reinstalled, and the
-    # window opens in seconds instead of minutes (suite review pick 3).
+  $setupPending = (-not $printSpec) -and (Test-CoopBundledSetupPending)
+  # An account this package's setup never ran on (nothing recorded) gets the full
+  # setup below; on a machine install, an account set up by an earlier version is
+  # refreshed in seconds and its tools follow the package in the background once
+  # the window is open (a per-account package has no follow: its new pins still
+  # run the full setup here).
+  $toolsFollow = $setupPending -and [bool](Get-CoopBundledSetupDoneStamp) -and (Test-CoopMachineInstall) -and ($env:COOP_NO_TOOLS_FOLLOW -ne '1')
+  if ($setupPending -and ($toolsFollow -or -not (Test-CoopBundledToolsPending))) {
+    # A new version (an upgrade): the extensions and settings are refreshed now,
+    # nothing is reinstalled here, and the window opens in seconds instead of
+    # minutes (suite review pick 3). With the tool pins this account already has
+    # (most releases) that is all; with new pins, the tools follow once the window
+    # is open (Start-CoopToolsFollowAtLaunch; the dev VM, 2026-12-02: until then
+    # the full setup ran here, minutes before the window, and a terminal-only
+    # account never got it), and the setup marker is written when they are there.
+    $toolsPending = Test-CoopBundledToolsPending
     Coop-Head 'New coop version: refreshing this account'
-    Coop-Info 'the tool pins are the ones already installed here, so only the extensions and settings are refreshed; the window opens once that finishes'
-    Set-CoopSetupPhase 1 1 "Refreshing this account for coop $($script:CoopVersion)" 'the extensions and settings; the tools installed here are already current'
+    if ($toolsPending) {
+      Coop-Info 'the extensions and settings are refreshed now; this version''s tools are updated in the background once the window is open (coop stays usable)'
+      Set-CoopSetupPhase 1 1 "Refreshing this account for coop $($script:CoopVersion)" 'the extensions and settings; the tools follow once the window is open'
+    } else {
+      Coop-Info 'the tool pins are the ones already installed here, so only the extensions and settings are refreshed; the window opens once that finishes'
+      Set-CoopSetupPhase 1 1 "Refreshing this account for coop $($script:CoopVersion)" 'the extensions and settings; the tools installed here are already current'
+    }
     $setupRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\sync.ps1')
     Reset-CoopLaunchPiVersion
     if ($setupRc -ne 0) {
       Coop-Warn ('the refresh did not finish (the lines above say why; they are also in ' + (Join-Path (Get-CoopProfileDir) 'desktop\launch.log') + '). The window opens anyway; the next launch tries again, or run: coop doctor')
-    } else {
+    } elseif (-not (Test-CoopBundledToolsPending)) {
+      # Asked again after the sync: an extension lock the sync just applied is no
+      # longer pending. With new tool pins the worker writes the marker instead.
       Set-CoopBundledSetupDone
     }
   }
-  elseif (-not $printSpec -and (Test-CoopBundledSetupPending)) {
+  elseif ($setupPending) {
     Coop-Head 'First launch of the coop window: setting up this computer'
     # The installer is the user's "yes" (D1k): the package carries Git, Python,
     # the Azure CLI and every coop tool, so this installs from the package with
@@ -1459,6 +1493,9 @@ function Invoke-CoopDesktop {
   # The Daily lineage refresh (on by default): scheduled now the window is
   # open, once the token and the launch spec have left this environment.
   [void](Start-CoopDocsRefreshAtLaunch)
+  # This account's tools follow the package: the detached worker starts now the
+  # window is open (its notice went into the spec above).
+  [void](Start-CoopToolsFollowAtLaunch)
 }
 
 # --- coop web (retired) --------------------------------------------------------
