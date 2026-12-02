@@ -339,6 +339,16 @@ test("undo plan: a changed module is CREATE OR ALTER with its before; a new obje
   assert.equal(ld.createOrAlter(`${"-- header line\n".repeat(60)}SET ANSI_NULLS ON\nGO\nCREATE VIEW dbo.v AS SELECT 1`), null);
   assert.equal(ld.createOrAlter(`${"-- header line\r\n".repeat(60)}CREATE VIEW dbo.v AS SELECT 1`), `${"-- header line\r\n".repeat(60)}CREATE OR ALTER VIEW dbo.v AS SELECT 1`);
   assert.ok(Date.now() - started < 2000, "linear, not exponential");
+  // A dash banner (a run of dashes is many `--` comments to a regex) and repeated block
+  // comments ahead of a non-CREATE line: refused in linear time too (review SN2 #1).
+  const banner = Date.now();
+  assert.equal(ld.createOrAlter(`${"-".repeat(80)}\nSET ANSI_NULLS ON`), null);
+  assert.equal(ld.createOrAlter(`${"/*a*/".repeat(35)}SET ANSI_NULLS ON`), null);
+  assert.equal(ld.createOrAlter(`${"-".repeat(80)}\n-- header\n${"-".repeat(80)}\nCREATE VIEW dbo.v AS SELECT 1`), `${"-".repeat(80)}\n-- header\n${"-".repeat(80)}\nCREATE OR ALTER VIEW dbo.v AS SELECT 1`);
+  assert.equal(ld.createOrAlter(`${"/*a*/".repeat(35)} CREATE VIEW dbo.v AS SELECT 1`), `${"/*a*/".repeat(35)} CREATE OR ALTER VIEW dbo.v AS SELECT 1`);
+  assert.equal(ld.createOrAlter("/* open comment CREATE VIEW dbo.v AS SELECT 1"), null, "an unterminated block comment is not a header");
+  assert.equal(ld.createOrAlter("-- only a comment"), null);
+  assert.ok(Date.now() - banner < 2000, "a banner and repeated block comments are scanned once");
   const odd = ld.undoPlan([{ name: "dbo.vOdd", kind: "view", before: "WITH SCHEMABINDING ...", after: "x", current: "x" }]);
   assert.equal(odd.steps.length, 0);
   assert.match(odd.manual[0].note, /does not start with CREATE/);
