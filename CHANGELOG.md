@@ -41,6 +41,36 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   since it can hold client SQL. An older package writes none and nothing changes.
 
 ### Changed
+- **Change history** live rows say whether they can be undone: `(undo: /history
+  restore <id>; definitions only)` or why not; the History view's live rows and
+  `/history` no longer say "coop cannot undo a live change" for definition
+  changes. Change history stays on by default (since 0.43.1), and the dev write
+  path itself is unchanged.
+- **Change history records the edits that matter, not every tool call.** By default
+  a file edit is recorded only when its real path is a SQL file (`*.sql`), a TMDL
+  file (`*.tmdl`), anything inside a `*.Report` or `*.SemanticModel` folder (Power
+  BI report and model definitions) or the daily log under `docs/agent/logs/daily/`
+  (at the repository root or in a project folder inside it); live Warehouse SQL
+  writes are recorded exactly as before. Edits to other files (docs, prompts,
+  config, scripts), reads, shell commands and other tool calls no longer get a row,
+  so the Changes pane's History view and `/history` show the file changes and live
+  SQL only. A link or `..` cannot move a file into or out of the scope, and matching
+  ignores case and accepts both separators. A `.gitignore` coop writes outside the
+  scope still drops the cached git-ignore answers, so an edit to a file it now
+  ignores is recorded without content. The new `history.paths` key in
+  `~/.coop/config` widens it: `"all"` records every file edit (the previous
+  behaviour), a list of gitignore-like globs replaces the default file scope (read
+  as `.gitignore` reads them: `**` crosses folders only as a whole segment and
+  `***` is a plain `*`, a trailing `/**` matches what is inside the folder and never
+  the folder itself, a leading `./` anchors like a leading `/`, a trailing `/`
+  names a folder's contents and never a plain file of that name, and does not
+  anchor), and anything else is the default, including a list with a
+  pattern coop cannot read (`[z-a]*.sql`; `./`, which names nothing), which one
+  warning names at start. The globs are matched by a token
+  walk, not a RegExp, so a pattern full of wildcards cannot stall a tool call. Older
+  logs are read and restored as before, and `/history` ends with one line saying
+  what is recorded.
+
 - **New tool pins:** coop-data-doc 1.6.6, coop-schema-compare 0.1.18. Setup keeps a live source's repo (SQL or Power BI) and treats the live dev database as the SQL source, so a Power BI-only answer no longer writes a config that fails with "live_sources.dev.repo names 'sql', which is not under `repos`"; schema compare also writes `report-detail.md`, a per-object companion to `report.md` for a reviewer.
 
 ### Fixed
@@ -79,7 +109,21 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   is when it is named differently. The reader's process test runs stub helpers under
   the real Python instead of `.cmd` files, which Node refuses without a shell on
   Windows.
-
+- **`live/` is git-ignored before the first dev snapshot lands.** The live docs
+  helper wrote `live/.gitignore` only when the daily rebuild ran, so a `/setup-docs`
+  live read left the dev definitions untracked but visible to `git add -A` until
+  then. `setup` now writes it once the config names `live/` and `refresh` just
+  before its first snapshot under `live/` (so a run that fails or reads nothing
+  leaves no folder behind), through one function the build uses too: only when
+  missing, create-new with LF, only in the `live/` folder beside
+  `coop-data-doc.yml` (a snapshot repo at any depth under it counts), and never
+  through a `live/` that is a link or junction or over a `.gitignore` that is a
+  link or a folder; on Windows the reparse tag decides, so a repository under
+  OneDrive or another Cloud Files folder is not taken for a link. A folder that
+  cannot be written is reported as `live_ignore: "not_written"` and said once in
+  `/setup-docs`, `/setup-docs refresh` and the session-start refresh, and nothing
+  else stops. coop's local copy of the dev warehouse is never committed or synced
+  to Fabric.
 - **Critical-thinking prompts read the right way round.** The coop-workflow line on
   keeping judgment now says the *person's* judgment stays in the loop for what to build,
   what a change touches and whether it is safe to ship (it said "your own"). `/devil`

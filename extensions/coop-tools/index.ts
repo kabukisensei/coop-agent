@@ -33,7 +33,7 @@ import type { ExtensionAPI, ExtensionContext, SessionStartEvent } from "@earendi
 import { Type } from "typebox";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1654,13 +1654,24 @@ function liveDocsFailure(details: any): string {
 }
 
 /** `live/` holds one teammate's copy of the dev definitions, rewritten weekly:
- *  keep it out of the repository (each coop reads its own). */
+ *  keep it out of the repository (each coop reads its own). The helper
+ *  (lib/live_docs.py) writes the same file before its first snapshot; this is
+ *  the second guard, after a read. */
 function ignoreLiveFolder(configPath: string): void {
   try {
     const folder = join(dirname(configPath), "live");
     const ignore = join(folder, ".gitignore");
-    if (existsSync(folder) && !existsSync(ignore)) writeFileSync(ignore, "*\n", "utf8");
+    // Only a real folder (never through a link or junction: the `*` would land in a
+    // folder coop did not name), and create-new: whatever is at that name stays.
+    if (!lstatSync(folder).isDirectory()) return;
+    try { lstatSync(ignore); return; } catch { /* missing: write it */ }
+    writeFileSync(ignore, "*\n", { encoding: "utf8", flag: "wx" });
   } catch { /* best effort */ }
+}
+
+/** The helper could not write `live/.gitignore` (its `live_ignore: "not_written"`): one line, nothing stops. */
+function warnLiveIgnore(ctx: any, out: any): void {
+  if (out?.live_ignore === "not_written") notify(ctx, "coop could not write live/.gitignore; add a .gitignore holding `*` to the live folder yourself so the dev definitions are never committed.", "warning");
 }
 
 /** /setup-docs, the live choice: write the dev targets as live sources, read them
@@ -1672,8 +1683,11 @@ async function setUpLiveDocs(pi: ExtensionAPI, ctx: any, ymlPath: string): Promi
     notify(ctx, `Live docs not set up: ${liveDocsFailure(setup)}`, "error");
     return false;
   }
+  warnLiveIgnore(ctx, setup);
   const read = await runFabricSqlHelper({ command: "refresh", config: ymlPath }, ctx.signal, ctx.cwd, "live_docs.py");
   ignoreLiveFolder(ymlPath);
+  // Said once: the refresh finds the same folder setup could not write.
+  if (setup?.live_ignore !== "not_written") warnLiveIgnore(ctx, read);
   if (!read?.taken) {
     notify(ctx, `The dev database was not read: ${Array.isArray(read?.sources) && read.sources.length ? liveDocsSummary(read) : liveDocsFailure(read)}`, "error");
     return false;
@@ -1691,6 +1705,8 @@ async function refreshLiveDocs(pi: ExtensionAPI, ctx: any): Promise<void> {
   if (!ymlPath || liveRefreshStarted.has(ymlPath) || !hasLiveSources(safeRead(ymlPath))) return;
   liveRefreshStarted.add(ymlPath);
   const out = await runFabricSqlHelper({ command: "refresh", config: ymlPath, max_age_days: LIVE_DOCS_MAX_AGE_DAYS }, undefined, ctx.cwd, "live_docs.py");
+  // A clone whose live/ could not take its .gitignore: said here too, once per config.
+  warnLiveIgnore(ctx, out);
   if (!out?.taken) {
     // nothing due, or no sign-in in this session: say nothing unless a read was tried and failed
     if (Array.isArray(out?.sources) && out.sources.some((row: any) => row.state !== "fresh")) notify(ctx, `Lineage docs were not refreshed from dev: ${liveDocsSummary(out)}`, "warning");
@@ -1709,6 +1725,7 @@ async function refreshLiveDocsNow(pi: ExtensionAPI, ctx: any): Promise<boolean> 
   }
   notify(ctx, "Reading the dev database's object definitions again (read-only, no data rows)…", "info");
   const out = await runFabricSqlHelper({ command: "refresh", config: ymlPath }, ctx.signal, ctx.cwd, "live_docs.py");
+  warnLiveIgnore(ctx, out);
   if (!out?.taken) {
     notify(ctx, `The dev database was not read: ${Array.isArray(out?.sources) && out.sources.length ? liveDocsSummary(out) : liveDocsFailure(out)}`, "error");
     return false;

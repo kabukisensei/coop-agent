@@ -405,7 +405,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     }
     const tab = (view, text, title) => el("button", { type: "button", role: "tab", class: `btn${state.view === view ? " active" : ""}`, "aria-selected": state.view === view ? "true" : "false", title, text,
       onclick: () => { if (state.view === view) return; state.view = view; state.selected = ""; renderViews(); load(""); } });
-    fill(viewRow, tab("changes", "Uncommitted", "Files changed since the last commit"), tab("history", "History", "coop's own edits in this repository, newest first (Change history)"));
+    fill(viewRow, tab("changes", "Uncommitted", "Files changed since the last commit"), tab("history", "History", "coop's recorded edits in this repository (SQL, TMDL, Power BI definitions and the daily log by default) and live SQL writes, newest first (Change history)"));
     if (viewRow.parentNode !== box) box.insertBefore(viewRow, box.firstChild);
   }
 

@@ -227,6 +227,8 @@ echo "→ daily lineage refresh (CW6): the session-start line from the last run 
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/docs-refresh-notice.test.mjs"
 echo "→ change history (CW2): the store, real writes through the guardrails, restore, the folder block"
 COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history.test.mjs"
+echo "→ change history (CW2): the recording scope (SQL, TMDL, Power BI definitions, the daily log; history.paths all or a list; the real path decides)"
+COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history-scope.test.mjs"
 echo "→ change history (CW2): live SQL writes recorded through the guardrails, their day folders and 30-day retention"
 COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history-live.test.mjs"
 echo "→ dev safety net: before-definitions captured ahead of dev/test live writes (fail open), the undo script, /history restore through the governed path, the nudge"

@@ -460,17 +460,35 @@ and no prompt is asked (the read is dev only, catalog views only, read-only inte
 
 | Command | What it does |
 | --- | --- |
-| `setup` | Every dev target of the contract (`sql_targets.dev` and each `sql_targets.named.<set>.dev`) becomes a `live_sources` entry (`dev`, `dev_<set>`) with `environment: dev`, pointing at the repo `sql` or `sql_<set>` under `live/`. The host is resolved exactly as a read (`lib/sql_query.py` `resolve_target` and `resolve_connection`) and written through `coop-data-doc config-set`; coop never writes `coop-data-doc.yml` itself. A target that does not resolve as dev is `target_not_dev`. |
-| `refresh` | For each `live_sources` entry that is one of those dev targets (same host, same database), runs `coop-data-doc snapshot <name> --json` with the tenant-pinned token in the child's `COOP_DATA_DOC_ACCESS_TOKEN`. An entry the contract does not name is `not_a_dev_target` and gets no token. With `max_age_days`, a younger snapshot is skipped before anything is resolved or minted. With `mint: true` (the Daily lineage refresh, below) and no launch token, it mints the launch identity itself once everything else was checked. | Before each snapshot the helper hashes the object files the previous manifest names and, after it, reports the objects added, changed and removed since that read (`since`, `changes`, by `schema.name (type)`) and puts the same as a dated section at the top of `live/dev-changes.md` (`changes_file`); a first read has nothing to compare with and gets neither. |
+| `setup` | Every dev target of the contract (`sql_targets.dev` and each `sql_targets.named.<set>.dev`) becomes a `live_sources` entry (`dev`, `dev_<set>`) with `environment: dev`, pointing at the repo `sql` or `sql_<set>` under `live/`. The host is resolved exactly as a read (`lib/sql_query.py` `resolve_target` and `resolve_connection`) and written through `coop-data-doc config-set`; coop never writes `coop-data-doc.yml` itself. A target that does not resolve as dev is `target_not_dev`. Once the config is written it writes `live/.gitignore` (below), so a setup that fails leaves no `live/` behind; the answer carries `live_ignore`. |
+| `refresh` | For each `live_sources` entry that is one of those dev targets (same host, same database), runs `coop-data-doc snapshot <name> --json` with the tenant-pinned token in the child's `COOP_DATA_DOC_ACCESS_TOKEN`. An entry the contract does not name is `not_a_dev_target` and gets no token. With `max_age_days`, a younger snapshot is skipped before anything is resolved or minted. With `mint: true` (the Daily lineage refresh, below) and no launch token, it mints the launch identity itself once everything else was checked. Just before the first snapshot under `live/` runs it writes `live/.gitignore` (below), so a refresh that reads nothing writes nothing, and the answer carries `live_ignore`. | Before each snapshot the helper hashes the object files the previous manifest names and, after it, reports the objects added, changed and removed since that read (`since`, `changes`, by `schema.name (type)`) and puts the same as a dated section at the top of `live/dev-changes.md` (`changes_file`); a first read has nothing to compare with and gets neither. |
 | `status` | The age of each source's snapshot from its `.coop-data-doc-snapshot.json`; reads files only. |
-| `build` | The Daily lineage refresh's rebuild (`scripts/docs-refresh.ps1`): writes `live/.gitignore` when missing, runs `coop-data-doc build --non-interactive` in the config's folder (no other command; an optional `timeout_seconds` caps it, `tool_timeout`) and answers `files_changed`, the files in the config's `output.dir` and `site_dir` whose content changed (a hash before and after). `build_failed` when the build exits non-zero. |
+| `build` | The Daily lineage refresh's rebuild (`scripts/docs-refresh.ps1`): writes `live/.gitignore` (below) when the folder exists and the file is missing, runs `coop-data-doc build --non-interactive` in the config's folder (no other command; an optional `timeout_seconds` caps it, `tool_timeout`) and answers `files_changed`, the files in the config's `output.dir` and `site_dir` whose content changed (a hash before and after). `build_failed` when the build exits non-zero. |
+
+`live/.gitignore` (one line, `*`) is written by one function (`ensure_live_ignore`)
+at `setup`, `refresh` and `build`, so the dev definitions are ignored before the
+first snapshot lands and never reach `git add -A`, a commit or a sync: only when the
+file is missing (create-new, LF; an existing one is never overwritten), only once
+the work that needs `live/` is certain to run (`setup` after the config is written,
+`refresh` just before the first snapshot under `live/`, at any depth below it, so a
+run that fails or reads nothing leaves no folder behind), only in the `live/` folder
+beside `coop-data-doc.yml`, the folder `setup` puts the snapshot repos under (a
+snapshot repo someone moved elsewhere by hand gets none), and never through a
+`live/` that is a link or junction or over a `.gitignore` that is a link or a folder
+(on Windows the reparse tag decides: a symbolic link or a junction is a link, a
+OneDrive or other Cloud Files folder is the folder itself). `live_ignore` in the
+answer is `written`, `present` or `not_written` (the folder or file could not be
+created, or is a link); `not_written` stops nothing, and `/setup-docs`, `/setup-docs
+refresh` and the session-start refresh say it in one warning line.
 
 `setup` and `refresh` never resolve or mint for a dev entry that names production (`dev_is_prod`): the same server and database, workspace and item, or Lakehouse `sql_endpoint_id` as any `prod` entry (`sql_targets.prod` or a named set's), or, when the dev entry's own set has no real production entry (a `TODO` template names nothing), a server, database or set name that reads as production (`prod`, `production`, `prd`, `live`, as `lib/sqlsc.mjs` checks) or equals `fabric.environment_names.prod`. `setup` stops with `dev_is_prod`; `refresh` skips that target (a source on it is `not_a_dev_target`) and answers `dev_is_prod` when it was the only one.
 
 `/setup-docs` offers "The live dev database" when the contract has a dev SQL
 target: `setup`, then `refresh`, then the usual wizard (for Power BI and the
 output folder) and a build. `coop-data-doc.yml` is the committed, shared setting;
-`live/` gets a `.gitignore` so definitions are never committed. At session start,
+`live/` gets its `.gitignore` at setup (once the config is written), before the first read, so definitions are
+never committed (coop may build its own local copy from the dev read, but it is
+never committed or synced to Fabric). At session start,
 when the config in the session folder has `live_sources`, coop runs `refresh` with
 `max_age_days: 7` in the background and rebuilds the docs when a snapshot was
 taken, so each teammate's docs are at most a week behind dev. After the rebuild

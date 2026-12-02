@@ -44,7 +44,7 @@ import { appendFileSync, existsSync, lstatSync, readFileSync, readlinkSync, real
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
-import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache, liveDefinitionTexts, UNNAMED_LIVE_TARGET } from "../../lib/action-history.mjs";
+import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache, liveDefinitionTexts, UNNAMED_LIVE_TARGET, DEFAULT_SCOPE, configuredHistoryScope, inHistoryScope, scopeTarget, scopeText, invalidScopeText } from "../../lib/action-history.mjs";
 import { captureTargets, captureDefinitions, captureSeconds, definitionReader, plainName, undoPlan, undoScript, undoBatches, scriptKey, MAX_CAPTURE_OBJECTS, MAX_UNDO_SCRIPT_CHARS } from "../../lib/live-definitions.mjs";
 /** The before-definition reader (dev safety net); tests put a fake `run` here. */
 export { definitionReader };
@@ -3906,7 +3906,7 @@ class Session {
     const key = spec.sessionKey || null;
     if (key && this.editApprovals.has(key)) {
       audit({ cwd: ctx.cwd, kind, tool, decision: "allowed", label, detail: spec.heldDetail ?? "session-approval" });
-      this.noteApproval("session-grant", label);
+      this.noteApproval("session-grant");
       return null;
     }
     if (UI_HEADLESS(ctx)) {
@@ -3916,15 +3916,13 @@ class Session {
     const choice = await askEditApproval(ctx, spec.title || "coop guardrails", spec.question, key);
     if (choice === "session" && key) this.editApprovals.add(key);
     audit({ cwd: ctx.cwd, kind, tool, decision: choice === "declined" ? "declined" : "allowed", label, detail: choice === "session" ? spec.grantedDetail ?? "session-approval-granted" : spec.detail });
-    if (choice !== "declined") this.noteApproval(choice === "session" ? "session-grant" : "asked-once", label);
+    if (choice !== "declined") this.noteApproval(choice === "session" ? "session-grant" : "asked-once");
     return choice === "declined" ? block(spec.declined) : null;
   }
-  /** The approval a history line names; the label is the audit's own (never command text). */
-  callLabel = "";
-  noteApproval(approval: HistoryApproval, label: string): void {
+  /** The approval a history line names. */
+  noteApproval(approval: HistoryApproval): void {
     if (this.callApproval === "production-desk") return;
     this.callApproval = approval;
-    if (!this.callLabel) this.callLabel = String(label || "");
   }
 }
 
@@ -4705,16 +4703,19 @@ async function enforce(call: Call, session: Session): Promise<Decision> {
 
 // --- Change history (FEATURES-DESIGN CW2) ---------------------------------------
 // After the fact and off the critical path. At tool_call (once the call is
-// allowed) the path rules come first (no read at all for a .env, a data extract,
-// live/, backups/, drafts/); otherwise the file's bytes are read ONCE and held by
-// toolCallId. At tool_result the bytes after are read at once, the same way, so a
-// second edit cannot slip in between; only then does the slow work (git
-// check-ignore, blobs, the line) run, after the result has gone back. A lock is
-// never waited for on the tool path: the content is "unreadable" and not kept.
-// A failure to record is an audit row (and one notice per session); it never
-// fails or delays the call. Calls the guardrails asked about that are not file
-// edits (a live write, a shell command) get a record-only line with the audit's
-// own label.
+// allowed) a write or edit is judged by its real path against the scope
+// (history.paths: by default SQL and TMDL files, *.Report and *.SemanticModel
+// folders and the daily log; an edit outside it is skipped here with no row, no
+// blob and no notice, except that a .gitignore drops the cached git-ignore
+// answers once written), then the path rules come first (no read at all for a .env,
+// a data extract, live/, backups/, drafts/); otherwise the file's bytes are read
+// ONCE and held by toolCallId. At tool_result the bytes after are read at once,
+// the same way, so a second edit cannot slip in between; only then does the slow
+// work (git check-ignore, blobs, the line) run, after the result has gone back. A
+// lock is never waited for on the tool path: the content is "unreadable" and not
+// kept. A failure to record is an audit row (and one notice per session); it
+// never fails or delays the call. A live SQL write gets its own row whatever the
+// scope; no other call (a shell command, an MCP call, a read) is recorded.
 const HISTORY_PENDING_MAX = 64;
 const HISTORY_WRITES = new Set<Promise<void>>();
 /** Resolves once every recording started so far has finished (tests; /history restore; shutdown). */
@@ -4724,6 +4725,8 @@ export function historySettled(): Promise<unknown> {
 const HISTORY_RESTART = "Change history is on, but this coop started with it off, so /history is not here and nothing is recorded: restart coop to use Change history.";
 class HistoryRecorder {
   on = false;
+  /** Which file edits are recorded (history.paths), read with the switch: default, all, or a list of globs. */
+  scope: any = DEFAULT_SCOPE;
   readonly pending = new Map<string, any>();
   readonly writes = HISTORY_WRITES;
   /** /history was registered when this instance loaded (the switch was on then). */
@@ -4738,6 +4741,8 @@ class HistoryRecorder {
     const sw = this.switchOn();
     this.on = sw && this.registered;
     this.session.historyOn = this.on;
+    // Only while on: with the feature off no history code runs at all (B6).
+    if (this.on) { try { this.scope = configuredHistoryScope(); } catch { this.scope = DEFAULT_SCOPE; } }
   }
   sessionStart(ctx: ExtensionContext): void {
     this.readSwitch();
@@ -4748,6 +4753,8 @@ class HistoryRecorder {
     if (!this.on && !this.registered && this.switchOn()) notifyQuiet(ctx, HISTORY_RESTART, "info");
     if (!this.on) return;
     clearGitIgnoredCache();
+    // history.paths with a pattern coop cannot read: the default is recorded, said once here.
+    if (this.scope.invalid) notifyQuiet(ctx, invalidScopeText(this.scope), "warning");
     // The 1 GB cap, oldest month folders first (never this month); asynchronous,
     // so it never holds up the start.
     // Live SQL rows first: whole day folders past their own retention.
@@ -4776,10 +4783,20 @@ class HistoryRecorder {
         if (!path) return;
         const file = resolve(ctx.cwd || ".", path === "~" || /^~[/\\]/.test(path) ? join(coopHomeDir(), path.slice(1)) : path);
         const prep = prepareFile(file, { isSecretPath });
+        // The real path decides (a link or `..` cannot move a file into or out of
+        // the scope); outside it nothing is read, held or written. A .gitignore is
+        // the one exception: once written it changes what git ignores, so the
+        // cached answers are dropped at its result (still no row, no blob). The real
+        // name decides: git itself does not read a .gitignore that is a link (2.32+).
+        if (!inHistoryScope(scopeTarget(prep.full, prep.repoRoot), this.scope)) {
+          if (basename(prep.full).toLowerCase() === ".gitignore") this.pending.set(id, { kind: "gitignore" });
+          return;
+        }
         this.pending.set(id, { kind: "file", file, prep, tool, approval: this.session.callApproval, before: prep.excluded ? null : readNow(prep.full) });
         return;
       }
-      // A live SQL write: its own row, prompted or not (and not also a label-only row).
+      // A live SQL write: its own row, prompted or not, whatever the file scope.
+      // No other call (a shell command, an MCP call) is recorded.
       const live = liveSqlWriteRecord(event, this.session.liveReadDeps, this.session.governance(ctx).sqlContract);
       if (live) {
         const { defines, ...record } = live;
@@ -4803,8 +4820,6 @@ class HistoryRecorder {
           if (at >= 0) { item.restoreOf = pending.of; pending.keys.splice(at, 1); if (!pending.keys.length) this.session.pendingLiveRestore = null; }
         }
         this.pending.set(id, item);
-      } else if (this.session.callApproval !== "none-needed") {
-        this.pending.set(id, { kind: "call", tool, approval: this.session.callApproval, label: this.session.callLabel || tool, cwd: ctx.cwd });
       }
     } catch (error) { this.failed(ctx, error); }
   }
@@ -4813,6 +4828,7 @@ class HistoryRecorder {
     const item = id ? this.pending.get(id) : undefined;
     if (!item) return;
     this.pending.delete(id);
+    if (item.kind === "gitignore") { clearGitIgnoredCache(); return; }
     let sessionId = "";
     try { sessionId = String(ctx?.sessionManager?.getSessionId?.() || ""); } catch { sessionId = ""; }
     const isError = event?.isError === true;
@@ -4838,7 +4854,7 @@ class HistoryRecorder {
           const entry = await recordLiveSql({ ...item, toolCallId: id, session: sessionId, isError });
           // The nudge: once per dev/test write that ran, to the person only.
           if (!isError && (entry.environment === "dev" || entry.environment === "test")) notifyQuiet(ctx, liveWriteNudge(entry), "info");
-        } else await recordCallOnly({ cwd: item.cwd, tool: item.tool, toolCallId: id, session: sessionId, approval: item.approval, label: item.label, isError });
+        }
       })
       .catch((error) => this.failed(ctx, error))
       .finally(() => { this.writes.delete(job); });
@@ -4960,7 +4976,7 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
  *  repository and every repository directly inside its folder. */
 function registerHistoryCommand(pi: ExtensionAPI, session: Session, history: HistoryRecorder): void {
   pi.registerCommand("history", {
-    description: "Change history: coop's last 20 edits here (/history list [repo]; /history restore <id> [repo] puts a file back, or undoes a dev live change's definitions, with approval)",
+    description: "Change history: coop's last 20 recorded edits here (SQL, TMDL, Power BI definition and daily log files by default, plus live SQL writes; /history list [repo]; /history restore <id> [repo] puts a file back, or undoes a dev live change's definitions, with approval)",
     handler: async (args: any, ctx: ExtensionContext) => {
       const words = (Array.isArray(args) ? args.join(" ") : String(args || "")).trim().split(/\s+/).filter(Boolean);
       const say = (message: string, level: "info" | "warning" = "info") => notifyQuiet(ctx, message, level);
@@ -4973,7 +4989,8 @@ function registerHistoryCommand(pi: ExtensionAPI, session: Session, history: His
           .sort((x: any, y: any) => String(y.ts).localeCompare(String(x.ts))).slice(0, 20);
         const where = stores.length === 1 ? stores[0].repoRoot : `${stores[0]?.repoRoot ?? ctx.cwd} and ${stores.length - 1} repositor${stores.length === 2 ? "y" : "ies"} inside it`;
         const live = entries.some((e: any) => e.kind === "live-sql") ? [liveRetentionText(configuredLiveRetentionDays())] : [];
-        say([`Change history for ${where} (newest first; /history restore <id> puts a file back, or undoes a live change's definitions):`, ...historyLines(entries), ...live].join("\n"));
+        const recorded = `Recorded: ${scopeText(history.scope)}, and every live SQL write (a dev or test one with saved definitions can be undone: /history restore <id>).`;
+        say([`Change history for ${where} (newest first; /history restore <id> puts a file back, or undoes a live change's definitions):`, ...historyLines(entries), recorded, ...live].join("\n"));
         return;
       }
       if (words[0] !== "restore" || words.length < 2) { say("Usage: /history [list [repo]] | /history restore <id> [repo]", "warning"); return; }
@@ -5107,7 +5124,6 @@ export default function coopGuardrails(pi: ExtensionAPI) {
       const ctx = withDialogSignal(arrivedCtx, signal);
       const event = withToolOrigin(rawEvent);
       session.callApproval = "none-needed";
-      session.callLabel = "";
       const decision = await enforce({ event, ctx, tool: String(event?.toolName ?? ""), command: "" }, session);
       if (decision.action === "block") return { block: true, reason: decision.reason };
       // The decision above is final; this only records (and, for a dev/test live

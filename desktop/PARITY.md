@@ -245,8 +245,11 @@ Pi's command list, and its "Add / Edit / No" question (No first) is a question
 card like any extension's.
 
 Change history (after `/new`) adds a History view to the Changes pane, beside
-"Uncommitted", only while the switch is on: coop's own edits in the repository,
-newest first, with time, tool, file, how each was approved and the session. A row
+"Uncommitted", only while the switch is on: coop's own recorded edits in the
+repository (by default SQL and TMDL files, `*.Report` and `*.SemanticModel`
+folders and the daily log; `history.paths` in `~/.coop/config` widens it), plus
+live SQL writes, newest first, with time, tool, file, how each was approved and
+the session. The pane shows what was recorded and filters nothing itself. A row
 opens its diff in the same diff view (read-only: no comments or "Fix this line"
 there), and Restore puts `/history restore <id> <repo>` (the repository the
 picker chose; none for the open folder's own) in the prompt for the person to
