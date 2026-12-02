@@ -438,6 +438,10 @@ test("captureTargets: CREATE/ALTER/DROP of definable kinds, each once, capped at
   assert.equal(ld.captureSeconds({ ok: true, data: { history: { capture_seconds: 20 } } }), 20);
   assert.equal(ld.captureSeconds({ ok: true, data: { history: { capture_seconds: 0 } } }), 8);
   assert.equal(ld.captureSeconds({ ok: true, data: { history: { capture_seconds: "abc" } } }), 8);
+  // A number only, as lib/sql_definitions.py reads timeout_seconds: `true` is not 1 and "10" is not 10 (review SN2 minor 3).
+  assert.equal(ld.captureSeconds({ ok: true, data: { history: { capture_seconds: true } } }), 8);
+  assert.equal(ld.captureSeconds({ ok: true, data: { history: { capture_seconds: "10" } } }), 8);
+  assert.equal(ld.captureSeconds({ ok: true, data: { history: { capture_seconds: 2.5 } } }), 8);
   assert.equal(ld.captureSeconds({ ok: false, data: {} }), 8);
   assert.equal(ld.scriptKey("  CREATE OR ALTER VIEW x AS\r\n  SELECT 1;\nGO\n"), "CREATE OR ALTER VIEW x AS SELECT 1");
 });
