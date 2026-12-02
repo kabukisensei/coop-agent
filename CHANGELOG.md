@@ -5,6 +5,40 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **After the update task installs a new version, each account's tools follow it
+  by themselves.** The "coop update" task installs the window package for every
+  account and touches nothing under any `~/.coop`, while the pipx tools, the
+  Microsoft Fabric CLI with its runtime libraries and the Power BI/Fabric
+  authoring npm tools live per account; until now only the window's first launch
+  of a version (the full setup, minutes before the window opened) or a `coop
+  update` by hand brought them to the new pins, so an account that let the task
+  run and used the terminal stayed on the old tools (the dev VM, 2026-12-02:
+  coop-data-doc 1.6.4 and coop-schema-compare 0.1.16 under a 0.46.0 package
+  pinning 1.6.6 and 0.1.18, until a second `coop update`). Now every launch on a
+  machine install, the window and the terminal, compares the account's setup
+  marker (version plus manifest hash) and a small record
+  (`~/.coop/desktop/tools-follow.json`) with the package in a few milliseconds,
+  and when the account is behind says so once ("Updating this account's coop
+  tools to match coop 0.46.0 in the background (...)") and, once Pi or the
+  window is started, starts one detached worker (`scripts/tools-follow.ps1`,
+  the built-in PowerShell, hidden, below normal priority) that runs the same
+  convergence functions `coop install` and `coop update` run, one tool at a
+  time, to the manifest's exact pins (a tool at its pin is an offline no-op);
+  the next launch says how it went. A tool a running process holds is skipped
+  and reported busy; one failure stops nothing else; a failed or busy run is
+  tried again at a launch after an hour, doubling per attempt up to a day; a
+  clean run with the extension lock already applied also records the setup as
+  done. Pi (bundled with the package) and the extension tree (the sync's) are
+  not touched; nothing runs for an account the window's first launch has not
+  set up yet (that setup installs everything once), nor on a developer clone.
+  The window's launch after an upgrade now refreshes the extensions and
+  settings in seconds and leaves the tools to the worker instead of running the
+  full setup before the window. `coop update --check` and the "older than
+  manifest" rows of `coop doctor` say when coop will do it by itself and that
+  `coop update` does it now. `COOP_NO_TOOLS_FOLLOW=1` (the test runners) decides
+  and starts nothing.
+
 ## [0.46.0] — 2026-12-02
 
 ### Added

@@ -367,7 +367,28 @@ show all of it. Task logs stay in the repository.
    `Initialize-CoopLaunch`) compares the installed version with the account's
    `~/.coop/last-seen-version` and the state file, and prints the one line
    about an installed or waiting update, also into the window's notices; `coop
-   update` and `coop doctor` read the same state file. The uninstaller's
+   update` and `coop doctor` read the same state file. The per-account tools
+   follow the package by themselves (`Write-CoopToolsFollowLines` and
+   `Start-CoopToolsFollowAtLaunch` in `lib/common.ps1`, called from
+   `Initialize-CoopLaunch` and once Pi or the window is started): on a machine
+   install the launch compares the account's setup marker
+   (`~/.coop/desktop/window-setup-version`, the package version plus the
+   manifest hash) and the record `~/.coop/desktop/tools-follow.json` with the
+   package (`Get-CoopToolsFollowDecision`, pure: clone, first-run, current,
+   running, wait, due), and when the account is behind says so once and starts
+   `scripts/tools-follow.ps1 -Run` detached in the built-in PowerShell, hidden
+   and below normal priority. The worker (`Invoke-CoopToolsFollowRun`) runs the
+   fleet plan's pipx tools, the Fabric CLI with its runtime libraries and the
+   npm tools through the same convergence functions install and update use,
+   skips a tool a running process holds (`Get-CoopToolsInUse`), records the
+   outcome, and on a clean run with the extension lock already applied writes
+   the setup marker; the next launch tells the outcome once. A failed or busy
+   run is retried at a launch after an hour, doubling per attempt up to a day.
+   Pi (bundled, D1d) and the extension tree (the sync's) are not touched; an
+   account with nothing recorded gets the window's full first-launch setup
+   instead; a developer clone does nothing. The window's launch on an upgrade
+   refreshes the extensions and settings in seconds and leaves the tools to the
+   worker instead of running the full setup before the window. The uninstaller's
    `customUnInstall` runs the snapshot's `scripts/window-uninstall.ps1`, which
    removes the `coop` link and "coop" shortcuts a per-user first launch wrote
    only when they point into the package, then `machine-install.ps1 -Remove`
@@ -419,6 +440,7 @@ internal and not listed. The ones a person, a sandbox or a test fixture may set:
 | `COOP_NO_MODEL_LOGIN=1` | Skip the model sign-in prime on the first launch. |
 | `COOP_SKIP_AZ=1` | Skip the Azure CLI tenant and token step at launch and in doctor. |
 | `COOP_SKIP_EXT_CHECK=1` | Skip the extension-tree preflight before Pi starts. |
+| `COOP_NO_TOOLS_FOLLOW=1` | On a machine install, a launch neither decides nor starts the background update of this account's tools (the test runners set it; `coop update` still does the work). |
 | `COOP_SKIP_FABRIC_SYNC=1` | `coop sync` leaves the Fabric Python runtime alone (install and update set it for their sync child). |
 | `COOP_ALLOW_UNPINNED_PI=1` | Let a maintainer's `--edge` Pi launch instead of stopping at the pin check. |
 | `COOP_PIP_ONLINE=1` | Let a pinned pipx install read the index instead of the bundled wheels only. |
