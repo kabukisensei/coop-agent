@@ -44,7 +44,7 @@ import { appendFileSync, existsSync, lstatSync, readFileSync, readlinkSync, real
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
-import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache, liveDefinitionTexts } from "../../lib/action-history.mjs";
+import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache, liveDefinitionTexts, UNNAMED_LIVE_TARGET } from "../../lib/action-history.mjs";
 import { captureTargets, captureDefinitions, captureSeconds, definitionReader, plainName, undoPlan, undoScript, undoBatches, scriptKey, MAX_CAPTURE_OBJECTS, MAX_UNDO_SCRIPT_CHARS } from "../../lib/live-definitions.mjs";
 /** The before-definition reader (dev safety net); tests put a fake `run` here. */
 export { definitionReader };
@@ -4897,8 +4897,11 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   // The undo must land where the change did: this coop's one Warehouse write target.
   const envNow = managedSqlEnvironment(session.liveReadDeps);
   const itemNow = managedSqlItem(session.liveReadDeps) || "";
-  if (envNow !== entry.environment || (itemNow && entry.target && itemNow !== entry.target)) {
-    const here = envNow ? `${envNow === "production" ? "prod" : envNow}${itemNow ? ` Warehouse ${itemNow}` : ""}` : "not set";
+  // The Warehouse the row names ("" when the write's was not named either). A side
+  // not named cannot be matched: the undo is refused unless both are unnamed.
+  const itemThen = entry.target && entry.target !== UNNAMED_LIVE_TARGET ? String(entry.target) : "";
+  if (envNow !== entry.environment || ((itemNow || itemThen) && itemNow !== itemThen)) {
+    const here = envNow ? `${envNow === "production" ? "prod" : envNow}${itemNow ? ` Warehouse ${itemNow}` : " with no named Warehouse"}` : "not set";
     return refusal(`change ${entry.id} was on the ${entry.environment} Warehouse ${entry.target || "(unnamed)"} and this coop's Warehouse target is ${here}, so the undo would land elsewhere; open coop in the folder whose project file names that target`);
   }
   const texts = liveDefinitionTexts(store, entry);

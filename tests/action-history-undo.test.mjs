@@ -691,6 +691,12 @@ test("undo refusals: a row without saved definitions, another environment, anoth
   await g.restore(ddl.id);
   assert.match(g.notices.at(-1).m, /this coop's Warehouse target is dev Warehouse OtherWH/);
   assert.equal(g.sent.length, 0);
+  // The Warehouse this coop writes to is not named (no validated item_name): coop cannot tell
+  // that the undo would land on DevWH, so it refuses (review SN2 minor 4).
+  managed("dev", "");
+  await g.restore(ddl.id);
+  assert.match(g.notices.at(-1).m, /was on the dev Warehouse DevWH and this coop's Warehouse target is dev with no named Warehouse, so the undo would land elsewhere/);
+  assert.equal(g.sent.length, 0);
   managed("dev");
   // Headless: blocked, nothing sent.
   const headless = load({ hasUI: false });
