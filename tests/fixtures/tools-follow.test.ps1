@@ -40,7 +40,8 @@ try {
 
   # --- A. the pure decision ---------------------------------------------------------------
   . (Join-Path $root 'lib\common.ps1')
-  $now = [datetime]'2026-12-02T10:00:00'
+  # Local kind, as the product's own (Get-Date).ToString('o') is: the strings carry the machine's UTC offset. (A time with no zone is read as UTC, so this passed on a UTC box and failed on the UTC-8 dev VM.)
+  $now = [datetime]::SpecifyKind([datetime]'2026-12-02T10:00:00', [System.DateTimeKind]::Local)
   $want = '0.46.0+aaaaaaaaaaaaaaaa'
   $mk = { param($result, $finishedMinutesAgo, $attempts, $started = $null)
     $fin = if ($null -ne $finishedMinutesAgo) { $now.AddMinutes(-$finishedMinutesAgo).ToString('o') } else { '' }
