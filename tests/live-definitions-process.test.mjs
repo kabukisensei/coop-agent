@@ -23,8 +23,10 @@ const python3 = windows ? "python" : "python3";
 
 // --- the venv candidates ------------------------------------------------------------
 assert.deepEqual(ld.pythonCandidates({ COOP_FABRIC_PYTHON: "/x/python" }, "linux", "/home/u"), ["/x/python"]);
-assert.deepEqual(ld.pythonCandidates({}, "linux", "/home/u"), ["/home/u/.local/pipx/venvs/ms-fabric-cli/bin/python"]);
-assert.deepEqual(ld.pythonCandidates({ PIPX_HOME: "/p" }, "linux", "/home/u"), ["/p/venvs/ms-fabric-cli/bin/python", "/home/u/.local/pipx/venvs/ms-fabric-cli/bin/python"]);
+// A pretend-Linux answer is built with the host's path.join, so a Windows host joins with backslashes: compare with forward slashes.
+const slashes = (list) => list.map((p) => p.replace(/\\/g, "/"));
+assert.deepEqual(slashes(ld.pythonCandidates({}, "linux", "/home/u")), ["/home/u/.local/pipx/venvs/ms-fabric-cli/bin/python"]);
+assert.deepEqual(slashes(ld.pythonCandidates({ PIPX_HOME: "/p" }, "linux", "/home/u")), ["/p/venvs/ms-fabric-cli/bin/python", "/home/u/.local/pipx/venvs/ms-fabric-cli/bin/python"]);
 assert.deepEqual(ld.pythonCandidates({ LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }, "win32", "C:\\Users\\u").map((p) => p.replace(/\\/g, "/")), [
   "C:/Users/u/AppData/Local/pipx/pipx/venvs/ms-fabric-cli/Scripts/python.exe", "C:/Users/u/pipx/venvs/ms-fabric-cli/Scripts/python.exe",
 ]);

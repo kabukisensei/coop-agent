@@ -17,6 +17,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 
+# The checkmarks below must print under a Windows code page (cp1252) too.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 
 def load(name: str):
     spec = importlib.util.spec_from_file_location(name, ROOT / "lib" / f"{name}.py")
