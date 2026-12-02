@@ -122,6 +122,7 @@ t("what changed in dev reads as one clause per compared source, a few names each
       console.log("  ✓ the session-start refresh says once when live/.gitignore could not be written");
     } finally {
       for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+      rmSync(fx.root, { recursive: true, force: true });
     }
   }
 }

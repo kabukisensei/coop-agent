@@ -421,9 +421,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ld.ensure_live_ignore(folderish / "live") == "not_written", "a .gitignore that is a folder is not 'present'"
 
     # A snapshot repo deeper under live/ (`./live/<team>/dev`, a config someone edited
-    # by hand) is still under the folder coop names: refresh writes live/.gitignore, in
-    # live/ itself, never in the source folder. One beside live/ gets none.
-    for name, path, want in (("nested", "./live/contoso/dev", "written"), ("beside", "./elsewhere/dev", None)):
+    # by hand) is still under the folder coop names, and one that IS live/ (`./live`)
+    # too: refresh writes live/.gitignore, in live/ itself, never elsewhere in the
+    # source folder. One beside live/ gets none.
+    for name, path, want in (("nested", "./live/contoso/dev", "written"), ("itself", "./live", "written"), ("beside", "./elsewhere/dev", None)):
         folder = fresh(name)
         (folder / "coop-data-doc.yml").write_text("# stub\n", encoding="utf-8")
         (folder / "coop-data-doc.json").write_text(json.dumps({"repos": {"sql": {"path": path}},
@@ -432,7 +433,7 @@ with tempfile.TemporaryDirectory() as tmp:
             out = ld.refresh(cwd=folder, config=str(folder / "coop-data-doc.yml"), now=TAKEN)
         assert out["taken"] == 1 and out.get("live_ignore") == want, (name, out)
         assert (folder / "live" / ".gitignore").is_file() is (want is not None), name
-        assert not any(p.name == ".gitignore" for p in (folder / path).rglob("*")), "nothing written in the source folder"
+        assert not any(p.name == ".gitignore" and p != folder / "live" / ".gitignore" for p in (folder / path).rglob("*")), "nothing written in the source folder"
 
     # On Windows the reparse TAG decides, never the attribute: a symbolic link or a
     # junction points somewhere else; a OneDrive (Cloud Files) folder or placeholder,

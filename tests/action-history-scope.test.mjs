@@ -146,12 +146,23 @@ test("globMatcher: gitignore-like globs, both separators, case-insensitive; a ba
   assert.equal(ok(["docs/*.md"], "docs/x.md"), true);
   assert.equal(ok(["docs/*.md"], "docs/deep/x.md"), false, "* stays within a folder");
   assert.equal(ok(["docs/**"], "docs/deep/x.md"), true);
-  assert.equal(ok(["docs/**"], "docs"), true, "the folder itself");
+  // A trailing `/**` matches what is inside the folder, never the folder itself
+  // (gitignore: `docs/**` is everything inside docs).
+  assert.equal(ok(["docs/**"], "docs"), false, "a trailing /** never matches a plain file of the folder's name");
+  assert.equal(ok(["docs/*/**"], "docs/README.md"), false, "docs/*/** is what is inside a folder under docs");
+  assert.equal(ok(["docs/*/**"], "docs/a/README.md"), true);
+  assert.equal(ok(["**/*.Report/**"], "reports/Sales.Report"), false);
+  assert.equal(ok(["**/*.Report/**"], "reports/Sales.Report/definition/x.json"), true);
   assert.equal(ok(["docs/**"], "other/docs/x.md"), false, "a slash anchors at the root");
   assert.equal(ok(["**/docs/**"], "other/docs/x.md"), true);
   assert.equal(ok(["docs/"], "docs/x.md"), true, "a trailing slash: the folder and everything under it");
   assert.equal(ok(["/README.md"], "README.md"), true);
   assert.equal(ok(["/README.md"], "sub/README.md"), false);
+  assert.equal(ok(["./README.md"], "README.md"), true, "a leading ./ anchors like a leading /");
+  assert.equal(ok(["./README.md"], "sub/README.md"), false);
+  assert.equal(ok([".\\README.md"], "sub/README.md"), false);
+  assert.equal(ok(["./docs/"], "sub/docs/x.md"), false, "a leading ./ anchors a folder pattern too");
+  assert.equal(ok(["./docs/"], "docs/x.md"), true);
   assert.equal(ok(["config\\*.json"], "config/a.json"), true, "a backslash in the glob");
   assert.equal(ok(["config/*.json"], "config\\a.json"), true, "a backslash in the path");
   assert.equal(ok(["v_?.sql"], "views/v_1.sql"), true);
@@ -179,6 +190,12 @@ test("globMatcher: gitignore-like globs, both separators, case-insensitive; a ba
   assert.equal(ok(["docs/**.sql"], "docs/a.sql"), true);
   assert.equal(ok(["docs/**foo/bar.sql"], "docs/x/y/zfoo/bar.sql"), false);
   assert.equal(ok(["docs/**foo/bar.sql"], "docs/zfoo/bar.sql"), true);
+  // Three or more stars are a plain `*`, as .gitignore reads them, never `**`.
+  assert.equal(ok(["docs/***"], "docs/a/b"), false, "*** is *: one folder");
+  assert.equal(ok(["docs/***"], "docs/a"), true);
+  assert.equal(ok(["***/x"], "a/b/x"), false, "***/ is */: one folder, anchored");
+  assert.equal(ok(["***/x"], "a/x"), true);
+  assert.equal(ok(["***"], "a/b"), true, "*** alone is *: any file name at any depth");
   assert.equal(ok(["**"], "a/b/c"), true, "** alone is everything");
   assert.equal(ok(["/**"], "a/b/c"), true);
   assert.equal(ok(["**/**"], "a/b/c"), true);
