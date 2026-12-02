@@ -40,6 +40,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   user where to read what changed in each object. It is never read to answer,
   since it can hold client SQL. An older package writes none and nothing changes.
 
+### Changed
+- **New tool pins:** coop-data-doc 1.6.6, coop-schema-compare 0.1.18. Setup keeps a live source's repo (SQL or Power BI) and treats the live dev database as the SQL source, so a Power BI-only answer no longer writes a config that fails with "live_sources.dev.repo names 'sql', which is not under `repos`"; schema compare also writes `report-detail.md`, a per-object companion to `report.md` for a reviewer.
+
 ### Fixed
 - **Dev safety net, pre-merge review fixes.** The before-definition reader
   resolves the target and requires a dev or test label before any token is minted
