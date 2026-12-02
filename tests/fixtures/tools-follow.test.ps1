@@ -175,12 +175,13 @@ try {
   $env:COOP_BUILTIN_POWERSHELL = New-PyStub (Join-Path $t 'builtin') 'builtin-powershell' "import json, os, sys`nwith open(os.environ['COOP_TEST_TF_CALLS'], 'a', encoding='utf-8') as fh:`n    fh.write(json.dumps(sys.argv[1:]) + '\n')`nprivate = [n for n in ('COOP_FABRIC_MCP_TOKEN', 'COOP_DESKTOP_SPEC', 'COOP_FIRST_RUN') if n in os.environ]`nwith open(os.environ['COOP_TEST_TF_CALLS'] + '.env', 'a', encoding='utf-8') as fh:`n    fh.write(json.dumps(private) + '\n')`nsys.exit(0)`n"
   $env:PATH = "$bin$sep$($saved['PATH'])"
   function Get-WorkerCalls {
+    # Windows PowerShell 5.1 hands a JSON array from ConvertFrom-Json over as ONE object (7 unrolls it): the inner ForEach-Object unrolls it on both.
     # The recorder runs detached (sh backgrounds it off Windows), so its file
     # may land a few milliseconds after the start returns: a bounded wait for a
     # file that is sure to appear, not a timing test (the no-start cases read at once).
     for ($i = 0; $i -lt 50; $i++) { if (Test-Path -LiteralPath $env:COOP_TEST_TF_CALLS) { break }; Start-Sleep -Milliseconds 100 }
     if (-not (Test-Path -LiteralPath $env:COOP_TEST_TF_CALLS)) { return @() }
-    return @(Get-Content -LiteralPath $env:COOP_TEST_TF_CALLS | Where-Object { $_ } | ForEach-Object { @($_ | ConvertFrom-Json) -join ' ' })
+    return @(Get-Content -LiteralPath $env:COOP_TEST_TF_CALLS | Where-Object { $_ } | ForEach-Object { (($_ | ConvertFrom-Json) | ForEach-Object { $_ }) -join ' ' })
   }
   function Clear-WorkerCalls { Remove-Item -LiteralPath $env:COOP_TEST_TF_CALLS, ($env:COOP_TEST_TF_CALLS + '.env') -Force -ErrorAction SilentlyContinue }
 
