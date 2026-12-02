@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.46.0] — 2026-12-02
+
 ### Added
 - **Dev safety net: before-definitions and undo for live dev and test SQL writes.**
   Before a dev or test write that creates, alters or drops a view, procedure,
