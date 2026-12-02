@@ -4784,12 +4784,6 @@ class HistoryRecorder {
       if (live) {
         const { defines, ...record } = live;
         const item: any = { kind: "live-sql", ...record, approval: this.session.callApproval, cwd: ctx.cwd };
-        // The undo script the person approved, now being run: its row says so.
-        const pending = this.session.pendingLiveRestore;
-        if (pending && Date.now() < pending.until) {
-          const at = pending.keys.indexOf(scriptKey(live.sql));
-          if (at >= 0) { item.restoreOf = pending.of; pending.keys.splice(at, 1); if (!pending.keys.length) this.session.pendingLiveRestore = null; }
-        }
         // Dev safety net: the before-definitions, read now, within the budget. A
         // read that fails or times out leaves the reason; the write goes ahead.
         if ((live.environment === "dev" || live.environment === "test") && defines.objects.length) {
@@ -4798,6 +4792,15 @@ class HistoryRecorder {
             item.definitions = got.definitions.map((d) => ({ name: d.name, kind: d.kind, before: d.exists === false ? "absent" : d.definition, after: null, note: d.note }));
             if (defines.more) item.capture = `${defines.more} object(s) past the cap of ${MAX_CAPTURE_OBJECTS} not captured`;
           } else item.capture = got.reason;
+        }
+        // A turn stopped during that read: the call is blocked, so nothing runs and
+        // nothing is pending, and an approved undo script keeps its key for the next try.
+        if (signal?.aborted) return;
+        // The undo script the person approved, now being run: its row says so.
+        const pending = this.session.pendingLiveRestore;
+        if (pending && Date.now() < pending.until) {
+          const at = pending.keys.indexOf(scriptKey(live.sql));
+          if (at >= 0) { item.restoreOf = pending.of; pending.keys.splice(at, 1); if (!pending.keys.length) this.session.pendingLiveRestore = null; }
         }
         this.pending.set(id, item);
       } else if (this.session.callApproval !== "none-needed") {

@@ -485,6 +485,43 @@ test("/history restore on a live row shows the undo diff, asks, and hands the sc
   assert.equal(rows[0].restoreOf, change.id);
 });
 
+test("an undo call stopped during its before read keeps the approved script's key: the run that follows is still recorded as the undo (review SN2 minor 2)", async () => {
+  reset();
+  const reader = fakeReader({ "dbo.vcustomer": V1 });
+  cg.definitionReader.run = reader.run;
+  const g = load({ pick: "session" });
+  await g.start();
+  const p = g.sql("ALTER VIEW dbo.vCustomer AS\nSELECT id, name, city FROM dbo.Customer;");
+  await new Promise((done) => setImmediate(done));
+  reader.catalog["dbo.vcustomer"] = V2;
+  await p;
+  const [change] = await all();
+  await g.restore(change.id);
+  assert.equal(g.sent.length, 1);
+  const script = g.sent[0].split("```sql\n")[1].split("\n```")[0];
+  // The model's first try at the script is stopped while coop reads the before: blocked, nothing ran.
+  cg.definitionReader.timeoutMs = 5000;
+  cg.definitionReader.run = fakeReader({}, { mode: "hang" }).run;
+  const controller = new AbortController();
+  g.ctx.signal = controller.signal;
+  const input = sqlCall(script);
+  const stopped = g.handlers.tool_call({ type: "tool_call", toolName: "mcp", toolCallId: "undo-stopped", input }, g.ctx);
+  await new Promise((done) => setTimeout(done, 50));
+  controller.abort();
+  assert.equal((await stopped)?.block, true);
+  // The model tries again in a new turn: this run is the undo of the change.
+  cg.definitionReader.timeoutMs = null;
+  cg.definitionReader.run = reader.run;
+  delete g.ctx.signal;
+  const p2 = g.sql(script);
+  await new Promise((done) => setImmediate(done));
+  reader.catalog["dbo.vcustomer"] = V1;
+  assert.equal((await p2).blocked, false);
+  const [undo] = await all();
+  assert.equal(undo.class, "CREATE");
+  assert.equal(undo.restoreOf, change.id, "the stopped call did not use up the approved script's key");
+});
+
 test("a multi-object undo runs each module CREATE OR ALTER as its own call (T-SQL: the only statement in its batch); every call is recorded as the undo", async () => {
   // Unit: module steps stand alone; the DROP and ALTER TABLE steps between them run together, in order.
   const plan = ld.undoPlan([
