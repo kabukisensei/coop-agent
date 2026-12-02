@@ -57,6 +57,19 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   commented header no longer makes the undo builder's regex exponential. The
   capture budget is the helper's query timeout too, and a turn stopped during the
   read ends it and blocks the call.
+- **Dev safety net, second review round.** The undo builder reads a definition's
+  leading comments in one pass: a dash banner (`--------`) or a run of block
+  comments ahead of a line that is not `CREATE` used to take exponential time in
+  the regex that replaced the first one. A turn stopped during the before read now
+  reaches the reader process: the running helper (or the PowerShell that finds the
+  Fabric Python) is stopped with its process tree, nothing is started after the
+  stop, and a stopped resolver's answer is not remembered. A stopped call no longer
+  uses up the approved undo script's key, so the model's next try is still recorded
+  as the undo. `history.capture_seconds` must be a number (`true` is no longer read
+  as 1 second). An undo is refused when this coop's Warehouse is not named, as it
+  is when it is named differently. The reader's process test runs stub helpers under
+  the real Python instead of `.cmd` files, which Node refuses without a shell on
+  Windows.
 
 ### Changed
 - **Change history** live rows say whether they can be undone: `(undo: /history
