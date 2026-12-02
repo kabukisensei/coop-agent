@@ -4786,7 +4786,8 @@ class HistoryRecorder {
         // The real path decides (a link or `..` cannot move a file into or out of
         // the scope); outside it nothing is read, held or written. A .gitignore is
         // the one exception: once written it changes what git ignores, so the
-        // cached answers are dropped at its result (still no row, no blob).
+        // cached answers are dropped at its result (still no row, no blob). The real
+        // name decides: git itself does not read a .gitignore that is a link (2.32+).
         if (!inHistoryScope(scopeTarget(prep.full, prep.repoRoot), this.scope)) {
           if (basename(prep.full).toLowerCase() === ".gitignore") this.pending.set(id, { kind: "gitignore" });
           return;

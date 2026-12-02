@@ -65,7 +65,8 @@ function load() {
     const c = { ...ctx, cwd };
     const decision = await handlers.tool_call({ type: "tool_call", toolName: tool, toolCallId, input }, c);
     if (decision && decision.block) return { blocked: true, decision };
-    const full = resolve(cwd, path);
+    // As Pi's file tools read the path: a leading `@` (the tool's own spelling) is not part of the name.
+    const full = resolve(cwd, path.replace(/^@/, ""));
     mkdirSync(resolve(full, ".."), { recursive: true });
     if (tool === "write") writeFileSync(full, change);
     else writeFileSync(full, change(readFileSync(full, "utf8")));
@@ -284,7 +285,12 @@ test("default scope: in-scope edits are recorded, with content and restorable; v
   const rows = await all();
   const want = [...inScope.map(([, p]) => p), "views/v_customer.sql", "views/dotdot.sql", "views/at.sql"].sort();
   assert.deepEqual(rows.map((e) => e.target).sort(), want);
-  assert.ok(rows.every((e) => e.kind === "file" && e.before && e.after && !e.excluded), "every one with its content");
+  // Every row holds the content after (a stored blob, never "absent": a watched path
+  // the tool did not write would leave an absent/absent row and no blob).
+  assert.ok(rows.every((e) => e.kind === "file" && e.before && /^[0-9a-f]{64}$/.test(e.after) && !e.excluded), `every one with its content: ${JSON.stringify(rows.map((e) => [e.target, e.before, e.after]))}`);
+  const at = rows.find((e) => e.target === "views/at.sql");
+  assert.equal(at.before, "absent", "the @path wrote a new file");
+  assert.equal(lib.readBlob(store(), at.month, at.after).toString(), "SELECT 4\n", "its content was read at the real path");
   const edit = rows.find((e) => e.tool === "edit");
   assert.equal(lib.readBlob(store(), edit.month, edit.before).toString(), "SELECT 1\n");
   assert.equal(lib.readBlob(store(), edit.month, edit.after).toString(), "SELECT ONE\n");
