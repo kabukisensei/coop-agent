@@ -59,9 +59,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   scope still drops the cached git-ignore answers, so an edit to a file it now
   ignores is recorded without content. The new `history.paths` key in
   `~/.coop/config` widens it: `"all"` records every file edit (the previous
-  behaviour), a list of gitignore-like globs replaces the default file scope, and
-  anything else is the default, including a list with a pattern coop cannot read
-  (`[z-a]*.sql`), which one warning names at start. The globs are matched by a token
+  behaviour), a list of gitignore-like globs replaces the default file scope (read
+  as `.gitignore` reads them: `**` crosses folders only as a whole segment, a
+  trailing `/` names a folder's contents and never a plain file of that name, and
+  does not anchor), and anything else is the default, including a list with a
+  pattern coop cannot read (`[z-a]*.sql`; `./`, which names nothing), which one
+  warning names at start. The globs are matched by a token
   walk, not a RegExp, so a pattern full of wildcards cannot stall a tool call. Older
   logs are read and restored as before, and `/history` ends with one line saying
   what is recorded.

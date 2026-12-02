@@ -168,11 +168,42 @@ test("globMatcher: gitignore-like globs, both separators, case-insensitive; a ba
   assert.equal(ok(["a**/b"], "ax/b"), true);
   assert.equal(ok(["**/a/**/b"], "q/a/x/y/b"), true);
   assert.equal(ok(["*"], "a/b"), true, "* alone is any file name at any depth");
+  // `**` crosses folders only as a whole segment (`**/`, `/**`, alone); anywhere
+  // else it is a plain `*`, as .gitignore reads it.
+  assert.equal(ok(["a**"], "a/b/c"), false, "a** is a*");
+  assert.equal(ok(["a**"], "abc"), true);
+  assert.equal(ok(["docs/a**"], "docs/a/b/c"), false);
+  assert.equal(ok(["docs/a**"], "docs/abc"), true);
+  assert.equal(ok(["docs/**.sql"], "docs/sub/a.sql"), false, "**.sql is *.sql: one folder");
+  assert.equal(ok(["docs/**.sql"], "docs/a.sql"), true);
+  assert.equal(ok(["docs/**foo/bar.sql"], "docs/x/y/zfoo/bar.sql"), false);
+  assert.equal(ok(["docs/**foo/bar.sql"], "docs/zfoo/bar.sql"), true);
+  assert.equal(ok(["**"], "a/b/c"), true, "** alone is everything");
+  assert.equal(ok(["/**"], "a/b/c"), true);
+  assert.equal(ok(["**/**"], "a/b/c"), true);
+  // A trailing `/` names a folder: everything inside it, never a plain file of that
+  // name, and it does not anchor (only a slash before the last name does).
+  assert.equal(ok(["*.Report/"], "reports/Sales.Report/report.json"), true, "a trailing slash does not anchor");
+  assert.equal(ok(["*.Report/"], "reports/Sales.Report"), false, "a folder pattern never matches a plain file of that name");
+  assert.equal(ok(["**/*.Report/"], "reports/Sales.Report"), false);
+  assert.equal(ok(["docs/"], "sub/docs/x.md"), true);
+  assert.equal(ok(["docs/"], "docs"), false);
+  assert.equal(ok(["/docs/"], "sub/docs/x.md"), false, "a leading slash still anchors");
+  assert.equal(ok(["docs/*/"], "docs/README.md"), false, "a folder under docs, not a file in it");
+  assert.equal(ok(["docs/*/"], "docs/a/README.md"), true);
+  assert.equal(ok(["docs/**/"], "docs/a/x.md"), true);
+  assert.equal(ok(["docs/**/"], "docs/x.md"), false, "docs/**/ is a folder under docs");
+  assert.equal(ok(["**/"], "a/b"), true);
+  assert.equal(ok(["**/"], "a"), false);
   assert.equal(ok(["[]a]"], "]"), true, "a ] first in a class is literal");
   assert.equal(ok(["[ab"], "[ab"), true, "an unterminated class is a literal [");
+  assert.equal(ok(["[z-a"], "[z-a"), true, "an unterminated class is a literal [ even with a reversed range");
   assert.equal(ok(["[!a-c]x"], "dx"), true);
   assert.equal(lib.globMatcher(""), null);
   assert.equal(lib.globMatcher("  "), null);
+  assert.equal(lib.globMatcher("./"), null, "names nothing");
+  assert.equal(lib.globMatcher(".\\"), null, "names nothing");
+  assert.equal(lib.globMatcher("/"), null, "names nothing");
   assert.equal(lib.globMatcher(" ./docs/*.md ").test("docs/x.md"), true, "trimmed, ./ dropped");
   assert.throws(() => lib.globMatcher("[z-a]*.sql"), RangeError, "a class whose range is reversed cannot be read");
   assert.equal(lib.inHistoryScope("README.md", { mode: "list", globs: ["", "  "] }), false, "empty globs match nothing");
@@ -195,6 +226,15 @@ test("historyScope: a list with a pattern that cannot be read is the default, na
   assert.match(lib.scopeText(scope), /^SQL files .* \(history\.paths not used: \[z-a\]\*\.sql cannot be read\)$/);
   assert.match(lib.invalidScopeText(scope), /history\.paths .* cannot read \(\[z-a\]\*\.sql\), so the default is recorded/);
   assert.equal(lib.historyScope({ history: { paths: ["*.md", "[a-c]*.sql"] } }).mode, "list", "a readable class is fine");
+  // A pattern that names nothing (`./`, `/`) would record nothing and say nothing:
+  // it cannot be read either, so the default is recorded and the pattern is named.
+  for (const naming of [["./"], [".\\"], ["/"], ["*.md", "./"]]) {
+    const s = lib.historyScope({ history: { paths: naming } });
+    assert.equal(s.mode, "default", `paths: ${JSON.stringify(naming)} is the default`);
+    assert.equal(s.invalid, naming[naming.length - 1]);
+    assert.equal(lib.inHistoryScope("views/v.sql", s), true);
+    assert.equal(lib.inHistoryScope("README.md", s), false);
+  }
 });
 
 test("scopeTarget: the repository-relative real path, slashes only; the whole path when outside", () => {
