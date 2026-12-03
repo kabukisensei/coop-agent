@@ -483,6 +483,58 @@ try {
   $timingLine = @(($launchOut -split "`r?`n") | Where-Object { $_ -match "timing: this account's tools follow the package" }) | Select-Object -First 1
   if ($timingLine -and ([string]$timingLine -match ' (\d+) ms') -and [int]$Matches[1] -le 250) { Ok "launch timing on the up-to-date path: $($timingLine.Trim())" } else { Ko "the follow step on an up-to-date launch: '$timingLine'" $launchOut }
 
+  # E8. the worker script itself, in a fresh process with its real load order (lib/common.ps1 and
+  # nothing else: auto-update.ps1, loaded after it, replaced the library's Get-CoopFileSha256 with
+  # one on Get-FileHash, which a Windows PowerShell 5.1 under pwsh 7's PSModulePath cannot load),
+  # against the snapshot, with pipx pointed at nothing: every converge fails fast offline, nothing
+  # is installed, and the run still records its outcome and its log to the end.
+  $tfScript = Join-Path $snapshot 'scripts\tools-follow.ps1'
+  $tfSrc = [System.IO.File]::ReadAllText($tfScript)
+  $dotSources = @([regex]::Matches($tfSrc, '(?m)^\s*\.\s+\(Join-Path [^\r\n]+') | ForEach-Object { $_.Value.Trim() })
+  if ($dotSources.Count -ne 1 -or $dotSources[0] -notmatch 'lib/common\.ps1') { Ko "scripts/tools-follow.ps1 loads more than lib/common.ps1: $($dotSources -join ' | ')" }
+  else { Ok 'scripts/tools-follow.ps1 loads lib/common.ps1 and nothing else (auto-update.ps1 stays standalone and never replaces the library''s helpers)' }
+  [System.IO.File]::WriteAllText($marker, '0.45.0+0123456789abcdef')
+  Remove-Item -LiteralPath $record, (Get-CoopToolsFollowLogFile) -Force -ErrorAction SilentlyContinue
+  $env:COOP_PIPX_BIN = Join-Path $t 'no-pipx'
+  $tfOut = Join-Path $t 'tf.out'; $tfErr = Join-Path $t 'tf.err'
+  $p = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $tfScript + '"'), '-Run') -WorkingDirectory $home2 -PassThru -NoNewWindow -RedirectStandardInput $in -RedirectStandardOutput $tfOut -RedirectStandardError $tfErr
+  $null = $p.Handle
+  $p.WaitForExit()
+  $tfText = [System.IO.File]::ReadAllText($tfOut) + [System.IO.File]::ReadAllText($tfErr)
+  $state = Get-CoopToolsFollowState
+  $logText = if (Test-Path -LiteralPath (Get-CoopToolsFollowLogFile)) { [System.IO.File]::ReadAllText((Get-CoopToolsFollowLogFile)) } else { '' }
+  $bad = @()
+  if ($p.ExitCode -ne 0 -or $tfText -notmatch '(?m)^coop tools follow: failed\s*$') { $bad += "rc=$($p.ExitCode) output: $tfText" }
+  if (-not $state -or $state.result -ne 'failed' -or $state.stamp -ne $wantStamp -or [int]$state.pid -le 0 -or [int]$state.pid -eq $PID -or -not $state.finished) { $bad += "the record: $($state | ConvertTo-Json -Compress)" }
+  if ($state -and (@($state.pending).Count -eq 0 -or @($state.pending | Where-Object { $_ -notmatch 'pipx missing' }).Count -ne 0)) { $bad += "pending: $(@($state.pending) -join ' | ')" }
+  if ($logText -notmatch 'started for coop 0\.46\.0 \(' -or $logText -notmatch 'finished: failed \(\d+ component\(s\), \d+ behind\)') { $bad += "the log: $logText" }
+  if (([System.IO.File]::ReadAllText($marker)).Trim() -ne '0.45.0+0123456789abcdef') { $bad += 'the setup marker was written after a failed run' }
+  if ($bad.Count) { Ko 'scripts/tools-follow.ps1 -Run in its own process is wrong' ($bad -join "`n") }
+  else { Ok 'scripts/tools-follow.ps1 -Run in its own process runs the worker to the end: pipx missing, every tool fails fast offline, the record says failed with its own pid and the log says started and finished' }
+  $p = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $tfScript + '"')) -WorkingDirectory $home2 -PassThru -NoNewWindow -RedirectStandardInput $in -RedirectStandardOutput $tfOut -RedirectStandardError $tfErr
+  $null = $p.Handle
+  $p.WaitForExit()
+  $usageText = [System.IO.File]::ReadAllText($tfOut)
+  [System.IO.File]::WriteAllText($marker, $wantStamp)
+  Remove-Item -LiteralPath $record -Force -ErrorAction SilentlyContinue
+  $p2 = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $tfScript + '"'), '-Run') -WorkingDirectory $home2 -PassThru -NoNewWindow -RedirectStandardInput $in -RedirectStandardOutput $tfOut -RedirectStandardError $tfErr
+  $null = $p2.Handle
+  $p2.WaitForExit()
+  Remove-Item Env:\COOP_PIPX_BIN -ErrorAction SilentlyContinue
+  $currentText = [System.IO.File]::ReadAllText($tfOut) + [System.IO.File]::ReadAllText($tfErr)
+  if ($p.ExitCode -ne 2 -or $usageText -notmatch '^usage: tools-follow\.ps1 -Run') { Ko "the script without -Run (rc=$($p.ExitCode)): $usageText" }
+  elseif ($p2.ExitCode -ne 0 -or $currentText -notmatch '(?m)^coop tools follow: current\s*$' -or (Test-Path -LiteralPath $record)) { Ko "the script on a current account (rc=$($p2.ExitCode)): $currentText" }
+  else { Ok 'without -Run the script prints its usage and exits 2; on a current account it converges nothing, writes no record and says current' }
+  # The log is kept under 1 MB: past it, cut to its newest half at a line start.
+  $bigLog = Join-Path $t 'big.log'
+  [System.IO.File]::WriteAllText($bigLog, ((1..12000 | ForEach-Object { '2026-12-02 10:00:00 line {0:d5} {1}' -f $_, ('x' * 70) }) -join "`r`n") + "`r`n", $utf8)
+  $before = (Get-Item -LiteralPath $bigLog).Length
+  Add-CoopBoundedLogLine $bigLog 'the newest line'
+  $after = (Get-Item -LiteralPath $bigLog).Length
+  $bigLines = @(Get-Content -LiteralPath $bigLog)
+  if ($before -le 1048576 -or $after -gt 600000 -or $bigLines[0] -notmatch '^2026-12-02 10:00:00 line \d{5} x+$' -or $bigLines[-1] -notmatch '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d the newest line$') { Ko "the bounded log: $before -> $after bytes; first '$($bigLines[0])' last '$($bigLines[-1])'" }
+  else { Ok "the worker's log is cut to its newest half at a line start once it passes 1 MB ($before -> $after bytes)" }
+
   # --- F. a developer clone keeps today's behaviour ----------------------------------------
   Remove-Item Env:\COOP_BUNDLED_RUNTIME -ErrorAction SilentlyContinue
   $cloneHome = New-SandboxHome (Join-Path $t 'clone-home')

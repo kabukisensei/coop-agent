@@ -14,6 +14,9 @@
 # <profile>\logs\tools-follow.log; the next launch tells the outcome. Running it
 # by hand is harmless: `coop update` does the same work with a console.
 #
+# Loads lib/common.ps1 and nothing else: scripts\auto-update.ps1 is standalone
+# and its Get-CoopFileSha256 (Get-FileHash, which a Windows PowerShell 5.1 that
+# inherited pwsh 7's PSModulePath cannot load) would replace the library's.
 # Windows PowerShell 5.1 syntax. Dot-sourcing this file runs nothing.
 param([switch]$Run)
 
@@ -26,8 +29,6 @@ if ($MyInvocation.InvocationName -ne '.') {
   # under Stop is a terminating error on Windows PowerShell 5.1.
   $ErrorActionPreference = 'Continue'
   . (Join-Path $PSScriptRoot '../lib/common.ps1')
-  # Add-CoopUpdateLogLine: the log cut to its newest half past 1 MB, shared with the update task.
-  . (Join-Path $PSScriptRoot 'auto-update.ps1')
   $result = Invoke-CoopToolsFollowRun
   Write-Output "coop tools follow: $result"
   exit 0

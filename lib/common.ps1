@@ -782,16 +782,34 @@ function Start-CoopToolsFollowAtLaunch {
     return 'failed'
   } finally { Unlock-CoopToolsFollow $mutex }
 }
-# One line to <profile>\logs\tools-follow.log (cut to its newest half past 1 MB
-# where scripts\auto-update.ps1's Add-CoopUpdateLogLine is loaded, as the worker does).
+# One timestamped line appended to a log kept under $MaxBytes: past it the file
+# is cut to its newest half, at a line start (the rule scripts\auto-update.ps1
+# keeps for update.log; that script stays standalone, so the worker has its own
+# copy here and loads nothing of it: its Get-CoopFileSha256 runs on Get-FileHash,
+# which a Windows PowerShell 5.1 started with pwsh 7's PSModulePath cannot
+# load, and would have replaced this library's .NET one).
+function Add-CoopBoundedLogLine([string]$File, [string]$Text, [int]$MaxBytes = 1048576) {
+  $dir = Split-Path -Parent $File
+  if (-not (Test-Path -LiteralPath $dir -PathType Container)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $line = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' ' + $Text + "`r`n"
+  if ((Test-Path -LiteralPath $File -PathType Leaf) -and ((Get-Item -LiteralPath $File).Length + $line.Length -gt $MaxBytes)) {
+    $bytes = [System.IO.File]::ReadAllBytes($File)
+    $keep = [Math]::Floor($MaxBytes / 2)
+    if ($bytes.Length -gt $keep) {
+      $tail = New-Object byte[] $keep
+      [Array]::Copy($bytes, $bytes.Length - $keep, $tail, 0, $keep)
+      $text = $utf8.GetString($tail)
+      $nl = $text.IndexOf("`n")
+      if ($nl -ge 0) { $text = $text.Substring($nl + 1) }
+      [System.IO.File]::WriteAllText($File, $text, $utf8)
+    }
+  }
+  [System.IO.File]::AppendAllText($File, $line, $utf8)
+}
+# One line to <profile>\logs\tools-follow.log (kept under 1 MB). Fail-soft.
 function Write-CoopToolsFollowLog([string]$Text) {
-  try {
-    $file = Get-CoopToolsFollowLogFile
-    if (Get-Command Add-CoopUpdateLogLine -ErrorAction SilentlyContinue) { Add-CoopUpdateLogLine $file $Text; return }
-    $dir = Split-Path -Parent $file
-    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    [System.IO.File]::AppendAllText($file, ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' ' + $Text + "`r`n"), (New-Object System.Text.UTF8Encoding $false))
-  } catch { }
+  try { Add-CoopBoundedLogLine (Get-CoopToolsFollowLogFile) $Text } catch { }
 }
 # The running processes as rows (Name, ProcessId, ExecutablePath, CommandLine):
 # Win32_Process where it answers (Windows), else Get-Process (no command line).
