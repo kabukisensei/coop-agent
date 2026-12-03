@@ -384,8 +384,10 @@ show all of it. Task logs stay in the repository.
    and below normal priority. The worker (`Invoke-CoopToolsFollowRun`) runs the
    fleet plan's pipx tools and the Fabric CLI with its runtime libraries
    through the same convergence functions install and update use, leaves a tool
-   a running process holds (`Get-CoopToolsInUse`) as it is when it is at its pin
-   and skips it as busy when it is behind, records the outcome, and on a clean
+   a running process holds (`Get-CoopToolsInUse`) as it is when it and the
+   libraries injected into its environment (`Get-CoopDriftedToolLibraries`:
+   pyodbc in coop-data-doc, fabric-cicd and pyodbc in the Fabric CLI) are at
+   their pins and skips it as busy when any is behind, records the outcome, and on a clean
    run writes the setup marker when this version's refresh (the window's sync)
    already ran for the account (`~/.coop/desktop/window-sync-version`); the
    next launch tells the outcome once. One claimant or worker runs at a time

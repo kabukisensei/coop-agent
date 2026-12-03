@@ -767,11 +767,27 @@ function Write-CoopToolsFollowLines {
     foreach ($line in $lines) { Coop-Notice $line }
     # An outcome (finished, failed, a tool in use, a worker that died) is told once;
     # 'due' replaces the record with the new claim and 'running' is not an outcome.
-    if ($report -and $lines.Count -gt 0 -and (@('wait', 'current') -contains $plan.Action)) {
-      $state | Add-Member -NotePropertyName reported -NotePropertyValue $true -Force
-      Write-CoopToolsFollowState $state
-    }
+    if ($report -and $lines.Count -gt 0 -and (@('wait', 'current') -contains $plan.Action)) { [void](Set-CoopToolsFollowReported $state) }
   } catch { }
+}
+# Mark the record's outcome told. The plan was decided earlier in the launch
+# (Initialize-CoopLaunch) and the record may have moved since (a worker started by
+# hand, a backoff that ran out and another launch's claim): the write is taken
+# under the profile's mutex, without waiting, over the record as it is now, and
+# only when it is still the outcome that was told. When the mutex is held or the
+# record moved, nothing is written: at worst the line is told once more at the
+# next launch, and no worker's claim or outcome is ever overwritten.
+function Set-CoopToolsFollowReported($Told) {
+  $mutex = Lock-CoopToolsFollow
+  if (-not $mutex) { return $false }
+  try {
+    $now = Get-CoopToolsFollowState
+    if (-not $now) { return $false }
+    foreach ($f in @('stamp', 'result', 'started', 'finished')) { if ([string]$now.$f -ne [string]$Told.$f) { return $false } }
+    $now | Add-Member -NotePropertyName reported -NotePropertyValue $true -Force
+    Write-CoopToolsFollowState $now
+    return $true
+  } finally { Unlock-CoopToolsFollow $mutex }
 }
 # The variables a launch keeps for its own children that a background worker must
 # never inherit: the sign-in token and the window's spec (the list
@@ -863,7 +879,10 @@ function Start-CoopBackgroundScript {
 # worker holds it for its whole run, so two never converge the same pipx
 # environments at once. Never waits: the held mutex, or $null when another
 # launch or worker holds it. A mutex a crashed process left behind counts as
-# acquired.
+# acquired. One Windows refuses to open (UnauthorizedAccessException: an elevated
+# coop of the same account created it in this session with its own access list,
+# or the other way round) is one another process of this account holds: $null,
+# never an error out of a launch or a worker.
 function Get-CoopToolsFollowMutexName {
   $key = ConvertTo-CoopComparablePath (Get-CoopProfileDir)
   $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -871,10 +890,22 @@ function Get-CoopToolsFollowMutexName {
   finally { $sha.Dispose() }
   return 'coop-tools-follow-' + $hex.Substring(0, 16)
 }
+# The named mutex itself (its own function so a fixture can stand in for Windows).
+function New-CoopToolsFollowMutex { return (New-Object System.Threading.Mutex($false, (Get-CoopToolsFollowMutexName)) -ErrorAction Stop) }
 function Lock-CoopToolsFollow {
-  $mutex = New-Object System.Threading.Mutex($false, (Get-CoopToolsFollowMutexName))
+  $mutex = $null
+  try { $mutex = New-CoopToolsFollowMutex }
+  catch {
+    $inner = $_.Exception
+    while ($inner -and -not ($inner -is [System.UnauthorizedAccessException]) -and $inner.InnerException) { $inner = $inner.InnerException }
+    if ($inner -is [System.UnauthorizedAccessException]) { return $null }
+    throw
+  }
+  if (-not $mutex) { return $null }
   $got = $false
-  try { $got = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+  try { $got = $mutex.WaitOne(0) }
+  catch [System.Threading.AbandonedMutexException] { $got = $true }
+  catch { $mutex.Dispose(); throw }
   if (-not $got) { $mutex.Dispose(); return $null }
   return $mutex
 }
@@ -990,11 +1021,14 @@ function New-CoopToolsFollowRow([string]$Name, [bool]$Ok, [string]$Message, [boo
 # Invoke-CoopFabricCliConverge then Sync-CoopFabricPythonPackages), independent
 # of one another: one failure stops nothing else. A tool a running process holds
 # is left alone, and what that means depends on whether it needs replacing (the
-# judgement Get-CoopDriftedPythonTools makes, the one coop update makes): a tool
-# at its pin is ok as it is (a running tool is the common case, not a fault: the
-# window's own MCP servers, a data_doc scan), a tool behind its pin is reported
-# busy and tried again later. The check runs per tool, right before its
-# converge, so a tool started a moment ago is seen. Not here: Pi and the npm
+# judgement Get-CoopDriftedPythonTools makes, the one coop update makes, and the
+# libraries injected into its environment against their pins,
+# Get-CoopDriftedToolLibraries: pyodbc in coop-data-doc, fabric-cicd and pyodbc
+# in the Fabric CLI, which its converge would bring along): a tool with all of
+# that at its pin is ok as it is (a running tool is the common case, not a
+# fault: the window's own MCP servers, a data_doc scan), a tool or a library of
+# its behind the pin is reported busy and tried again later. The check runs per
+# tool, right before its converge, so a tool started a moment ago is seen. Not here: Pi and the npm
 # authoring tools (the package's bundled npm prefix carries them, machine-wide),
 # the extension tree (the sync's), the ODBC driver (the installer's elevated
 # step; doctor reports it), and no Python is installed (coop update's py/winget
@@ -1005,8 +1039,9 @@ function Invoke-CoopToolsFollowConverge {
   $drifted = @(Get-CoopDriftedPythonTools | ForEach-Object { $_.Name })
   foreach ($tool in $plan.PythonTools) {
     if (@(Get-CoopToolsInUse -PipxTools @($tool.Name)).Count) {
-      if ($drifted -notcontains $tool.Name) { $rows += New-CoopToolsFollowRow $tool.Name $true "$($tool.Name) $($tool.Pin) matches manifest (in use by a running process; left as it is)"; continue }
-      $rows += New-CoopToolsFollowRow $tool.Name $false "$($tool.Name) is in use by a running process; skipped" $true; continue
+      $libs = @(Get-CoopDriftedToolLibraries $tool.Name)
+      if ($drifted -notcontains $tool.Name -and $libs.Count -eq 0) { $rows += New-CoopToolsFollowRow $tool.Name $true "$($tool.Name) $($tool.Pin) matches manifest (in use by a running process; left as it is)"; continue }
+      $rows += New-CoopToolsFollowRow $tool.Name $false "$($tool.Name) is in use by a running process; skipped$(Format-CoopDriftedToolLibraries $libs)" $true; continue
     }
     $r = $null
     try { $r = Invoke-CoopPipxConverge -Package $tool.Name -Pin $tool.Pin -Edge $false -Force $false } catch { $r = Coop-UnitResult $false "$($tool.Name): $($_.Exception.Message)" }
@@ -1015,8 +1050,9 @@ function Invoke-CoopToolsFollowConverge {
   if ($plan.Fabric) {
     $fab = $plan.Fabric
     if (@(Get-CoopToolsInUse -PipxTools @($fab.Name)).Count) {
-      if ($drifted -notcontains $fab.Name) { $rows += New-CoopToolsFollowRow $fab.Name $true "Microsoft Fabric CLI $($fab.Pin) matches manifest (in use by a running process; left as it is)" }
-      else { $rows += New-CoopToolsFollowRow $fab.Name $false 'the Microsoft Fabric CLI is in use by a running process; skipped' $true }
+      $libs = @(Get-CoopDriftedToolLibraries $fab.Name)
+      if ($drifted -notcontains $fab.Name -and $libs.Count -eq 0) { $rows += New-CoopToolsFollowRow $fab.Name $true "Microsoft Fabric CLI $($fab.Pin) matches manifest (in use by a running process; left as it is)" }
+      else { $rows += New-CoopToolsFollowRow $fab.Name $false "the Microsoft Fabric CLI is in use by a running process; skipped$(Format-CoopDriftedToolLibraries $libs)" $true }
     }
     else {
       $fabricPlan = Get-CoopFabricPipxPlan
@@ -1057,6 +1093,7 @@ function Invoke-CoopToolsFollowRun {
 }
 function Invoke-CoopToolsFollowRunLocked([string]$want) {
   $state = Get-CoopToolsFollowState
+  $wantTools = Get-CoopStampToolsKey $want
   $attempts = 1
   if ($state -and ((Get-CoopToolsFollowRecordTools $state) -eq $wantTools)) {
     if ([string]$state.result -eq 'ok') { return 'current' }
@@ -1094,7 +1131,6 @@ function Invoke-CoopToolsFollowRunLocked([string]$want) {
     # The tools are the marker's one half; the version's sync (the window's
     # launch, coop update) is the other, and the marker is written by whichever
     # finishes second (Resolve-CoopBundledSetupAction when it is the sync).
-  $wantTools = Get-CoopStampToolsKey $want
     Reset-CoopLaunchPiVersion
     if (-not (Test-CoopBundledSyncPending)) { Set-CoopBundledSetupDone }
   }
@@ -5352,6 +5388,37 @@ function Get-CoopSourcedWheel($Source, [string]$Pin) {
 # an optional extra of the package; the pin is python_tools.pyodbc, the one the
 # Fabric CLI environment carries, so the coop window package's wheel serves both.
 $script:CoopToolLibraries = @{ 'coop-data-doc' = @('pyodbc') }
+# The libraries a tool's environment carries beyond the tool: its own
+# (CoopToolLibraries) and, for the Fabric CLI, the Fabric Python runtime
+# (fabric-cicd, pyodbc; Sync-CoopFabricPythonPackages converges those).
+function Get-CoopToolLibraryNames([string]$Package) {
+  $libs = @($script:CoopToolLibraries[$Package] | Where-Object { $_ })
+  if ($Package -eq $script:CoopFabricCliPackage) { $libs += @($script:CoopFabricRuntimeLibraries) }
+  return @($libs)
+}
+# The libraries of a tool's environment that are not at their manifest pin: not
+# there, or another version (one metadata read each; a library without a pin is
+# not judged). Rows @{ Name; Pin; Installed }, in the order of the names. The
+# judgement Sync-CoopToolLibraries and Sync-CoopFabricPythonPackages act on, and
+# the one the tools follow makes before it leaves a running tool as it is.
+function Get-CoopDriftedToolLibraries([string]$Package) {
+  $out = @()
+  foreach ($lib in (Get-CoopToolLibraryNames $Package)) {
+    $pin = Coop-ManifestGet -Key "python_tools.$lib"
+    if (-not $pin) { continue }
+    $installed = [string](Get-CoopVenvDistVersion $Package $lib)
+    if ($installed -ne $pin) { $out += [pscustomobject]@{ Name = [string]$lib; Pin = [string]$pin; Installed = $installed } }
+  }
+  return @($out)
+}
+# The drift rows as one phrase for a message: '' when none, else
+# " (<lib> <installed or 'not installed'>, pin <pin>; ...)".
+function Format-CoopDriftedToolLibraries($Rows) {
+  $parts = @()
+  foreach ($r in @($Rows)) { if ($null -ne $r) { $parts += "$($r.Name) $(if ($r.Installed) { $r.Installed } else { 'not installed' }), pin $($r.Pin)" } }
+  if ($parts.Count -eq 0) { return '' }
+  return " ($($parts -join '; '))"
+}
 # Converge them after the tool itself: a library already at its pin costs one
 # metadata read and no pipx inject. '' when all are in place, else what failed.
 function Sync-CoopToolLibraries([string]$Package) {

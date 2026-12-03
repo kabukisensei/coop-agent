@@ -56,9 +56,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   worker runs at a time per account (a named mutex), and a launch moments after
   another reads the fresh claim as a worker starting, not as a failure.
   `coop update --check` and the "older than
-  manifest" rows of `coop doctor` say when coop will do it by itself and that
-  `coop update` does it now. `COOP_NO_TOOLS_FOLLOW=1` (the test runners) decides
-  and starts nothing.
+  manifest" rows of `coop doctor` for the account's own tools say when coop will
+  do it by itself and that `coop update` does it now (the npm tools' rows do
+  not: those are the package's). `COOP_NO_TOOLS_FOLLOW=1` (the test runners)
+  decides and starts nothing.
 
 ## [0.46.0] — 2026-12-02
 

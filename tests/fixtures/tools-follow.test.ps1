@@ -391,6 +391,22 @@ try {
   $hp.WaitForExit()
   if (-not $heldByOther -or $runWhileHeld -ne 'running' -or ($claimAfter | ConvertTo-Json -Compress) -ne ($claimBefore | ConvertTo-Json -Compress)) { Ko "a worker while another holds the mutex: held=$heldByOther result=$runWhileHeld" }
   else { Ok 'a worker that finds the profile''s mutex held by another process does nothing, touches no record and says running' }
+  # A mutex Windows refuses to open (an elevated coop of the same account created it in this session:
+  # UnauthorizedAccessException from the constructor) is one another process holds: null from the lock,
+  # running from the worker, none from the launch, no error. Before, the null mutex's WaitOne threw out of
+  # the worker. Any other failure of the constructor is still raised.
+  $realMutex = (Get-Command New-CoopToolsFollowMutex).ScriptBlock
+  function New-CoopToolsFollowMutex { throw (New-Object System.UnauthorizedAccessException 'Access to the path is denied.') }
+  $deniedLock = 'not run'; $deniedRun = ''; $deniedStart = ''
+  try { $deniedLock = Lock-CoopToolsFollow; $deniedRun = Invoke-CoopToolsFollowRun; $script:CoopToolsFollowPlan = Get-CoopToolsFollowLaunchPlan; $deniedStart = Start-CoopToolsFollowAtLaunch } catch { $deniedLock = "threw: $($_.Exception.Message)" }
+  $claimAfter = Get-CoopToolsFollowState
+  function New-CoopToolsFollowMutex { throw (New-Object System.ArgumentException 'a bad name') }
+  $otherThrew = $false
+  try { $null = Lock-CoopToolsFollow } catch { $otherThrew = $true }
+  Set-Item -Path Function:\New-CoopToolsFollowMutex -Value $realMutex
+  if ($null -ne $deniedLock -or $deniedRun -ne 'running' -or $deniedStart -ne 'none' -or ($claimAfter | ConvertTo-Json -Compress) -ne ($claimBefore | ConvertTo-Json -Compress) -or -not $otherThrew) { Ko "a mutex Windows refuses to open: lock=$deniedLock run=$deniedRun start=$deniedStart other-raised=$otherThrew" }
+  else { Ok 'a mutex Windows refuses to open (an elevated coop of this account holds it) counts as held: the worker says running, the launch starts nothing, no record is touched, no error; another failure to create it is still raised' }
+  if ($null -eq (Lock-CoopToolsFollow | ForEach-Object { Unlock-CoopToolsFollow $_; $_ })) { Ko 'the fixture did not restore the mutex constructor' }
 
   # E3. the worker body against stubbed convergence functions: every converge of the plan exactly once.
   $callLog = Join-Path $t 'converge-calls.txt'
@@ -409,6 +425,11 @@ try {
   function Sync-CoopFabricPythonPackages([bool]$Edge = $false) { Note-Call "fabric-runtime edge=$Edge"; return $true }
   function Get-CoopFabricPipxPlan { return [pscustomobject]@{ Python = 'C:\py312\python.exe'; FetchFlag = '' } }
   function Get-CoopPipxToolVersion([string]$Package, [string]$ListText = '') { return '1.0.0' }
+  # The libraries injected into a tool's environment (pyodbc; fabric-cicd and pyodbc in the Fabric CLI): at
+  # their pins, except the ones COOP_TEST_TF_LIB_DRIFTED names (<venv>/<lib>), which are a version behind.
+  function Get-CoopVenvDistVersion([string]$Venv, [string]$Distribution) {
+    if ($env:COOP_TEST_TF_LIB_DRIFTED -and (@($env:COOP_TEST_TF_LIB_DRIFTED -split ',') -contains "$Venv/$Distribution")) { return '0.0.1' }
+    return (Coop-ManifestGet "python_tools.$Distribution") }
   # The tools a running process holds (COOP_TEST_TF_BUSY, among the ones asked about) and the
   # ones behind their pin (COOP_TEST_TF_DRIFTED; unset: every tool of the plan, so a busy tool is busy).
   function Get-CoopToolsInUse { param([string[]]$PipxTools = @(), $Processes = $null, [string]$VenvsDir = '')
@@ -505,6 +526,26 @@ try {
   $setup = Resolve-CoopBundledSetupAction
   if ($setup.Action -ne 'none' -or $setup.ToolsPending -or ([System.IO.File]::ReadAllText($marker)).Trim() -ne $wantStamp) { Ko "both halves there, old marker: $($setup | ConvertTo-Json -Compress) marker=$([System.IO.File]::ReadAllText($marker))" }
   else { Ok 'with the sync and the follow both recorded and the marker still the old one, the window''s launch runs nothing and writes the marker' }
+  # E3e. whatever writes the setup marker (install, coop update, the window's sync, the worker) removes a record
+  # for other tool pins and keeps one for these. Before, a record left "ok" for the pins of a version the
+  # account later left (coop update to 0.47 by hand, then a downgrade to 0.46) passed for the tools of the day.
+  $recordBefore = Get-CoopToolsFollowState
+  $stale = [ordered]@{ schema_version = 1; stamp = '0.47.0+ffffffffffffffff'; tools = 'ffffffffffffffff'; version = '0.47.0'; result = 'ok'; pid = 0; pid_started = 0; started = (Get-Date).AddDays(-3).ToString('o'); finished = (Get-Date).AddDays(-3).ToString('o'); attempts = 1; pending = @(); reported = $true }
+  Write-CoopToolsFollowState $stale
+  Set-CoopBundledSetupDone
+  $staleGone = -not (Test-Path -LiteralPath $record)
+  $mine = [ordered]@{ schema_version = 1; stamp = $wantStamp; tools = (Get-CoopStampToolsKey $wantStamp); version = '0.46.0'; result = 'ok'; pid = 0; pid_started = 0; started = (Get-Date).ToString('o'); finished = (Get-Date).ToString('o'); attempts = 1; pending = @(); reported = $false }
+  Write-CoopToolsFollowState $mine
+  Set-CoopBundledSetupDone
+  $mineKept = (Test-Path -LiteralPath $record) -and ((Get-CoopToolsFollowState).result -eq 'ok')
+  # A record for these pins written by an older version of the package (a no-pin release since) is kept too.
+  $older = [ordered]@{ schema_version = 1; stamp = '0.45.9+' + (Get-CoopStampToolsKey $wantStamp); version = '0.45.9'; result = 'ok'; pid = 0; pid_started = 0; started = (Get-Date).ToString('o'); finished = (Get-Date).ToString('o'); attempts = 1; pending = @(); reported = $false }
+  Write-CoopToolsFollowState $older
+  Set-CoopBundledSetupDone
+  $olderKept = (Test-Path -LiteralPath $record)
+  Write-CoopToolsFollowState $recordBefore   # the finished follow the cases below read
+  if (-not $staleGone -or -not $mineKept -or -not $olderKept) { Ko "the marker's writer and the record: stale removed=$staleGone, this package's kept=$mineKept, an older version's for these pins kept=$olderKept" }
+  else { Ok 'writing the setup marker removes a record for other tool pins (a downgrade or a coop update by hand never leaves an old ok behind) and keeps one for these pins, whatever version wrote it' }
   # E3d. a tree behind the extension lock is the sync's, not a tool pin: with the follow finished it costs a
   # sync, not a reinstall, and the terminal says "new coop version", not "new tool pins" (coop update then syncs).
   [System.IO.File]::WriteAllText($marker, '0.45.0+0123456789abcdef')
@@ -526,26 +567,6 @@ try {
   $result = Invoke-CoopToolsFollowRun
   $state = Get-CoopToolsFollowState
   $calls = @(Get-ConvergeCalls)
-  # E3e. whatever writes the setup marker (install, coop update, the window's sync, the worker) removes a record
-  # for other tool pins and keeps one for these. Before, a record left "ok" for the pins of a version the
-  # account later left (coop update to 0.47 by hand, then a downgrade to 0.46) passed for the tools of the day.
-  $recordBefore = Get-CoopToolsFollowState
-  $stale = [ordered]@{ schema_version = 1; stamp = '0.47.0+ffffffffffffffff'; tools = 'ffffffffffffffff'; version = '0.47.0'; result = 'ok'; pid = 0; pid_started = 0; started = (Get-Date).AddDays(-3).ToString('o'); finished = (Get-Date).AddDays(-3).ToString('o'); attempts = 1; pending = @(); reported = $true }
-  Write-CoopToolsFollowState $stale
-  Set-CoopBundledSetupDone
-  $staleGone = -not (Test-Path -LiteralPath $record)
-  $mine = [ordered]@{ schema_version = 1; stamp = $wantStamp; tools = (Get-CoopStampToolsKey $wantStamp); version = '0.46.0'; result = 'ok'; pid = 0; pid_started = 0; started = (Get-Date).ToString('o'); finished = (Get-Date).ToString('o'); attempts = 1; pending = @(); reported = $false }
-  Write-CoopToolsFollowState $mine
-  Set-CoopBundledSetupDone
-  $mineKept = (Test-Path -LiteralPath $record) -and ((Get-CoopToolsFollowState).result -eq 'ok')
-  # A record for these pins written by an older version of the package (a no-pin release since) is kept too.
-  $older = [ordered]@{ schema_version = 1; stamp = '0.45.9+' + (Get-CoopStampToolsKey $wantStamp); version = '0.45.9'; result = 'ok'; pid = 0; pid_started = 0; started = (Get-Date).ToString('o'); finished = (Get-Date).ToString('o'); attempts = 1; pending = @(); reported = $false }
-  Write-CoopToolsFollowState $older
-  Set-CoopBundledSetupDone
-  $olderKept = (Test-Path -LiteralPath $record)
-  Write-CoopToolsFollowState $recordBefore   # the finished follow the cases below read
-  if (-not $staleGone -or -not $mineKept -or -not $olderKept) { Ko "the marker's writer and the record: stale removed=$staleGone, this package's kept=$mineKept, an older version's for these pins kept=$olderKept" }
-  else { Ok 'writing the setup marker removes a record for other tool pins (a downgrade or a coop update by hand never leaves an old ok behind) and keeps one for these pins, whatever version wrote it' }
   $bad = @()
   if ($result -ne 'failed' -or -not $state -or $state.result -ne 'failed' -or [int]$state.attempts -ne 1) { $bad += "result=$result record=$($state | ConvertTo-Json -Compress)" }
   # The window's launches while the worker is behind: the refresh ran once for this version, so nothing runs before the window (no setup screen each launch).
@@ -576,6 +597,47 @@ try {
   if ((Get-CoopToolsFollowDecision -Machine $true -DoneStamp '0.45.0+0123456789abcdef' -WantStamp $wantStamp -State $state -Now ((Get-Date).AddMinutes(61)) -WorkerAlive $false) -ne 'wait' -or (Get-CoopToolsFollowDecision -Machine $true -DoneStamp '0.45.0+0123456789abcdef' -WantStamp $wantStamp -State $state -Now ((Get-Date).AddMinutes(121)) -WorkerAlive $false) -ne 'due') { $bad += 'the second failure does not wait two hours' }
   if ($bad.Count) { Ko 'a failed converge is handled wrong' ($bad -join "`n") }
   else { Ok 'a failed converge stops nothing else, leaves the setup marker unwritten, records what is behind; the next launch says so once with coop update, starts nothing inside the hour and tries again after it (two hours after a second failure); the window runs its refresh once per version, not on every launch while the worker is behind' }
+  # E4b. the told mark and a record that moved: the launch decides early (Initialize-CoopLaunch) and tells the
+  # outcome seconds later; a worker started by hand meanwhile has its own claim in the record. The mark is
+  # written under the mutex over the record as it is then, only when it is still the outcome told: the
+  # worker's claim stays. Before, the old record came back with reported=true over the worker's.
+  $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
+  $script:CoopToolsFollowPlan = $null
+  $failedRecord = Get-CoopToolsFollowState
+  $failedRecord.reported = $false
+  Write-CoopToolsFollowState $failedRecord
+  $script:CoopToolsFollowPlan = Get-CoopToolsFollowLaunchPlan
+  $workerClaim = [ordered]@{ schema_version = 1; stamp = $wantStamp; tools = (Get-CoopStampToolsKey $wantStamp); version = '0.46.0'; result = 'running'; pid = 777777; pid_started = 1; started = (Get-Date).ToString('o'); finished = ''; attempts = 3; pending = @(); reported = $false }
+  Write-CoopToolsFollowState $workerClaim
+  Write-CoopToolsFollowLines
+  $afterTold = Get-CoopToolsFollowState
+  $toldMoved = @($script:CoopWarnSink)
+  if ($script:CoopToolsFollowPlan.Action -ne 'wait' -or $toldMoved.Count -ne 1 -or $afterTold.result -ne 'running' -or [int]$afterTold.pid -ne 777777 -or $afterTold.reported -eq $true) { Ko "the told mark over a record that moved: action=$($script:CoopToolsFollowPlan.Action) told=$($toldMoved.Count) record=$($afterTold | ConvertTo-Json -Compress)" }
+  else { Ok 'the told mark never overwrites a record that moved since the launch decided (a worker''s claim stays; the line is told once more at the next launch instead)' }
+  # With the mutex held by another process the mark is skipped too (the record is untouched, no error).
+  Write-CoopToolsFollowState $failedRecord
+  $script:CoopToolsFollowPlan = $null
+  $hp = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $holder + '"'), (Get-CoopToolsFollowMutexName), ('"' + $holdFlag + '"')) -PassThru -NoNewWindow
+  for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath $holdFlag); $i++) { Start-Sleep -Milliseconds 100 }
+  $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
+  Write-CoopToolsFollowLines
+  $heldReported = (Get-CoopToolsFollowState).reported
+  Remove-Item -LiteralPath $holdFlag -Force -ErrorAction SilentlyContinue
+  $hp.WaitForExit()
+  $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
+  $script:CoopToolsFollowPlan = $null
+  Write-CoopToolsFollowLines
+  if ($heldReported -eq $true -or (Get-CoopToolsFollowState).reported -ne $true -or @($script:CoopWarnSink).Count -ne 1) { Ko "the told mark with the mutex held: reported while held=$heldReported, after=$((Get-CoopToolsFollowState).reported), told again=$(@($script:CoopWarnSink).Count)" }
+  else { Ok 'with the profile''s mutex held by another process the told mark is skipped and the line is told again at the next launch, then marked' }
+  # E4c. a record with a junk pid (hand-edited or corrupt) never stops a worker: the run goes through.
+  $junk = Get-CoopToolsFollowState
+  $junk.result = 'running'; $junk.pid = 'junk'; $junk.started = (Get-Date).AddMinutes(-5).ToString('o')
+  Write-CoopToolsFollowState $junk
+  Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
+  $junkRun = 'threw'
+  try { $junkRun = Invoke-CoopToolsFollowRun } catch { $junkRun = "threw: $($_.Exception.Message)" }
+  if ($junkRun -ne 'failed' -or [int](Get-CoopToolsFollowState).pid -ne $PID) { Ko "a worker over a record with a junk pid: $junkRun record=$(Get-CoopToolsFollowState | ConvertTo-Json -Compress)" }
+  else { Ok 'a worker over a record with a junk pid runs through (the record is its own afterwards)' }
   Remove-Item Env:\COOP_TEST_TF_FAIL -ErrorAction SilentlyContinue
   # The window's sync with no keyboard: a missing ODBC driver is said, not asked about (a refused
   # question failed the sync, and so every window launch); sync.ps1 passes whether its input is redirected.
@@ -632,6 +694,42 @@ try {
   if ($bad.Count) { Ko 'a running tool at its pin is handled wrong' ($bad -join "`n") }
   else { Ok 'a tool a running process holds while already at its pin is ok as it is (the window''s own servers run from the tools): the run finishes, the marker is written, and no busy loop holds the account behind' }
   [System.IO.File]::WriteAllText($marker, '0.45.0+0123456789abcdef')
+  # E5b2. a running tool at its own pin whose injected library is behind (a release that bumped pyodbc or
+  # fabric-cicd alone): busy, not ok. Before, the main distribution's pin alone made it ok, the library syncs
+  # in the converge branch were skipped, and the run recorded ok and wrote the marker with the library behind.
+  $pyodbcPin = Coop-ManifestGet 'python_tools.pyodbc'; $cicdPin = Coop-ManifestGet 'python_tools.fabric-cicd'
+  Remove-Item -LiteralPath $record -Force
+  Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
+  $env:COOP_TEST_TF_BUSY = 'coop-data-doc'
+  $env:COOP_TEST_TF_DRIFTED = ''
+  $env:COOP_TEST_TF_LIB_DRIFTED = 'coop-data-doc/pyodbc'
+  $result = Invoke-CoopToolsFollowRun
+  $state = Get-CoopToolsFollowState
+  $calls = @(Get-ConvergeCalls)
+  $bad = @()
+  if ($result -ne 'busy' -or $state.result -ne 'busy' -or @($state.pending).Count -ne 1) { $bad += "pyodbc behind in coop-data-doc: result=$result record=$($state | ConvertTo-Json -Compress)" }
+  if (@($state.pending | Where-Object { $_ -eq "coop-data-doc: coop-data-doc is in use by a running process; skipped (pyodbc 0.0.1, pin $pyodbcPin)" }).Count -ne 1) { $bad += "pending: $(@($state.pending) -join ' | ')" }
+  if (@($calls | Where-Object { $_ -like 'pipx coop-data-doc==*' }).Count -ne 0) { $bad += 'the busy tool was converged' }
+  if (([System.IO.File]::ReadAllText($marker)).Trim() -ne '0.45.0+0123456789abcdef') { $bad += 'the setup marker was written with a library behind' }
+  # The Fabric CLI at its pin with fabric-cicd behind, while fab runs.
+  Remove-Item -LiteralPath $record -Force
+  Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
+  $env:COOP_TEST_TF_BUSY = $plan.Fabric.Name
+  $env:COOP_TEST_TF_LIB_DRIFTED = "$($plan.Fabric.Name)/fabric-cicd"
+  $result = Invoke-CoopToolsFollowRun
+  $state = Get-CoopToolsFollowState
+  $calls = @(Get-ConvergeCalls)
+  if ($result -ne 'busy' -or @($state.pending | Where-Object { $_ -eq "$($plan.Fabric.Name): the Microsoft Fabric CLI is in use by a running process; skipped (fabric-cicd 0.0.1, pin $cicdPin)" }).Count -ne 1) { $bad += "fabric-cicd behind in the Fabric CLI: result=$result pending=$(@($state.pending) -join ' | ')" }
+  if (@($calls | Where-Object { $_ -like 'fabric *' -or $_ -like 'fabric-runtime *' }).Count -ne 0) { $bad += 'the busy Fabric CLI or its runtime was converged' }
+  # A library not there at all is behind too; and with every library at its pin the running tool is ok (E5b).
+  $env:COOP_TEST_TF_LIB_DRIFTED = ''
+  $libsAtPin = @(Get-CoopDriftedToolLibraries 'coop-data-doc').Count + @(Get-CoopDriftedToolLibraries $plan.Fabric.Name).Count + @(Get-CoopDriftedToolLibraries 'coop-schema-compare').Count
+  if ($libsAtPin -ne 0) { $bad += "libraries at their pins read as drifted: $libsAtPin" }
+  if ((Get-CoopToolLibraryNames $plan.Fabric.Name) -join ',' -ne 'fabric-cicd,pyodbc' -or (Get-CoopToolLibraryNames 'coop-data-doc') -join ',' -ne 'pyodbc' -or @(Get-CoopToolLibraryNames 'coop-schema-compare').Count -ne 0) { $bad += "the library names: fabric=$((Get-CoopToolLibraryNames $plan.Fabric.Name) -join ','), data-doc=$((Get-CoopToolLibraryNames 'coop-data-doc') -join ',')" }
+  if ((Format-CoopDriftedToolLibraries @([pscustomobject]@{ Name = 'pyodbc'; Pin = '5.0.0'; Installed = '' })) -ne ' (pyodbc not installed, pin 5.0.0)') { $bad += "the drift phrase: '$(Format-CoopDriftedToolLibraries @([pscustomobject]@{ Name = 'pyodbc'; Pin = '5.0.0'; Installed = '' }))'" }
+  Remove-Item Env:\COOP_TEST_TF_BUSY, Env:\COOP_TEST_TF_DRIFTED, Env:\COOP_TEST_TF_LIB_DRIFTED -ErrorAction SilentlyContinue
+  if ($bad.Count) { Ko 'a running tool with a library behind is handled wrong' ($bad -join "`n") }
+  else { Ok 'a running tool at its own pin with a library of its environment behind (pyodbc in coop-data-doc, fabric-cicd in the Fabric CLI) is busy, not ok: the run names the library and its pin, writes no marker, and tries again later' }
   # E5c. a plan with nothing in it (the manifest could not be read) is recorded as a failure, not a clean run.
   Remove-Item -LiteralPath $record -Force
   Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
@@ -664,6 +762,10 @@ try {
   $doctorSrc = [System.IO.File]::ReadAllText((Join-Path $root 'scripts\doctor.ps1'))
   if (($doctorSrc -split "`n" | Where-Object { $_ -match "'older'\s+\{ D-Warn .*\(Add-FollowNote " }).Count -lt 1 -or $doctorSrc -notmatch 'FollowNote = Get-CoopToolsFollowNote') { Ko 'doctor.ps1 does not add the follow note to its older-than-manifest rows' }
   else { Ok 'doctor.ps1 reads the note once and adds it to the older-than-manifest hints' }
+  # The npm tools are the package's (its bundled npm prefix), never the follow's: their rows carry no note.
+  $npmRows = [regex]::Match($doctorSrc, "(?s)foreach \(\`$pkg in \(Coop-ManifestKeys 'npm_tools'\)\).*?\n\}").Value
+  if (-not $npmRows -or $npmRows -match 'Add-FollowNote') { Ko 'doctor.ps1 promises the follow on the npm tools'' rows (the package''s, never the account''s)' }
+  else { Ok 'doctor.ps1 adds no follow note to the npm tools'' rows (the package''s own)' }
   $coopSrc = [System.IO.File]::ReadAllText((Join-Path $root 'bin\coop.ps1'))
   if (([regex]::Matches($coopSrc, '\[void\]\(Start-CoopToolsFollowAtLaunch\)')).Count -ne 2) { Ko 'bin/coop.ps1 must start the worker once Pi is started and once the window is open (two call sites)' }
   else { Ok 'bin/coop.ps1 starts the worker after Pi starts (the terminal) and after the window opens (coop desktop)' }
@@ -705,6 +807,22 @@ try {
   else { Ok 'an up-to-date account launches with no tools line, no worker and no record written' }
   $timingLine = @(($launchOut -split "`r?`n") | Where-Object { $_ -match "timing: this account's tools follow the package" }) | Select-Object -First 1
   if ($timingLine -and ([string]$timingLine -match ' (\d+) ms') -and [int]$Matches[1] -le 250) { Ok "launch timing on the up-to-date path: $($timingLine.Trim())" } else { Ko "the follow step on an up-to-date launch: '$timingLine'" $launchOut }
+  # The terminal on a release that moved no pin (the marker's hash under an older version, nothing synced for
+  # this version): the sync line, no start line, no worker, no record. Before, the launch decided due, printed
+  # the start line, started a worker for nothing and suppressed the sync line.
+  [System.IO.File]::WriteAllText($marker, '0.45.9+' + (Get-CoopStampToolsKey $wantStamp))
+  Remove-Item -LiteralPath $record, (Get-CoopBundledSyncMarker) -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $piMarker -Force -ErrorAction SilentlyContinue
+  Clear-WorkerCalls
+  $p = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $snapshot 'bin\coop.ps1') + '"')) -WorkingDirectory $home2 -PassThru -NoNewWindow -RedirectStandardInput $in -RedirectStandardOutput $so -RedirectStandardError $se
+  $null = $p.Handle
+  $p.WaitForExit()
+  $launchOut = [System.IO.File]::ReadAllText($so) + [System.IO.File]::ReadAllText($se)
+  if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $piMarker)) { Ko "the launch on a no-pin release did not reach pi (rc=$($p.ExitCode))" $launchOut }
+  elseif ($launchOut -notmatch 'new coop version: run coop update   \(refreshes the extensions and settings; no reinstall\)') { Ko 'the launch on a no-pin release printed no sync line' $launchOut }
+  elseif ($launchOut -match 'coop tools' -or $launchOut -match 'new tool pins' -or @(Get-WorkerCalls -NoWait).Count -ne 0 -or (Test-Path -LiteralPath $record)) { Ko 'the launch on a no-pin release said the tools were behind, started a worker or wrote a record' $launchOut }
+  else { Ok 'a real `coop` launch on a release that moved no pin says "new coop version: run coop update" and nothing about the tools, starts no worker and writes no record' }
+  [System.IO.File]::WriteAllText($marker, $wantStamp)
 
   # E8. the worker script itself, in a fresh process with its real load order (lib/common.ps1 and
   # nothing else: auto-update.ps1, loaded after it, replaced the library's Get-CoopFileSha256 with
@@ -782,19 +900,3 @@ try {
   Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
 }
 exit $fail
-  # The terminal on a release that moved no pin (the marker's hash under an older version, nothing synced for
-  # this version): the sync line, no start line, no worker, no record. Before, the launch decided due, printed
-  # the start line, started a worker for nothing and suppressed the sync line.
-  [System.IO.File]::WriteAllText($marker, '0.45.9+' + (Get-CoopStampToolsKey $wantStamp))
-  Remove-Item -LiteralPath $record, (Get-CoopBundledSyncMarker) -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $piMarker -Force -ErrorAction SilentlyContinue
-  Clear-WorkerCalls
-  $p = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $snapshot 'bin\coop.ps1') + '"')) -WorkingDirectory $home2 -PassThru -NoNewWindow -RedirectStandardInput $in -RedirectStandardOutput $so -RedirectStandardError $se
-  $null = $p.Handle
-  $p.WaitForExit()
-  $launchOut = [System.IO.File]::ReadAllText($so) + [System.IO.File]::ReadAllText($se)
-  if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $piMarker)) { Ko "the launch on a no-pin release did not reach pi (rc=$($p.ExitCode))" $launchOut }
-  elseif ($launchOut -notmatch 'new coop version: run coop update   \(refreshes the extensions and settings; no reinstall\)') { Ko 'the launch on a no-pin release printed no sync line' $launchOut }
-  elseif ($launchOut -match 'coop tools' -or $launchOut -match 'new tool pins' -or @(Get-WorkerCalls -NoWait).Count -ne 0 -or (Test-Path -LiteralPath $record)) { Ko 'the launch on a no-pin release said the tools were behind, started a worker or wrote a record' $launchOut }
-  else { Ok 'a real `coop` launch on a release that moved no pin says "new coop version: run coop update" and nothing about the tools, starts no worker and writes no record' }
-  [System.IO.File]::WriteAllText($marker, $wantStamp)

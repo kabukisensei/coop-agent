@@ -317,6 +317,8 @@ foreach ($retired in @('coop-sql-review', 'coop-dax-review')) {
 
 # Power BI / Fabric authoring npm tools against their pins, with the probe
 # update --check uses. A missing tool is reported by its own row further down.
+# No follow note here: on a machine install these are the package's (its bundled
+# npm prefix), not the account's, and the background follow never touches them.
 foreach ($pkg in (Coop-ManifestKeys 'npm_tools')) {
   if ($pkg -eq '@microsoft/powerbi-desktop-bridge-cli' -and $env:OS -ne 'Windows_NT') { continue }
   $exp = Coop-ManifestGet -Key "npm_tools.$pkg"
@@ -324,8 +326,8 @@ foreach ($pkg in (Coop-ManifestKeys 'npm_tools')) {
   if (-not $exp -or -not $cur) { continue }
   switch (Coop-ManifestStatus -Installed $cur -Expected $exp) {
     'ok'                { D-Ok "$pkg $cur matches manifest ($exp)" }
-    'newer-than-tested' { D-Warn "$pkg $cur is newer than manifest ($exp)" (Add-FollowNote "coop update   (or: npm install -g $pkg@$exp)") }
-    default             { D-Warn "$pkg $cur differs from manifest ($exp)" (Add-FollowNote "coop update   (or: npm install -g $pkg@$exp)") }
+    'newer-than-tested' { D-Warn "$pkg $cur is newer than manifest ($exp)" "coop update   (or: npm install -g $pkg@$exp)" }
+    default             { D-Warn "$pkg $cur differs from manifest ($exp)" "coop update   (or: npm install -g $pkg@$exp)" }
   }
 }
 
