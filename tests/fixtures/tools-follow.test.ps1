@@ -58,7 +58,10 @@ try {
     @{ Label = 'a record for another package';           Machine = $true;  Done = '0.45.0+b'; State = (& $mk 'ok' 10 1 | ForEach-Object { $_.stamp = '0.45.0+b'; $_ }); Alive = $false; Want = 'due' },
     @{ Label = 'a finished follow for this package';     Machine = $true;  Done = '0.45.0+b'; State = (& $mk 'ok' 10 1);                 Alive = $false; Want = 'current' },
     @{ Label = 'a worker alive';                         Machine = $true;  Done = '0.45.0+b'; State = (& $mk 'running' $null 1 5);       Alive = $true;  Want = 'running' },
+    @{ Label = 'a fresh claim (pid 0, one minute ago: the worker is starting)'; Machine = $true; Done = '0.45.0+b'; State = (& $mk 'running' $null 1 1); Alive = $false; Want = 'running' },
+    @{ Label = 'a claim from the future (clock set back)'; Machine = $true; Done = '0.45.0+b'; State = (& $mk 'running' $null 1 -30);    Alive = $false; Want = 'due' },
     @{ Label = 'a worker that died 5 minutes ago';       Machine = $true;  Done = '0.45.0+b'; State = (& $mk 'running' $null 1 5);       Alive = $false; Want = 'wait' },
+    @{ Label = 'a worker with a pid that died 1 minute ago'; Machine = $true; Done = '0.45.0+b'; State = (& $mk 'running' $null 1 1 | ForEach-Object { $_.pid = 4242; $_ }); Alive = $false; Want = 'wait' },
     @{ Label = 'a worker that died 61 minutes ago';      Machine = $true;  Done = '0.45.0+b'; State = (& $mk 'running' $null 1 61);      Alive = $false; Want = 'due' },
     @{ Label = 'failed 30 minutes ago';                  Machine = $true;  Done = '0.45.0+b'; State = (& $mk 'failed' 30 1);             Alive = $false; Want = 'wait' },
     @{ Label = 'failed 61 minutes ago';                  Machine = $true;  Done = '0.45.0+b'; State = (& $mk 'failed' 61 1);             Alive = $false; Want = 'due' },
@@ -178,11 +181,13 @@ try {
   $env:COOP_BUILTIN_POWERSHELL = New-PyStub (Join-Path $t 'builtin') 'builtin-powershell' "import json, os, sys`nwith open(os.environ['COOP_TEST_TF_CALLS'], 'a', encoding='utf-8') as fh:`n    fh.write(json.dumps(sys.argv[1:]) + '\n')`nprivate = [n for n in ('COOP_FABRIC_MCP_TOKEN', 'COOP_DESKTOP_SPEC', 'COOP_FIRST_RUN') if n in os.environ]`nwith open(os.environ['COOP_TEST_TF_CALLS'] + '.env', 'a', encoding='utf-8') as fh:`n    fh.write(json.dumps(private) + '\n')`nsys.exit(0)`n"
   $env:PATH = "$bin$sep$($saved['PATH'])"
   function Get-WorkerCalls {
+    param([switch]$NoWait)
     # Windows PowerShell 5.1 hands a JSON array from ConvertFrom-Json over as ONE object (7 unrolls it): the inner ForEach-Object unrolls it on both.
     # The recorder runs detached (sh backgrounds it off Windows), so its file
     # may land a few milliseconds after the start returns: a bounded wait for a
-    # file that is sure to appear, not a timing test (the no-start cases read at once).
-    for ($i = 0; $i -lt 50; $i++) { if (Test-Path -LiteralPath $env:COOP_TEST_TF_CALLS) { break }; Start-Sleep -Milliseconds 100 }
+    # file that is sure to appear, not a timing test. The no-start cases pass
+    # -NoWait and read at once (the wait would cost them five seconds each).
+    if (-not $NoWait) { for ($i = 0; $i -lt 50; $i++) { if (Test-Path -LiteralPath $env:COOP_TEST_TF_CALLS) { break }; Start-Sleep -Milliseconds 100 } }
     if (-not (Test-Path -LiteralPath $env:COOP_TEST_TF_CALLS)) { return @() }
     return @(Get-Content -LiteralPath $env:COOP_TEST_TF_CALLS | Where-Object { $_ } | ForEach-Object { (($_ | ConvertFrom-Json) | ForEach-Object { $_ }) -join ' ' })
   }
@@ -229,12 +234,47 @@ try {
   elseif ($env:COOP_FABRIC_MCP_TOKEN -ne 'secret-token' -or $env:COOP_DESKTOP_SPEC -ne '{}') { Ko 'the launch lost its own private variables' }
   else { Ok 'the launch claims the run (running, pid 0, attempt 1) and starts scripts\tools-follow.ps1 -Run through the built-in PowerShell, without the sign-in token or the window''s spec' }
   Remove-Item Env:\COOP_FABRIC_MCP_TOKEN, Env:\COOP_DESKTOP_SPEC -ErrorAction SilentlyContinue
-  # Moments later a second coop sees the claim and starts no second worker.
+  # Moments later a second coop sees the fresh claim (pid 0: the worker has not written its pid yet) as a worker starting, not one that died: it says so, tells no failure, marks nothing told and starts no second worker.
+  $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   $script:CoopToolsFollowPlan = $null
-  $plan2 = Get-CoopToolsFollowLaunchPlan
+  Write-CoopToolsFollowLines
+  $plan2 = $script:CoopToolsFollowPlan
   Clear-WorkerCalls
-  if ($plan2.Action -ne 'wait' -or (Start-CoopToolsFollowAtLaunch) -ne 'none' -or @(Get-WorkerCalls).Count -ne 0) { Ko "a second launch during the claim: action=$($plan2.Action)" }
-  else { Ok 'a second coop started moments later sees the claim and starts no second worker' }
+  $bad = @()
+  if ($plan2.Action -ne 'running') { $bad += "action '$($plan2.Action)' (want 'running')" }
+  if (@($script:CoopWarnSink).Count -ne 1 -or $script:CoopWarnSink[0] -notmatch "^coop is still updating this account's tools to match coop 0\.46\.0 \(started \d\d:\d\d\); the next launch says how it went\.$") { $bad += "lines: $($script:CoopWarnSink -join ' | ')" }
+  if ((Get-CoopToolsFollowState).reported -eq $true) { $bad += 'the fresh claim was marked as a told outcome' }
+  if ((Start-CoopToolsFollowAtLaunch) -ne 'none' -or @(Get-WorkerCalls -NoWait).Count -ne 0) { $bad += 'a second worker was started' }
+  if ($bad.Count) { Ko 'a second launch during the claim is handled wrong' ($bad -join "`n") }
+  else { Ok 'a second coop started moments later reads the fresh claim as a worker starting: it says so, tells no failure, and starts no second worker' }
+  # Two launches that both decided 'due' before either claimed (the window and the
+  # terminal started together): the claim is taken under the profile's mutex and
+  # decided again from the record as it is then, so one worker starts.
+  Remove-Item -LiteralPath $record -Force
+  $planA = Get-CoopToolsFollowLaunchPlan
+  $planB = Get-CoopToolsFollowLaunchPlan
+  Clear-WorkerCalls
+  $script:CoopToolsFollowPlan = $planA
+  $startedA = Start-CoopToolsFollowAtLaunch
+  $script:CoopToolsFollowPlan = $planB
+  $startedB = Start-CoopToolsFollowAtLaunch
+  $calls = @(Get-WorkerCalls)
+  if ($planA.Action -ne 'due' -or $planB.Action -ne 'due' -or $startedA -ne 'started' -or $startedB -ne 'none' -or $calls.Count -ne 1) { Ko "two launches decided due: A=$startedA B=$startedB workers=$($calls.Count)" }
+  else { Ok 'two launches that both decided due before either claimed start one worker: the second finds the claim under the mutex and starts nothing' }
+  # A worker whose profile mutex another process holds (a worker already at work) does nothing and says running.
+  $holdFlag = Join-Path $t 'mutex-held'
+  $holder = Join-Path $t 'hold-mutex.ps1'
+  [System.IO.File]::WriteAllText($holder, "param([string]`$Name, [string]`$Flag)`n`$m = New-Object System.Threading.Mutex(`$false, `$Name)`n`$got = `$m.WaitOne(0)`n[System.IO.File]::WriteAllText(`$Flag, [string]`$got)`nwhile (Test-Path -LiteralPath `$Flag) { Start-Sleep -Milliseconds 50 }`n`$m.ReleaseMutex(); `$m.Dispose()`n", $utf8)
+  $hp = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $holder + '"'), (Get-CoopToolsFollowMutexName), ('"' + $holdFlag + '"')) -PassThru -NoNewWindow
+  for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath $holdFlag); $i++) { Start-Sleep -Milliseconds 100 }
+  $heldByOther = (Test-Path -LiteralPath $holdFlag) -and ([System.IO.File]::ReadAllText($holdFlag) -eq 'True')
+  $claimBefore = Get-CoopToolsFollowState
+  $runWhileHeld = Invoke-CoopToolsFollowRun
+  $claimAfter = Get-CoopToolsFollowState
+  Remove-Item -LiteralPath $holdFlag -Force -ErrorAction SilentlyContinue
+  $hp.WaitForExit()
+  if (-not $heldByOther -or $runWhileHeld -ne 'running' -or ($claimAfter | ConvertTo-Json -Compress) -ne ($claimBefore | ConvertTo-Json -Compress)) { Ko "a worker while another holds the mutex: held=$heldByOther result=$runWhileHeld" }
+  else { Ok 'a worker that finds the profile''s mutex held by another process does nothing, touches no record and says running' }
 
   # E3. the worker body against stubbed convergence functions: every converge of the plan exactly once.
   $callLog = Join-Path $t 'converge-calls.txt'
@@ -295,7 +335,7 @@ try {
   $script:CoopToolsFollowPlan = $null
   Write-CoopToolsFollowLines
   $toldAgain = @($script:CoopWarnSink)
-  if ($told.Count -ne 1 -or $told[0] -notmatch "^This account's coop tools now match coop 0\.46\.0 \(updated in the background at \d\d:\d\d\)\.$" -or $toldAgain.Count -ne 0 -or $started -ne 'none' -or @(Get-WorkerCalls).Count -ne 0 -or (Test-Path -LiteralPath $callLog) -or (Get-CoopToolsFollowState).reported -ne $true) { Ko "the next launch: told=$($told -join ' | ') again=$($toldAgain -join ' | ') started=$started" }
+  if ($told.Count -ne 1 -or $told[0] -notmatch "^This account's coop tools now match coop 0\.46\.0 \(updated in the background at \d\d:\d\d\)\.$" -or $toldAgain.Count -ne 0 -or $started -ne 'none' -or @(Get-WorkerCalls -NoWait).Count -ne 0 -or (Test-Path -LiteralPath $callLog) -or (Get-CoopToolsFollowState).reported -ne $true) { Ko "the next launch: told=$($told -join ' | ') again=$($toldAgain -join ' | ') started=$started" }
   else { Ok 'the next launch says the tools now match, once; an up-to-date launch makes no converge call and starts no worker' }
   # What the up-to-date path costs a launch: the decision alone, averaged.
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -328,7 +368,7 @@ try {
   $told = @($script:CoopWarnSink)
   if ($script:CoopToolsFollowPlan.Action -ne 'wait' -or $told.Count -ne 1 -or $told[0] -notmatch "^This account's coop tools are still behind coop 0\.46\.0: coop-schema-compare: failed to converge .* coop tries again at the next launch after \d\d:\d\d; to do it now: coop update$") { $bad += "the launch after a failure: action=$($script:CoopToolsFollowPlan.Action) told=$($told -join ' | ')" }
   Clear-WorkerCalls
-  if ((Start-CoopToolsFollowAtLaunch) -ne 'none' -or @(Get-WorkerCalls).Count -ne 0) { $bad += 'a launch inside the backoff started the worker' }
+  if ((Start-CoopToolsFollowAtLaunch) -ne 'none' -or @(Get-WorkerCalls -NoWait).Count -ne 0) { $bad += 'a launch inside the backoff started the worker' }
   $later = Get-CoopToolsFollowDecision -Machine $true -DoneStamp '0.45.0+0123456789abcdef' -WantStamp $wantStamp -State $state -Now ((Get-Date).AddMinutes(61)) -WorkerAlive $false
   $sooner = Get-CoopToolsFollowDecision -Machine $true -DoneStamp '0.45.0+0123456789abcdef' -WantStamp $wantStamp -State $state -Now ((Get-Date).AddMinutes(59)) -WorkerAlive $false
   if ($later -ne 'due' -or $sooner -ne 'wait') { $bad += "the retry: 59 minutes later '$sooner', 61 minutes later '$later'" }
@@ -438,7 +478,7 @@ try {
   $p.WaitForExit()
   Remove-Item Env:\COOP_LAUNCH_TIMINGS -ErrorAction SilentlyContinue
   $launchOut = [System.IO.File]::ReadAllText($so) + [System.IO.File]::ReadAllText($se)
-  if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $piMarker) -or $launchOut -match 'coop tools' -or @(Get-WorkerCalls).Count -ne 0 -or (Test-Path -LiteralPath $record)) { Ko "an up-to-date launch (rc=$($p.ExitCode))" $launchOut }
+  if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $piMarker) -or $launchOut -match 'coop tools' -or @(Get-WorkerCalls -NoWait).Count -ne 0 -or (Test-Path -LiteralPath $record)) { Ko "an up-to-date launch (rc=$($p.ExitCode))" $launchOut }
   else { Ok 'an up-to-date account launches with no tools line, no worker and no record written' }
   $timingLine = @(($launchOut -split "`r?`n") | Where-Object { $_ -match "timing: this account's tools follow the package" }) | Select-Object -First 1
   if ($timingLine -and ([string]$timingLine -match ' (\d+) ms') -and [int]$Matches[1] -le 250) { Ok "launch timing on the up-to-date path: $($timingLine.Trim())" } else { Ko "the follow step on an up-to-date launch: '$timingLine'" $launchOut }
@@ -454,7 +494,7 @@ try {
   Write-CoopToolsFollowLines
   Clear-WorkerCalls
   $started = Start-CoopToolsFollowAtLaunch
-  if ((Test-CoopMachineInstall) -or $script:CoopToolsFollowPlan.Action -ne 'clone' -or $script:CoopWarnSink.Count -ne 0 -or $started -ne 'none' -or (Test-Path -LiteralPath (Get-CoopToolsFollowFile)) -or @(Get-WorkerCalls).Count -ne 0 -or (Invoke-CoopToolsFollowRun) -ne 'clone' -or (Get-CoopToolsFollowNote) -ne '') { Ko "a developer clone: action=$($script:CoopToolsFollowPlan.Action) lines=$($script:CoopWarnSink -join ' | ') started=$started" }
+  if ((Test-CoopMachineInstall) -or $script:CoopToolsFollowPlan.Action -ne 'clone' -or $script:CoopWarnSink.Count -ne 0 -or $started -ne 'none' -or (Test-Path -LiteralPath (Get-CoopToolsFollowFile)) -or @(Get-WorkerCalls -NoWait).Count -ne 0 -or (Invoke-CoopToolsFollowRun) -ne 'clone' -or (Get-CoopToolsFollowNote) -ne '') { Ko "a developer clone: action=$($script:CoopToolsFollowPlan.Action) lines=$($script:CoopWarnSink -join ' | ') started=$started" }
   else { Ok 'a developer clone decides nothing, prints nothing, writes nothing and starts nothing; doctor adds no note' }
   $env:COOP_NO_TOOLS_FOLLOW = '1'
   $script:CoopToolsFollowPlan = $null

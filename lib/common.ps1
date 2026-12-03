@@ -435,6 +435,9 @@ function Set-CoopBundledSetupDone {
 # runners set it, as COOP_NO_DOCS_REFRESH).
 $script:CoopToolsFollowRetryMinutes = 60
 $script:CoopToolsFollowRetryCapMinutes = 1440
+# How long a launch's claim (running, pid 0) counts as a worker starting before it
+# counts as one that died without writing its pid.
+$script:CoopToolsFollowClaimMinutes = 2
 function Get-CoopToolsFollowFile { return (Join-Path (Get-CoopProfileDir) 'desktop\tools-follow.json') }
 function Get-CoopToolsFollowLogFile { return (Join-Path (Get-CoopProfileDir) 'logs\tools-follow.log') }
 # The record (schema_version 1: stamp, version, result 'running' | 'ok' | 'failed'
@@ -506,7 +509,9 @@ function Test-CoopToolsFollowWorkerAlive($State) {
 #   first-run  nothing recorded for this account: the window's first launch runs
 #              the full setup (the terminal says to open it or run coop update)
 #   current    the setup marker, or a finished follow, names this package
-#   running    a worker for this package is alive
+#   running    a worker for this package is alive, or a launch claimed the run
+#              less than two minutes ago and its worker has not written its pid
+#              yet (the window and the terminal started together)
 #   wait       the last run for this package failed or found a tool in use less
 #              than the backoff ago (a record left "running" by a worker that
 #              died counts as failed at its start)
@@ -524,6 +529,9 @@ function Get-CoopToolsFollowDecision {
   if ($result -eq 'running') {
     if ($WorkerAlive) { return 'running' }
     $since = ConvertTo-CoopToolsFollowTime $State.started
+    $claimPid = 0
+    try { $claimPid = [int]$State.pid } catch { $claimPid = 0 }
+    if ($claimPid -eq 0 -and $null -ne $since -and ($Now - $since).TotalMinutes -lt $script:CoopToolsFollowClaimMinutes -and ($Now - $since).TotalMinutes -gt -5) { return 'running' }
   } else {
     $since = ConvertTo-CoopToolsFollowTime $State.finished
     if ($null -eq $since) { $since = ConvertTo-CoopToolsFollowTime $State.started }
@@ -706,15 +714,49 @@ function Start-CoopBackgroundScript {
     foreach ($name in $kept.Keys) { [Environment]::SetEnvironmentVariable($name, $kept[$name]) }
   }
 }
+# One claimant or worker at a time for this profile's tools: a named mutex (one
+# per profile dir, the pattern of Lock-CoopExtensionTree). The window and the
+# terminal started together both decide 'due' before either claims; the claim is
+# taken under the mutex and decided again from the record as it is then, and the
+# worker holds it for its whole run, so two never converge the same pipx
+# environments at once. Never waits: the held mutex, or $null when another
+# launch or worker holds it. A mutex a crashed process left behind counts as
+# acquired.
+function Get-CoopToolsFollowMutexName {
+  $key = ConvertTo-CoopComparablePath (Get-CoopProfileDir)
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try { $hex = -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($key)) | ForEach-Object { $_.ToString('x2') }) }
+  finally { $sha.Dispose() }
+  return 'coop-tools-follow-' + $hex.Substring(0, 16)
+}
+function Lock-CoopToolsFollow {
+  $mutex = New-Object System.Threading.Mutex($false, (Get-CoopToolsFollowMutexName))
+  $got = $false
+  try { $got = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+  if (-not $got) { $mutex.Dispose(); return $null }
+  return $mutex
+}
+function Unlock-CoopToolsFollow($Mutex) {
+  if (-not $Mutex) { return }
+  try { $Mutex.ReleaseMutex() } catch { }
+  $Mutex.Dispose()
+}
 # Once Pi or the window is started: when the launch decided 'due', claim the run
-# (the record says running, pid 0, so a second coop started moments later does
-# not start a second worker) and start scripts\tools-follow.ps1. Returns
-# 'started', 'none' or 'failed' (the claim is taken back; the next launch tries).
+# under the profile's mutex, deciding again from the record as it is now (a
+# launch that decided 'due' at the same moment finds this claim, a fresh
+# running record with pid 0, and starts nothing; a worker at work holds the
+# mutex), and start scripts\tools-follow.ps1. Returns 'started', 'none' or
+# 'failed' (the claim is taken back; the next launch tries).
 function Start-CoopToolsFollowAtLaunch {
   $plan = $script:CoopToolsFollowPlan
   if (-not $plan -or $plan.Action -ne 'due') { return 'none' }
   $claimed = $false
+  $mutex = $null
   try {
+    $mutex = Lock-CoopToolsFollow
+    if (-not $mutex) { return 'none' }
+    $plan = Get-CoopToolsFollowLaunchPlan
+    if ($plan.Action -ne 'due') { return 'none' }
     $attempts = 1
     if ($plan.State -and ([string]$plan.State.stamp -eq $plan.Stamp)) { try { $attempts = [int]$plan.State.attempts + 1 } catch { $attempts = 2 } }
     $record = [ordered]@{
@@ -723,6 +765,9 @@ function Start-CoopToolsFollowAtLaunch {
     }
     Write-CoopToolsFollowState $record
     $claimed = $true
+    # The worker takes the mutex itself; released before it starts.
+    Unlock-CoopToolsFollow $mutex
+    $mutex = $null
     Start-CoopBackgroundScript -Script (Join-Path $script:CoopRoot 'scripts\tools-follow.ps1') -Arguments @('-Run') -WorkingDirectory (Get-CoopProfileDir) -OutFile (Join-Path (Get-CoopProfileDir) 'logs\tools-follow.out')
     return 'started'
   } catch {
@@ -735,7 +780,7 @@ function Start-CoopToolsFollowAtLaunch {
       }
     }
     return 'failed'
-  }
+  } finally { Unlock-CoopToolsFollow $mutex }
 }
 # One line to <profile>\logs\tools-follow.log (cut to its newest half past 1 MB
 # where scripts\auto-update.ps1's Add-CoopUpdateLogLine is loaded, as the worker does).
@@ -830,15 +875,21 @@ function Invoke-CoopToolsFollowConverge {
   }
   return @($rows)
 }
-# One worker run (scripts\tools-follow.ps1 -Run): record running with this pid,
-# converge, record the outcome; on a clean outcome, when the extension tree
-# already carries the package's lock, the setup marker too (the account then
-# matches the package: no refresh pending). Returns the result: 'clone',
-# 'current', 'running' (another worker is alive), 'ok', 'failed' or 'busy'.
+# One worker run (scripts\tools-follow.ps1 -Run): under the profile's mutex,
+# record running with this pid, converge, record the outcome; on a clean outcome,
+# when the extension tree already carries the package's lock, the setup marker
+# too (the account then matches the package: no refresh pending). Returns the
+# result: 'clone', 'current', 'running' (another worker holds the mutex or is
+# alive), 'ok', 'failed' or 'busy'.
 function Invoke-CoopToolsFollowRun {
   if (-not ($script:CoopBundledRuntime -and (Test-CoopMachineInstall))) { return 'clone' }
   $want = Get-CoopBundledSetupStamp
   if (-not $want -or (Get-CoopBundledSetupDoneStamp) -eq $want) { return 'current' }
+  $mutex = Lock-CoopToolsFollow
+  if (-not $mutex) { return 'running' }
+  try { return (Invoke-CoopToolsFollowRunLocked $want) } finally { Unlock-CoopToolsFollow $mutex }
+}
+function Invoke-CoopToolsFollowRunLocked([string]$want) {
   $state = Get-CoopToolsFollowState
   $attempts = 1
   if ($state -and ([string]$state.stamp -eq $want)) {
