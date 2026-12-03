@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.46.1] — 2026-12-03
+
 ### Fixed
 - **After the update task installs a new version, each account's tools follow it
   by themselves.** The "coop update" task installs the window package for every
