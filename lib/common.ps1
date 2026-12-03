@@ -510,17 +510,28 @@ function Get-CoopToolsFollowState([string]$File = '') {
     return $state
   } catch { return $null }
 }
-# Written whole to a temp file and moved over, so a reader never sees half of it.
+# Written whole to a temp file beside it and put in place in one step
+# (File.Replace over a record, File.Move for the first), so a reader never sees
+# half of it; Windows refuses for a moment while another process has the record
+# open, so the step is tried for half a second (the pattern of
+# scripts\docs-refresh.ps1). Never a direct write, never a temp file left: when
+# the step keeps failing the temp file is removed and the error raised.
 function Write-CoopToolsFollowState($State, [string]$File = '') {
   if (-not $File) { $File = Get-CoopToolsFollowFile }
   $dir = Split-Path -Parent $File
   if (-not (Test-Path -LiteralPath $dir -PathType Container)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
   $json = ConvertTo-Json -InputObject $State -Depth 6 -Compress
-  $utf8 = New-Object System.Text.UTF8Encoding $false
-  $tmp = $File + '.tmp-' + $PID
-  [System.IO.File]::WriteAllText($tmp, $json, $utf8)
-  try { Move-Item -LiteralPath $tmp -Destination $File -Force -ErrorAction Stop }
-  catch { [System.IO.File]::WriteAllText($File, $json, $utf8); Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+  $tmp = $File + '.tmp-' + $PID + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+  [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding $false))
+  for ($try = 1; ; $try++) {
+    try {
+      if (Test-Path -LiteralPath $File -PathType Leaf) { [System.IO.File]::Replace($tmp, $File, [System.Management.Automation.Language.NullString]::Value) } else { [System.IO.File]::Move($tmp, $File) }
+      return
+    } catch {
+      if ($try -ge 10) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw }
+      Start-Sleep -Milliseconds 50
+    }
+  }
 }
 # A time from the record as a local DateTime (pwsh 7's ConvertFrom-Json hands a
 # DateTime, Windows PowerShell 5.1 the ISO string), or $null. Only a UTC value is
@@ -719,9 +730,33 @@ function Write-CoopToolsFollowLines {
   } catch { }
 }
 # The variables a launch keeps for its own children that a background worker must
-# never inherit (the sign-in token, the window's spec; the list scripts\docs-refresh.ps1
-# strips for its waiter).
-$script:CoopLaunchPrivateEnv = @('COOP_FABRIC_MCP_TOKEN', 'COOP_DATA_DOC_ACCESS_TOKEN', 'COOP_DESKTOP_SPEC', 'COOP_DESKTOP_DATA', 'COOP_FIRST_RUN', 'COOP_PRIME_MODEL_LOGIN')
+# never inherit: the sign-in token and the window's spec (the list
+# scripts\docs-refresh.ps1 strips for its waiter), and the window's setup console
+# files (COOP_BOOT_LOG, the launch log coop.exe shows on a failed start, and the
+# status file with its phase: a worker that kept them would append its warnings
+# there for as long as it ran).
+$script:CoopLaunchPrivateEnv = @('COOP_FABRIC_MCP_TOKEN', 'COOP_DATA_DOC_ACCESS_TOKEN', 'COOP_DESKTOP_SPEC', 'COOP_DESKTOP_DATA', 'COOP_FIRST_RUN', 'COOP_PRIME_MODEL_LOGIN',
+  'COOP_BOOT_LOG', 'COOP_BOOT_STATUS', 'COOP_BOOT_PHASE', 'COOP_BOOT_STEP', 'COOP_BOOT_STEPS')
+# One argument as a Windows command line parses it back (CommandLineToArgvW's
+# rules): as it is when it holds no space, tab or quote; else quoted, with each
+# inner quote escaped and the backslashes before a quote or the closing quote
+# doubled. An empty argument is "".
+function ConvertTo-CoopWindowsArgument([string]$Value) {
+  if ($null -eq $Value) { $Value = '' }
+  if ($Value -ne '' -and $Value -notmatch '[\s"]') { return $Value }
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.Append('"')
+  $slashes = 0
+  foreach ($ch in $Value.ToCharArray()) {
+    if ($ch -eq '\') { $slashes++; continue }
+    if ($ch -eq '"') { [void]$sb.Append([char]'\', ($slashes * 2 + 1)); [void]$sb.Append('"'); $slashes = 0; continue }
+    if ($slashes -gt 0) { [void]$sb.Append([char]'\', $slashes); $slashes = 0 }
+    [void]$sb.Append($ch)
+  }
+  if ($slashes -gt 0) { [void]$sb.Append([char]'\', ($slashes * 2)) }
+  [void]$sb.Append('"')
+  return $sb.ToString()
+}
 # The built-in Windows PowerShell (never one from coop's install folder, which the
 # update task would count as coop in use); elsewhere this PowerShell.
 # COOP_BUILTIN_POWERSHELL is the fixtures' stand-in.
@@ -750,7 +785,7 @@ function Start-CoopBackgroundScript {
   try {
     if ($env:OS -eq 'Windows_NT') {
       $psi.FileName = $ps
-      $psi.Arguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $Script + '"' + $(if (@($Arguments).Count) { ' ' + (@($Arguments) -join ' ') } else { '' })
+      $psi.Arguments = ((@('-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $Script) + @($Arguments)) | ForEach-Object { ConvertTo-CoopWindowsArgument $_ }) -join ' '
       $psi.UseShellExecute = $true
       $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
       $p = [System.Diagnostics.Process]::Start($psi)
@@ -990,6 +1025,9 @@ function Invoke-CoopToolsFollowRunLocked([string]$want) {
   Write-CoopToolsFollowLog "started for coop $($script:CoopVersion) ($want), attempt $attempts"
   $rows = @()
   try { $rows = @(Invoke-CoopToolsFollowConverge) } catch { $rows = @(New-CoopToolsFollowRow 'tools' $false "the run stopped: $($_.Exception.Message)") }
+  # A plan with nothing in it is not a clean run: the manifest names tools for every
+  # account, so none read means the manifest could not be read. Recorded, retried.
+  if ($rows.Count -eq 0) { $rows = @(New-CoopToolsFollowRow 'tools' $false 'nothing to converge: the release manifest named no tool for this account (could it not be read?)') }
   $pending = @()
   $busyCount = 0
   foreach ($row in $rows) {

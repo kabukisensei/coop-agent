@@ -96,8 +96,34 @@ try {
   $back = Get-CoopToolsFollowState $recFile
   if (-not $back -or $back.stamp -ne $want -or $back.result -ne 'failed' -or [int]$back.attempts -ne 2 -or @($back.pending).Count -ne 1 -or (Format-CoopToolsFollowClock $back.finished) -ne '10:03') { $bad += "the written record reads back as: $($back | ConvertTo-Json -Compress)" }
   if (Get-ChildItem -LiteralPath (Split-Path -Parent $recFile) -Filter '*.tmp-*') { $bad += 'a temp file was left beside the record' }
+  # A second write over the record (the worker's outcome over the launch's claim) is one step too.
+  $back.result = 'ok'
+  Write-CoopToolsFollowState $back $recFile
+  if ((Get-CoopToolsFollowState $recFile).result -ne 'ok' -or (Get-ChildItem -LiteralPath (Split-Path -Parent $recFile) -Filter '*.tmp-*')) { $bad += 'a write over the record failed or left a temp file' }
+  # A write that cannot be put in place (here: the record's path is a directory) raises its error
+  # and leaves no temp file; before, Move-Item put the temp file inside the directory and said
+  # nothing, so the caller took the write for done.
+  $recDir = Join-Path $t 'rec-dir\tools-follow.json'
+  New-Item -ItemType Directory -Force -Path $recDir | Out-Null
+  $threw = $false
+  try { Write-CoopToolsFollowState ([ordered]@{ schema_version = 1; stamp = $want; result = 'ok' }) $recDir } catch { $threw = $true }
+  $left = @(Get-ChildItem -LiteralPath (Split-Path -Parent $recDir) -Recurse -Force -File | ForEach-Object { $_.Name })
+  if (-not $threw -or $left.Count -ne 0) { $bad += "a write that cannot land: threw=$threw left=$($left -join ', ')" }
   if ($bad.Count) { Ko 'the record is wrong' ($bad -join "`n") }
-  else { Ok 'a corrupt, foreign or incomplete record reads as none; a written record reads back whole, with no temp file left' }
+  else { Ok 'a corrupt, foreign or incomplete record reads as none; a written record reads back whole, a rewrite lands in one step, and a write that cannot land raises its error with no temp file left' }
+  # The worker's command line on Windows (one string; the arguments quoted as the Windows parser reads them back).
+  $argCases = @(
+    @{ In = '-Run'; Want = '-Run' },
+    @{ In = 'C:\Program Files\coop\scripts\tools-follow.ps1'; Want = '"C:\Program Files\coop\scripts\tools-follow.ps1"' },
+    @{ In = 'C:\plain\path.ps1'; Want = 'C:\plain\path.ps1' },
+    @{ In = 'C:\a b\'; Want = '"C:\a b\\"' },
+    @{ In = 'say "hi"'; Want = '"say \"hi\""' },
+    @{ In = 'x\"y'; Want = '"x\\\"y"' },
+    @{ In = ''; Want = '""' })
+  $bad = @()
+  foreach ($c in $argCases) { $got = ConvertTo-CoopWindowsArgument $c.In; if ($got -ne $c.Want) { $bad += "[$($c.In)] -> [$got] (want [$($c.Want)])" } }
+  if ($bad.Count) { Ko 'a Windows command-line argument is quoted wrong' ($bad -join "`n") }
+  else { Ok 'the worker''s Windows command line quotes a path with spaces or quotes as the Windows parser reads it back (a plain token stays as it is)' }
   # A time read from the record: only a UTC one is converted to local; a local or a zone-less one
   # (Unspecified kind, as ConvertFrom-Json or a parsed string without a zone hand over) is taken
   # as local. .NET's ToLocalTime shifts an Unspecified value as if it were UTC (an 8 hour error on
@@ -200,7 +226,7 @@ try {
   $null = New-PyStub $bin 'npm' "import sys`nif sys.argv[1:2] == ['--version']:`n    print('10.0.0')`nsys.exit(0)`n"
   # The built-in PowerShell stand-in: records its arguments, starts nothing.
   $env:COOP_TEST_TF_CALLS = Join-Path $t 'builtin-powershell.jsonl'
-  $env:COOP_BUILTIN_POWERSHELL = New-PyStub (Join-Path $t 'builtin') 'builtin-powershell' "import json, os, sys`nwith open(os.environ['COOP_TEST_TF_CALLS'], 'a', encoding='utf-8') as fh:`n    fh.write(json.dumps(sys.argv[1:]) + '\n')`nprivate = [n for n in ('COOP_FABRIC_MCP_TOKEN', 'COOP_DESKTOP_SPEC', 'COOP_FIRST_RUN') if n in os.environ]`nwith open(os.environ['COOP_TEST_TF_CALLS'] + '.env', 'a', encoding='utf-8') as fh:`n    fh.write(json.dumps(private) + '\n')`nsys.exit(0)`n"
+  $env:COOP_BUILTIN_POWERSHELL = New-PyStub (Join-Path $t 'builtin') 'builtin-powershell' "import json, os, sys`nwith open(os.environ['COOP_TEST_TF_CALLS'], 'a', encoding='utf-8') as fh:`n    fh.write(json.dumps(sys.argv[1:]) + '\n')`nprivate = [n for n in ('COOP_FABRIC_MCP_TOKEN', 'COOP_DESKTOP_SPEC', 'COOP_FIRST_RUN', 'COOP_BOOT_LOG', 'COOP_BOOT_STATUS', 'COOP_BOOT_PHASE') if n in os.environ]`nwith open(os.environ['COOP_TEST_TF_CALLS'] + '.env', 'a', encoding='utf-8') as fh:`n    fh.write(json.dumps(private) + '\n')`nsys.exit(0)`n"
   $env:PATH = "$bin$sep$($saved['PATH'])"
   function Get-WorkerCalls {
     param([switch]$NoWait)
@@ -247,7 +273,10 @@ try {
   $lines = @($script:CoopWarnSink)
   if ($script:CoopToolsFollowPlan.Action -ne 'due' -or $lines.Count -ne 1 -or $lines[0] -notmatch "^Updating this account's coop tools to match coop 0\.46\.0 in the background \(coop-data-doc $([regex]::Escape($pinDoc)), .*Microsoft Fabric CLI [0-9.]+\)\. coop stays usable; the next launch says how it went, and coop update does it now\.$" -or $lines[0] -match 'authoring tools') { Ko "an older marker: action=$($script:CoopToolsFollowPlan.Action) lines=$($lines -join ' | ')" }
   else { Ok "an older marker is due: one line names the account's tools with their pins (not the package's npm tools) and coop update, into the console and the window's notices (decided in $decideMs ms)" }
-  $env:COOP_FABRIC_MCP_TOKEN = 'secret-token'; $env:COOP_DESKTOP_SPEC = '{}'
+  # The window's launch under coop.exe carries the sign-in token, the spec and its setup console's
+  # log and status files (COOP_BOOT_*): a worker that inherited those would append its warnings to
+  # the window's launch log for as long as it ran.
+  $env:COOP_FABRIC_MCP_TOKEN = 'secret-token'; $env:COOP_DESKTOP_SPEC = '{}'; $env:COOP_BOOT_LOG = Join-Path $t 'launch.log'; $env:COOP_BOOT_STATUS = Join-Path $t 'status.json'; $env:COOP_BOOT_PHASE = 'x'
   Clear-WorkerCalls
   $started = Start-CoopToolsFollowAtLaunch
   $calls = @(Get-WorkerCalls)
@@ -256,9 +285,9 @@ try {
   if ($started -ne 'started' -or $calls.Count -ne 1 -or $calls[0] -notmatch '-NonInteractive .*-File .*tools-follow\.ps1 -Run$') { Ko "the worker start: $started; calls: $($calls -join ' | ')" }
   elseif (-not $claim -or $claim.stamp -ne $wantStamp -or $claim.result -ne 'running' -or [int]$claim.pid -ne 0 -or [int]$claim.attempts -ne 1) { Ko "the claim: $($claim | ConvertTo-Json -Compress)" }
   elseif ($privateSeen -ne '[]') { Ko "the worker inherited launch-private variables: $privateSeen" }
-  elseif ($env:COOP_FABRIC_MCP_TOKEN -ne 'secret-token' -or $env:COOP_DESKTOP_SPEC -ne '{}') { Ko 'the launch lost its own private variables' }
-  else { Ok 'the launch claims the run (running, pid 0, attempt 1) and starts scripts\tools-follow.ps1 -Run through the built-in PowerShell, without the sign-in token or the window''s spec' }
-  Remove-Item Env:\COOP_FABRIC_MCP_TOKEN, Env:\COOP_DESKTOP_SPEC -ErrorAction SilentlyContinue
+  elseif ($env:COOP_FABRIC_MCP_TOKEN -ne 'secret-token' -or $env:COOP_DESKTOP_SPEC -ne '{}' -or $env:COOP_BOOT_LOG -ne (Join-Path $t 'launch.log') -or $env:COOP_BOOT_PHASE -ne 'x') { Ko 'the launch lost its own private variables' }
+  else { Ok 'the launch claims the run (running, pid 0, attempt 1) and starts scripts\tools-follow.ps1 -Run through the built-in PowerShell, without the sign-in token, the window''s spec or its setup console''s log and status files' }
+  Remove-Item Env:\COOP_FABRIC_MCP_TOKEN, Env:\COOP_DESKTOP_SPEC, Env:\COOP_BOOT_LOG, Env:\COOP_BOOT_STATUS, Env:\COOP_BOOT_PHASE -ErrorAction SilentlyContinue
   # Moments later a second coop sees the fresh claim (pid 0: the worker has not written its pid yet) as a worker starting, not one that died: it says so, tells no failure, marks nothing told and starts no second worker.
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   $script:CoopToolsFollowPlan = $null
@@ -521,6 +550,17 @@ try {
   if ($bad.Count) { Ko 'a running tool at its pin is handled wrong' ($bad -join "`n") }
   else { Ok 'a tool a running process holds while already at its pin is ok as it is (the window''s own servers run from the tools): the run finishes, the marker is written, and no busy loop holds the account behind' }
   [System.IO.File]::WriteAllText($marker, '0.45.0+0123456789abcdef')
+  # E5c. a plan with nothing in it (the manifest could not be read) is recorded as a failure, not a clean run.
+  Remove-Item -LiteralPath $record -Force
+  Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
+  $realPlan = (Get-Command Get-CoopFleetPlan).ScriptBlock
+  function Get-CoopFleetPlan { return [pscustomobject]@{ PythonTools = @(); Fabric = $null; Extensions = @(); NpmTools = @() } }
+  $result = Invoke-CoopToolsFollowRun
+  Set-Item -Path Function:\Get-CoopFleetPlan -Value $realPlan
+  $state = Get-CoopToolsFollowState
+  if ($result -ne 'failed' -or $state.result -ne 'failed' -or @($state.pending).Count -ne 1 -or [string]$state.pending[0] -notmatch '^tools: nothing to converge: the release manifest named no tool' -or (Test-Path -LiteralPath $callLog) -or ([System.IO.File]::ReadAllText($marker)).Trim() -ne '0.45.0+0123456789abcdef') { Ko "an empty plan: result=$result record=$($state | ConvertTo-Json -Compress)" }
+  else { Ok 'a plan with nothing in it is recorded as a failure that names the manifest, with no marker written (an empty plan never claims success)' }
+  if (@((Get-CoopFleetPlan).PythonTools).Count -eq 0) { Ko 'the fixture did not restore Get-CoopFleetPlan' }
 
   # E6. coop update --check and doctor's note on this machine install.
   Remove-Item -LiteralPath $record -Force
