@@ -6,10 +6,11 @@
 # (Start-CoopToolsFollowAtLaunch) once Pi or the window is up, in the built-in
 # Windows PowerShell, hidden, below normal priority, when the account's tools are
 # behind the package. It runs Invoke-CoopToolsFollowRun: the fleet plan's pipx
-# tools, the Microsoft Fabric CLI with its runtime libraries and the npm
-# authoring tools, each through the same convergence function `coop install` and
-# `coop update` run (a component at its pin is an offline no-op; exact pins
-# only), records <profile>\desktop\tools-follow.json and appends to
+# tools and the Microsoft Fabric CLI with its runtime libraries (the account's
+# own tools; Pi and the npm authoring tools are the package's), each through the
+# same convergence function `coop install` and `coop update` run (a component at
+# its pin is an offline no-op; exact pins only), records
+# <profile>\desktop\tools-follow.json and appends to
 # <profile>\logs\tools-follow.log; the next launch tells the outcome. Running it
 # by hand is harmless: `coop update` does the same work with a console.
 #

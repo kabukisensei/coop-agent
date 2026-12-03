@@ -378,13 +378,15 @@ show all of it. Task logs stay in the repository.
    running, wait, due), and when the account is behind says so once and starts
    `scripts/tools-follow.ps1 -Run` detached in the built-in PowerShell, hidden
    and below normal priority. The worker (`Invoke-CoopToolsFollowRun`) runs the
-   fleet plan's pipx tools, the Fabric CLI with its runtime libraries and the
-   npm tools through the same convergence functions install and update use,
-   skips a tool a running process holds (`Get-CoopToolsInUse`), records the
-   outcome, and on a clean run with the extension lock already applied writes
-   the setup marker; the next launch tells the outcome once. A failed or busy
-   run is retried at a launch after an hour, doubling per attempt up to a day.
-   Pi (bundled, D1d) and the extension tree (the sync's) are not touched; an
+   fleet plan's pipx tools and the Fabric CLI with its runtime libraries
+   through the same convergence functions install and update use, leaves a tool
+   a running process holds (`Get-CoopToolsInUse`) as it is when it is at its pin
+   and skips it as busy when it is behind, records the outcome, and on a clean
+   run with the extension lock already applied writes the setup marker; the
+   next launch tells the outcome once. A failed or busy run is retried at a
+   launch after an hour, doubling per attempt up to a day. Pi and the npm
+   authoring tools (the package's bundled npm prefix, D1d) and the extension
+   tree (the sync's) are not touched; an
    account with nothing recorded gets the window's full first-launch setup
    instead; a developer clone does nothing. The window's launch on an upgrade
    refreshes the extensions and settings in seconds and leaves the tools to the

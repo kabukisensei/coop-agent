@@ -1199,18 +1199,20 @@ updates itself: the "coop update" scheduled task runs as SYSTEM overnight (and
 hourly until it succeeds, and at logon) and installs the newest GitHub release
 once no coop from the package is open. Nothing in any account's `~/.coop` is
 touched. Each account's own tools follow the package by themselves: the pipx
-tools (coop-data-doc, coop-schema-compare, coop-sql-source-control), the
-Microsoft Fabric CLI with its runtime libraries (fabric-cicd, pyodbc) and the
-Power BI/Fabric authoring npm tools live per account, and the first launch of
-coop (the window or the terminal) after the task installed a new version says
-"Updating this account's coop tools to match coop X in the background" and
-starts one detached worker (`scripts\tools-follow.ps1`, hidden, below normal
-priority, in the built-in Windows PowerShell) that runs the same convergence
-functions `coop install` and `coop update` run, one tool at a time, to the
-release manifest's exact pins; coop stays usable meanwhile, and the next launch
-says how it went. A tool a running process holds (a `data_doc` scan, an MCP
-server) is skipped and tried again; a failed run is tried again at a later
-launch, not sooner than an hour after it (doubling while it keeps failing). The
+tools (coop-data-doc, coop-schema-compare, coop-sql-source-control) and the
+Microsoft Fabric CLI with its runtime libraries (fabric-cicd, pyodbc) live per
+account (Pi and the Power BI/Fabric authoring npm tools are the package's own,
+replaced with it), and the first launch of coop (the window or the terminal)
+after the task installed a new version says "Updating this account's coop tools
+to match coop X in the background" and starts one detached worker
+(`scripts\tools-follow.ps1`, hidden, below normal priority, in the built-in
+Windows PowerShell) that runs the same convergence functions `coop install` and
+`coop update` run, one tool at a time, to the release manifest's exact pins;
+coop stays usable meanwhile, and the next launch says how it went. A tool a
+running process holds (a `data_doc` scan, an MCP server) is left as it is when
+it is already at its pin, and skipped and tried again when it is behind; a
+failed run is tried again at a later launch, not sooner than an hour after it
+(doubling while it keeps failing). The
 record is `~/.coop/desktop/tools-follow.json`, the log
 `~/.coop/logs/tools-follow.log`. Nothing runs for an account the window's first
 launch has not set up yet (that launch installs everything once), and nothing on

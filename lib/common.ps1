@@ -407,12 +407,12 @@ function Set-CoopBundledSetupDone {
 
 # --- This account's tools follow the package (F3; the dev VM, 2026-12-02) ------
 # The "coop update" task installs a new window package for every account and, by
-# design, touches nothing under any %USERPROFILE%\.coop; the pipx tools, the
-# Fabric CLI with its runtime libraries and the npm authoring tools live per
-# account. Until 0.46.0 only the window's first launch of a version (the full
-# setup, minutes, before the window opened) or a `coop update` by hand brought
-# them to the new pins, so an account that let the task run and used the
-# terminal stayed on the old tools (coop-data-doc 1.6.4 under a 0.46.0 package).
+# design, touches nothing under any %USERPROFILE%\.coop; the pipx tools and the
+# Fabric CLI with its runtime libraries live per account. Until 0.46.0 only the
+# window's first launch of a version (the full setup, minutes, before the window
+# opened) or a `coop update` by hand brought them to the new pins, so an account
+# that let the task run and used the terminal stayed on the old tools
+# (coop-data-doc 1.6.4 under a 0.46.0 package).
 # Now every launch on a machine install decides, from the setup marker, the
 # manifest hash it already carries and one small record, whether this account's
 # tools are behind the package; when they are, it says so once and, once Pi or
@@ -423,13 +423,16 @@ function Set-CoopBundledSetupDone {
 # the outcome in <profile>\desktop\tools-follow.json. The next launch says how it
 # went. A failed or partial run is tried again at a later launch, not sooner
 # than an hour after it (doubling up to a day while it keeps failing), so a bad
-# network never loops. Pi is not a per-account tool on a machine install (the
-# package carries it, D1d) and the extension tree is the sync's (the window's
-# version refresh, `coop update`): neither is touched here. Nothing happens on a
-# developer clone, a per-account package or a copy, and nothing while nothing
-# was ever recorded for the account (the window's first launch runs the full
-# setup; a second run of the same work would be waste). COOP_NO_TOOLS_FOLLOW=1
-# decides and starts nothing (the test runners set it, as COOP_NO_DOCS_REFRESH).
+# network never loops. Pi and the Power BI/Fabric authoring npm tools are not
+# per-account tools on a machine install (the package carries them in its
+# bundled npm prefix, D1d; the update task replaces them with the package, and a
+# standard user could not write there), and the extension tree with the
+# settings is the sync's (the window's version refresh, `coop update`): none of
+# them is touched here. Nothing happens on a developer clone, a per-account
+# package or a copy, and nothing while nothing was ever recorded for the account
+# (the window's first launch runs the full setup; a second run of the same work
+# would be waste). COOP_NO_TOOLS_FOLLOW=1 decides and starts nothing (the test
+# runners set it, as COOP_NO_DOCS_REFRESH).
 $script:CoopToolsFollowRetryMinutes = 60
 $script:CoopToolsFollowRetryCapMinutes = 1440
 function Get-CoopToolsFollowFile { return (Join-Path (Get-CoopProfileDir) 'desktop\tools-follow.json') }
@@ -564,7 +567,6 @@ function Get-CoopToolsFollowNames {
       }
     }
     if ($fabric) { $names += $fabric }
-    if ($m.npm_tools -and @($m.npm_tools.PSObject.Properties).Count) { $names += 'the Power BI/Fabric authoring tools' }
   } catch { }
   return ($names -join ', ')
 }
@@ -752,14 +754,13 @@ function Get-CoopProcessRows {
   try { return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Select-Object Name, ProcessId, ExecutablePath, CommandLine) } catch { }
   try { return @(Get-Process -ErrorAction Stop | Select-Object @{ n = 'Name'; e = { $_.ProcessName } }, @{ n = 'ProcessId'; e = { $_.Id } }, @{ n = 'ExecutablePath'; e = { $_.Path } }, @{ n = 'CommandLine'; e = { '' } }) } catch { return @() }
 }
-# The plan's tools a running process holds open (Windows locks the files a
-# process runs from, so a pipx reinstall or an npm install over them fails or
-# leaves a half-written tree): a pipx tool when a process runs from its
-# environment (<pipx venvs>\<tool>\...), an npm tool when a process's command line
-# or path names its package folder (node_modules\<package>\). Pure given $Processes
-# rows (a fixture's fakes); by default Get-CoopProcessRows. Names, in plan order.
+# The plan's pipx tools a running process holds open (Windows locks the files a
+# process runs from, so a pipx reinstall over them fails or leaves a half-written
+# environment): a tool when a process runs from its environment
+# (<pipx venvs>\<tool>\...). Pure given $Processes rows (a fixture's fakes); by
+# default Get-CoopProcessRows. Names, in the order asked.
 function Get-CoopToolsInUse {
-  param([string[]]$PipxTools = @(), [string[]]$NpmTools = @(), $Processes = $null, [string]$VenvsDir = '')
+  param([string[]]$PipxTools = @(), $Processes = $null, [string]$VenvsDir = '')
   if ($null -eq $Processes) { $Processes = Get-CoopProcessRows }
   if (-not $VenvsDir) { $VenvsDir = Get-CoopPipxVenvsDir }
   $venvKey = ConvertTo-CoopPathKey $VenvsDir
@@ -768,15 +769,9 @@ function Get-CoopToolsInUse {
     if ($null -eq $p) { continue }
     try { if ($p.ProcessId -and ([int]$p.ProcessId -eq $PID)) { continue } } catch { }
     $exe = ConvertTo-CoopPathKey ([string]$p.ExecutablePath)
-    $cmd = ConvertTo-CoopPathKey ([string]$p.CommandLine)
     foreach ($t in @($PipxTools)) {
       if (-not $t -or -not $venvKey -or -not $exe) { continue }
       if ($exe.StartsWith($venvKey + '\' + $t.ToLowerInvariant() + '\') -and ($busy -notcontains $t)) { $busy += $t }
-    }
-    foreach ($n in @($NpmTools)) {
-      if (-not $n) { continue }
-      $folder = 'node_modules\' + $n.ToLowerInvariant().Replace('/', '\') + '\'
-      if ((($cmd -and $cmd.Contains($folder)) -or ($exe -and $exe.Contains($folder))) -and ($busy -notcontains $n)) { $busy += $n }
     }
   }
   return @($busy)
@@ -784,31 +779,40 @@ function Get-CoopToolsInUse {
 function New-CoopToolsFollowRow([string]$Name, [bool]$Ok, [string]$Message, [bool]$Busy = $false) {
   return [pscustomobject]@{ Name = $Name; Ok = $Ok; Busy = $Busy; Message = $Message }
 }
-# The worker's work: the fleet plan's per-account tools, each through the same
-# convergence function install and update run (Invoke-CoopPipxConverge with
-# Sync-CoopToolLibraries inside it, Invoke-CoopFabricCliConverge then
-# Sync-CoopFabricPythonPackages, Invoke-CoopNpmToolsConverge), independent of one
-# another: one failure stops nothing else. A tool a running process holds is
-# skipped and reported busy. Pi and the extension tree are not here (see above);
-# neither is the ODBC driver (the installer's elevated step; doctor reports it),
-# and no Python is installed here (coop update's py/winget ladder needs a console).
-# Returns rows @{ Name; Ok; Busy; Message }.
+# The worker's work: the fleet plan's per-account tools (the pipx tools, the
+# Fabric CLI), each through the same convergence function install and update run
+# (Invoke-CoopPipxConverge with Sync-CoopToolLibraries inside it,
+# Invoke-CoopFabricCliConverge then Sync-CoopFabricPythonPackages), independent
+# of one another: one failure stops nothing else. A tool a running process holds
+# is left alone, and what that means depends on whether it needs replacing (the
+# judgement Get-CoopDriftedPythonTools makes, the one coop update makes): a tool
+# at its pin is ok as it is (a running tool is the common case, not a fault: the
+# window's own MCP servers, a data_doc scan), a tool behind its pin is reported
+# busy and tried again later. The check runs per tool, right before its
+# converge, so a tool started a moment ago is seen. Not here: Pi and the npm
+# authoring tools (the package's bundled npm prefix carries them, machine-wide),
+# the extension tree (the sync's), the ODBC driver (the installer's elevated
+# step; doctor reports it), and no Python is installed (coop update's py/winget
+# ladder needs a console). Returns rows @{ Name; Ok; Busy; Message }.
 function Invoke-CoopToolsFollowConverge {
   $plan = Get-CoopFleetPlan
   $rows = @()
-  $pipxNames = @($plan.PythonTools | ForEach-Object { $_.Name })
-  if ($plan.Fabric) { $pipxNames += $plan.Fabric.Name }
-  $npmNames = @($plan.NpmTools | ForEach-Object { $_.Name })
-  $inUse = @(Get-CoopToolsInUse -PipxTools $pipxNames -NpmTools $npmNames)
+  $drifted = @(Get-CoopDriftedPythonTools | ForEach-Object { $_.Name })
   foreach ($tool in $plan.PythonTools) {
-    if ($inUse -contains $tool.Name) { $rows += New-CoopToolsFollowRow $tool.Name $false "$($tool.Name) is in use by a running process; skipped" $true; continue }
+    if (@(Get-CoopToolsInUse -PipxTools @($tool.Name)).Count) {
+      if ($drifted -notcontains $tool.Name) { $rows += New-CoopToolsFollowRow $tool.Name $true "$($tool.Name) $($tool.Pin) matches manifest (in use by a running process; left as it is)"; continue }
+      $rows += New-CoopToolsFollowRow $tool.Name $false "$($tool.Name) is in use by a running process; skipped" $true; continue
+    }
     $r = $null
     try { $r = Invoke-CoopPipxConverge -Package $tool.Name -Pin $tool.Pin -Edge $false -Force $false } catch { $r = Coop-UnitResult $false "$($tool.Name): $($_.Exception.Message)" }
     $rows += New-CoopToolsFollowRow $tool.Name ([bool]$r.ok) ([string]$r.msg)
   }
   if ($plan.Fabric) {
     $fab = $plan.Fabric
-    if ($inUse -contains $fab.Name) { $rows += New-CoopToolsFollowRow $fab.Name $false "the Microsoft Fabric CLI is in use by a running process; skipped" $true }
+    if (@(Get-CoopToolsInUse -PipxTools @($fab.Name)).Count) {
+      if ($drifted -notcontains $fab.Name) { $rows += New-CoopToolsFollowRow $fab.Name $true "Microsoft Fabric CLI $($fab.Pin) matches manifest (in use by a running process; left as it is)" }
+      else { $rows += New-CoopToolsFollowRow $fab.Name $false 'the Microsoft Fabric CLI is in use by a running process; skipped' $true }
+    }
     else {
       $fabricPlan = Get-CoopFabricPipxPlan
       if (-not $fabricPlan) { $rows += New-CoopToolsFollowRow $fab.Name $false 'Microsoft Fabric CLI needs Python 3.10-3.13 (coop update installs one)' }
@@ -822,15 +826,6 @@ function Invoke-CoopToolsFollowConverge {
           $rows += New-CoopToolsFollowRow 'Fabric Python runtime' $libsOk $(if ($libsOk) { 'fabric-cicd and pyodbc at their pins' } else { 'the Fabric Python runtime (fabric-cicd, pyodbc) did not converge' })
         }
       }
-    }
-  }
-  if ($npmNames.Count) {
-    foreach ($n in @($npmNames | Where-Object { $inUse -contains $_ })) { $rows += New-CoopToolsFollowRow $n $false "$n is in use by a running process; skipped" $true }
-    $free = @($plan.NpmTools | Where-Object { $inUse -notcontains $_.Name })
-    if ($free.Count) {
-      $r = $null
-      try { $r = Invoke-CoopNpmToolsConverge -Names ([string[]]@($free | ForEach-Object { $_.Name })) -Pins ([string[]]@($free | ForEach-Object { $_.Pin })) -Edge $false -Force $false } catch { $r = Coop-UnitResult $false "Power BI/Fabric authoring tools: $($_.Exception.Message)" }
-      $rows += New-CoopToolsFollowRow 'Power BI/Fabric authoring tools' ([bool]$r.ok) ([string]$r.msg)
     }
   }
   return @($rows)

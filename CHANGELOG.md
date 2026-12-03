@@ -8,9 +8,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ### Fixed
 - **After the update task installs a new version, each account's tools follow it
   by themselves.** The "coop update" task installs the window package for every
-  account and touches nothing under any `~/.coop`, while the pipx tools, the
-  Microsoft Fabric CLI with its runtime libraries and the Power BI/Fabric
-  authoring npm tools live per account; until now only the window's first launch
+  account and touches nothing under any `~/.coop`, while the pipx tools and the
+  Microsoft Fabric CLI with its runtime libraries live per account; until now only the window's first launch
   of a version (the full setup, minutes before the window opened) or a `coop
   update` by hand brought them to the new pins, so an account that let the task
   run and used the terminal stayed on the old tools (the dev VM, 2026-12-02:
@@ -25,11 +24,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the built-in PowerShell, hidden, below normal priority) that runs the same
   convergence functions `coop install` and `coop update` run, one tool at a
   time, to the manifest's exact pins (a tool at its pin is an offline no-op);
-  the next launch says how it went. A tool a running process holds is skipped
-  and reported busy; one failure stops nothing else; a failed or busy run is
-  tried again at a launch after an hour, doubling per attempt up to a day; a
-  clean run with the extension lock already applied also records the setup as
-  done. Pi (bundled with the package) and the extension tree (the sync's) are
+  the next launch says how it went. A tool a running process holds (the window's
+  own MCP server, a `data_doc` scan) is left as it is when it is already at its
+  pin, and skipped and reported busy when it is behind; one failure stops
+  nothing else; a failed or busy run is tried again at a launch after an hour,
+  doubling per attempt up to a day; a clean run with the extension lock already
+  applied also records the setup as done. Pi and the Power BI/Fabric authoring
+  npm tools (both in the package's bundled npm prefix, replaced with the package)
+  and the extension tree (the sync's) are
   not touched; nothing runs for an account the window's first launch has not
   set up yet (that setup installs everything once), nor on a developer clone.
   The window's launch after an upgrade now refreshes the extensions and

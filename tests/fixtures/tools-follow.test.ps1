@@ -7,17 +7,20 @@
 #      backoff / due; off through COOP_NO_TOOLS_FOLLOW;
 #   B. the record: corrupt or foreign files read as none, a write is read back;
 #   C. the notice texts (start, finished, failed, busy, running);
-#   D. the in-use check against fake process rows;
+#   D. the in-use check against fake process rows (pipx environments only: the
+#      npm tools are the package's, not the account's);
 #   E. a simulated machine install (the snapshot, the runtime marker, the machine
 #      marker): nothing recorded is a no-op; an older marker is due, the start
 #      line goes to the console and the window's notices, the launch claims the
 #      run and starts the worker through the built-in PowerShell (a recorder);
 #      the worker body against stubbed convergence functions calls each of the
-#      plan's converges exactly once, records ok, writes the setup marker and
+#      plan's per-account converges exactly once (never the npm tools: the
+#      package carries them), records ok, writes the setup marker and
 #      Test-CoopBundledToolsPending turns false; an up-to-date launch calls no
 #      converge and starts nothing; a failed converge leaves the marker unwritten,
 #      records the failure and a retry comes only after the backoff; a tool in
-#      use is skipped and reported busy; the real `coop` launch (stub pi) prints
+#      use is skipped and reported busy when it is behind its pin, and ok when it
+#      is at it (the window's own MCP server: no busy loop); the real `coop` launch (stub pi) prints
 #      the start line and starts the worker (the mutation check: without the
 #      trigger in Initialize-CoopLaunch / Invoke-LaunchPi this fails);
 #      coop update --check and doctor's note say what coop does by itself;
@@ -36,7 +39,6 @@ try {
   $manifest = [System.IO.File]::ReadAllText((Join-Path $root 'config\release-manifest.json')) | ConvertFrom-Json
   $piPin = [string]$manifest.pi.version
   $pinDoc = [string]$manifest.python_tools.'coop-data-doc'
-  $pythonToolNames = @($manifest.python_tools.PSObject.Properties.Name | Where-Object { @('ms-fabric-cli', 'fabric-cicd', 'pyodbc') -notcontains $_ })
 
   # --- A. the pure decision ---------------------------------------------------------------
   . (Join-Path $root 'lib\common.ps1')
@@ -96,11 +98,11 @@ try {
 
   # --- C. the notice texts -----------------------------------------------------------------
   $failedState = & $mk 'failed' 10 1 20
-  $busyState = & $mk 'busy' 10 1 20; $busyState.pending = @('@microsoft/powerbi-modeling-mcp: in use by a running process; skipped')
+  $busyState = & $mk 'busy' 10 1 20; $busyState.pending = @('coop-data-doc: in use by a running process; skipped')
   $okState = & $mk 'ok' 10 1 20
   $bad = @()
-  $l = @(Get-CoopToolsFollowLines -Action 'due' -Version '0.46.0' -State $null -Now $now -Names "coop-data-doc $pinDoc, the Power BI/Fabric authoring tools")
-  if ($l.Count -ne 1 -or $l[0] -notmatch "^Updating this account's coop tools to match coop 0\.46\.0 in the background \(coop-data-doc $([regex]::Escape($pinDoc)), the Power BI/Fabric authoring tools\)\. coop stays usable; the next launch says how it went, and coop update does it now\.$") { $bad += "due: $($l -join ' | ')" }
+  $l = @(Get-CoopToolsFollowLines -Action 'due' -Version '0.46.0' -State $null -Now $now -Names "coop-data-doc $pinDoc, Microsoft Fabric CLI 1.9.0")
+  if ($l.Count -ne 1 -or $l[0] -notmatch "^Updating this account's coop tools to match coop 0\.46\.0 in the background \(coop-data-doc $([regex]::Escape($pinDoc)), Microsoft Fabric CLI 1\.9\.0\)\. coop stays usable; the next launch says how it went, and coop update does it now\.$") { $bad += "due: $($l -join ' | ')" }
   $l = @(Get-CoopToolsFollowLines -Action 'due' -Version '0.46.0' -State $failedState -Now $now -Names 'x' -Report $true)
   if ($l.Count -ne 1 -or $l[0] -notmatch 'The run at 09:40 did not finish \(coop-data-doc: failed\); this is the next try\.$') { $bad += "due again: $($l -join ' | ')" }
   $l = @(Get-CoopToolsFollowLines -Action 'current' -Version '0.46.0' -State $okState -Now $now -Report $true)
@@ -110,7 +112,7 @@ try {
   $l = @(Get-CoopToolsFollowLines -Action 'wait' -Version '0.46.0' -State $failedState -Now $now -Report $true)
   if ($l.Count -ne 1 -or $l[0] -notmatch "^This account's coop tools are still behind coop 0\.46\.0: coop-data-doc: failed \(log: .*tools-follow\.log\)\. coop tries again at the next launch after 10:50; to do it now: coop update$") { $bad += "failed: $($l -join ' | ')" }
   $l = @(Get-CoopToolsFollowLines -Action 'wait' -Version '0.46.0' -State $busyState -Now $now -Report $true)
-  if ($l.Count -ne 1 -or $l[0] -notmatch "^This account's coop tools are still behind coop 0\.46\.0: a tool was in use \(@microsoft/powerbi-modeling-mcp: in use by a running process; skipped\)\. coop tries again at the next launch after 10:50; to do it now, close coop and run: coop update$") { $bad += "busy: $($l -join ' | ')" }
+  if ($l.Count -ne 1 -or $l[0] -notmatch "^This account's coop tools are still behind coop 0\.46\.0: a tool was in use \(coop-data-doc: in use by a running process; skipped\)\. coop tries again at the next launch after 10:50; to do it now, close coop and run: coop update$") { $bad += "busy: $($l -join ' | ')" }
   if (@(Get-CoopToolsFollowLines -Action 'wait' -Version '0.46.0' -State $failedState -Now $now -Report $false).Count -ne 0) { $bad += 'a told failure is told again' }
   $l = @(Get-CoopToolsFollowLines -Action 'running' -Version '0.46.0' -State (& $mk 'running' $null 1 3) -Now $now)
   if ($l.Count -ne 1 -or $l[0] -ne 'coop is still updating this account''s tools to match coop 0.46.0 (started 09:57); the next launch says how it went.') { $bad += "running: $($l -join ' | ')" }
@@ -123,13 +125,13 @@ try {
   $rows = @(
     [pscustomobject]@{ Name = 'python.exe'; ProcessId = 11; ExecutablePath = 'C:\Users\a\.local\pipx\venvs\coop-data-doc\Scripts\python.exe'; CommandLine = 'python.exe -m coop_data_doc scan' },
     [pscustomobject]@{ Name = 'node.exe'; ProcessId = 12; ExecutablePath = 'C:\Program Files\coop\resources\runtime\node\node.exe'; CommandLine = '"C:\Program Files\coop\resources\runtime\node\node.exe" "C:\Program Files\coop\resources\runtime\npm\node_modules\@microsoft\powerbi-modeling-mcp\dist\index.js"' },
-    [pscustomobject]@{ Name = 'node.exe'; ProcessId = 13; ExecutablePath = 'C:\Program Files\nodejs\node.exe'; CommandLine = 'node C:\Users\a\.coop\agent\npm\node_modules\pi-mcp-adapter\index.js' },
+    [pscustomobject]@{ Name = 'python.exe'; ProcessId = 13; ExecutablePath = 'C:\Users\a\.local\pipx\venvs\coop-data-doc-other\Scripts\python.exe'; CommandLine = 'python.exe' },
     [pscustomobject]@{ Name = 'fab.exe'; ProcessId = $PID; ExecutablePath = 'C:\Users\a\.local\pipx\venvs\ms-fabric-cli\Scripts\fab.exe'; CommandLine = 'fab' },
     [pscustomobject]@{ Name = 'System'; ProcessId = 4; ExecutablePath = $null; CommandLine = $null })
-  $busy = @(Get-CoopToolsInUse -PipxTools @('coop-data-doc', 'coop-schema-compare', 'ms-fabric-cli') -NpmTools @('@microsoft/powerbi-report-authoring-cli', '@microsoft/powerbi-modeling-mcp') -Processes $rows -VenvsDir $venvs)
-  if (($busy -join ',') -ne 'coop-data-doc,@microsoft/powerbi-modeling-mcp') { Ko "Get-CoopToolsInUse: $($busy -join ',')" }
-  elseif (@(Get-CoopToolsInUse -PipxTools @('coop-data-doc') -NpmTools @('@microsoft/powerbi-modeling-mcp') -Processes @() -VenvsDir $venvs).Count -ne 0) { Ko 'Get-CoopToolsInUse finds a tool in use with no processes' }
-  else { Ok 'a process running from a tool''s pipx environment or an npm tool''s package folder makes that tool busy; this process, other node programs and other venvs do not' }
+  $busy = @(Get-CoopToolsInUse -PipxTools @('coop-data-doc', 'coop-schema-compare', 'ms-fabric-cli') -Processes $rows -VenvsDir $venvs)
+  if (($busy -join ',') -ne 'coop-data-doc') { Ko "Get-CoopToolsInUse: $($busy -join ',')" }
+  elseif (@(Get-CoopToolsInUse -PipxTools @('coop-data-doc') -Processes @() -VenvsDir $venvs).Count -ne 0) { Ko 'Get-CoopToolsInUse finds a tool in use with no processes' }
+  else { Ok 'a process running from a tool''s pipx environment makes that tool busy; this process, node programs and other environments do not' }
 
   # --- E. a simulated machine install -----------------------------------------------------
   . (Join-Path $root 'scripts\machine-install.ps1')
@@ -213,8 +215,8 @@ try {
   Write-CoopToolsFollowLines
   $decideMs = [int]$sw.Elapsed.TotalMilliseconds
   $lines = @($script:CoopWarnSink)
-  if ($script:CoopToolsFollowPlan.Action -ne 'due' -or $lines.Count -ne 1 -or $lines[0] -notmatch "^Updating this account's coop tools to match coop 0\.46\.0 in the background \(coop-data-doc $([regex]::Escape($pinDoc)), .*the Power BI/Fabric authoring tools\)\. coop stays usable; the next launch says how it went, and coop update does it now\.$") { Ko "an older marker: action=$($script:CoopToolsFollowPlan.Action) lines=$($lines -join ' | ')" }
-  else { Ok "an older marker is due: one line names the tools with their pins and coop update, into the console and the window's notices (decided in $decideMs ms)" }
+  if ($script:CoopToolsFollowPlan.Action -ne 'due' -or $lines.Count -ne 1 -or $lines[0] -notmatch "^Updating this account's coop tools to match coop 0\.46\.0 in the background \(coop-data-doc $([regex]::Escape($pinDoc)), .*Microsoft Fabric CLI [0-9.]+\)\. coop stays usable; the next launch says how it went, and coop update does it now\.$" -or $lines[0] -match 'authoring tools') { Ko "an older marker: action=$($script:CoopToolsFollowPlan.Action) lines=$($lines -join ' | ')" }
+  else { Ok "an older marker is due: one line names the account's tools with their pins (not the package's npm tools) and coop update, into the console and the window's notices (decided in $decideMs ms)" }
   $env:COOP_FABRIC_MCP_TOKEN = 'secret-token'; $env:COOP_DESKTOP_SPEC = '{}'
   Clear-WorkerCalls
   $started = Start-CoopToolsFollowAtLaunch
@@ -244,34 +246,43 @@ try {
   function Invoke-CoopFabricCliConverge { param([string]$Package, [string]$Pin, [bool]$Edge = $false, [bool]$Force = $false, [string]$Python = '', [string]$FetchPython = '', [string]$Command = '')
     Note-Call "fabric $Package==$Pin python=$Python fetch=$FetchPython command=$Command"
     return (Coop-UnitResult $true 'Microsoft Fabric CLI ready') }
+  # The npm tools are the package's: a worker that converged them would write into Program Files (and fail there).
   function Invoke-CoopNpmToolsConverge { param([string[]]$Names, [string[]]$Pins, [bool]$Edge = $false, [bool]$Force = $false)
-    Note-Call "npm $(@($Names | ForEach-Object { $_ }) -join ',') pins=$(@($Pins) -join ',') edge=$Edge"
-    return (Coop-UnitResult $true "$(@($Names).Count) Power BI/Fabric authoring tool(s) ready") }
+    Note-Call "npm $(@($Names | ForEach-Object { $_ }) -join ',')"
+    return (Coop-UnitResult $false 'EACCES: permission denied, C:\Program Files\coop\resources\runtime\npm') }
   function Sync-CoopFabricPythonPackages([bool]$Edge = $false) { Note-Call "fabric-runtime edge=$Edge"; return $true }
   function Get-CoopFabricPipxPlan { return [pscustomobject]@{ Python = 'C:\py312\python.exe'; FetchFlag = '' } }
   function Get-CoopPipxToolVersion([string]$Package, [string]$ListText = '') { return '1.0.0' }
-  function Get-CoopToolsInUse { param([string[]]$PipxTools = @(), [string[]]$NpmTools = @(), $Processes = $null, [string]$VenvsDir = '')
-    if ($env:COOP_TEST_TF_BUSY) { return @($env:COOP_TEST_TF_BUSY -split ',') }
+  # The tools a running process holds (COOP_TEST_TF_BUSY, among the ones asked about) and the
+  # ones behind their pin (COOP_TEST_TF_DRIFTED; unset: every tool of the plan, so a busy tool is busy).
+  function Get-CoopToolsInUse { param([string[]]$PipxTools = @(), $Processes = $null, [string]$VenvsDir = '')
+    Note-Call "in-use? $($PipxTools -join ',')"
+    if ($env:COOP_TEST_TF_BUSY) { return @(@($env:COOP_TEST_TF_BUSY -split ',') | Where-Object { $PipxTools -contains $_ }) }
     return @() }
+  function Get-CoopDriftedPythonTools { param([switch]$NoFabric)
+    $p = Get-CoopFleetPlan
+    $names = @($p.PythonTools | ForEach-Object { $_.Name }); if ($p.Fabric) { $names += $p.Fabric.Name }
+    if ($null -ne $env:COOP_TEST_TF_DRIFTED) { $names = @($env:COOP_TEST_TF_DRIFTED -split ',' | Where-Object { $_ }) }
+    return @($names | ForEach-Object { [pscustomobject]@{ Name = $_; Pin = '9.9.9'; Installed = '1.0.0'; Reason = '1.0.0 installed' } }) }
+  function Get-ConvergeCalls { if (Test-Path -LiteralPath $callLog) { return @(Get-Content -LiteralPath $callLog | Where-Object { $_ -and $_ -notlike 'in-use? *' }) }; return @() }
   Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
   $plan = Get-CoopFleetPlan
   $result = Invoke-CoopToolsFollowRun
-  $calls = if (Test-Path -LiteralPath $callLog) { @(Get-Content -LiteralPath $callLog | Where-Object { $_ }) } else { @() }
+  $calls = @(Get-ConvergeCalls)
   $state = Get-CoopToolsFollowState
   $bad = @()
   if ($result -ne 'ok') { $bad += "result $result" }
   foreach ($tool in $plan.PythonTools) { if (@($calls | Where-Object { $_ -eq "pipx $($tool.Name)==$($tool.Pin) edge=False force=False" }).Count -ne 1) { $bad += "pipx converge of $($tool.Name) at its pin: $(@($calls | Where-Object { $_ -like "pipx $($tool.Name)==*" }).Count) call(s)" } }
   if (@($calls | Where-Object { $_ -eq "fabric $($plan.Fabric.Name)==$($plan.Fabric.Pin) python=C:\py312\python.exe fetch= command=coop update" }).Count -ne 1) { $bad += "Fabric CLI converge: $(@($calls | Where-Object { $_ -like 'fabric *' }) -join ' | ')" }
   if (@($calls | Where-Object { $_ -eq 'fabric-runtime edge=False' }).Count -ne 1) { $bad += 'the Fabric Python runtime was not converged once' }
-  $npmWant = "npm $(@($plan.NpmTools | ForEach-Object { $_.Name }) -join ',') pins=$(@($plan.NpmTools | ForEach-Object { $_.Pin }) -join ',') edge=False"
-  if (@($calls | Where-Object { $_ -eq $npmWant }).Count -ne 1) { $bad += "npm tools converge: $(@($calls | Where-Object { $_ -like 'npm *' }) -join ' | ') (want $npmWant)" }
-  if ($calls.Count -ne (@($plan.PythonTools).Count + 3)) { $bad += "$($calls.Count) converge calls in all" }
+  if (@($calls | Where-Object { $_ -like 'npm *' }).Count -ne 0) { $bad += "the package's npm tools were converged per account: $(@($calls | Where-Object { $_ -like 'npm *' }) -join ' | ')" }
+  if ($calls.Count -ne (@($plan.PythonTools).Count + 2)) { $bad += "$($calls.Count) converge calls in all" }
   if (-not $state -or $state.result -ne 'ok' -or $state.stamp -ne $wantStamp -or [int]$state.pid -ne $PID -or [int]$state.attempts -ne 1 -or @($state.pending).Count -ne 0 -or -not $state.finished) { $bad += "the record after the run: $($state | ConvertTo-Json -Compress)" }
   if (([System.IO.File]::ReadAllText($marker)).Trim() -ne $wantStamp) { $bad += "the setup marker after a clean run: $([System.IO.File]::ReadAllText($marker))" }
   if (Test-CoopBundledToolsPending) { $bad += 'the tools are still pending after a clean run' }
   if (-not (Test-Path -LiteralPath (Get-CoopToolsFollowLogFile))) { $bad += 'no log was written' }
   if ($bad.Count) { Ko 'the worker run is wrong' (($bad -join "`n") + "`ncalls:`n" + ($calls -join "`n")) }
-  else { Ok 'the worker runs the plan''s pipx converges, the Fabric CLI converge with its runtime libraries and the npm tools converge exactly once each, at the manifest pins, never --edge; records ok and writes the setup marker (the extension tree already carries the lock)' }
+  else { Ok 'the worker runs the plan''s pipx converges and the Fabric CLI converge with its runtime libraries exactly once each, at the manifest pins, never --edge, and never the package''s npm tools; records ok and writes the setup marker (the extension tree already carries the lock)' }
   # The outcome is told once at the next launch, then the account is current and no converge or worker runs.
   Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
   Clear-WorkerCalls
@@ -304,11 +315,11 @@ try {
   $env:COOP_TEST_TF_FAIL = 'coop-schema-compare'
   $result = Invoke-CoopToolsFollowRun
   $state = Get-CoopToolsFollowState
-  $calls = @(Get-Content -LiteralPath $callLog | Where-Object { $_ })
+  $calls = @(Get-ConvergeCalls)
   $bad = @()
   if ($result -ne 'failed' -or -not $state -or $state.result -ne 'failed' -or [int]$state.attempts -ne 1) { $bad += "result=$result record=$($state | ConvertTo-Json -Compress)" }
   if (@($state.pending).Count -ne 1 -or [string]$state.pending[0] -notmatch '^coop-schema-compare: failed to converge coop-schema-compare to ') { $bad += "pending: $(@($state.pending) -join ' | ')" }
-  if ($calls.Count -ne (@($plan.PythonTools).Count + 3)) { $bad += "one failure stopped the others: $($calls.Count) calls" }
+  if ($calls.Count -ne (@($plan.PythonTools).Count + 2)) { $bad += "one failure stopped the others: $($calls.Count) calls" }
   if (([System.IO.File]::ReadAllText($marker)).Trim() -ne '0.45.0+0123456789abcdef') { $bad += 'the setup marker was written after a failed run' }
   if (-not (Test-CoopBundledToolsPending)) { $bad += 'the tools are not pending after a failed run' }
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
@@ -330,26 +341,45 @@ try {
   else { Ok 'a failed converge stops nothing else, leaves the setup marker unwritten, records what is behind; the next launch says so once with coop update, starts nothing inside the hour and tries again after it (two hours after a second failure)' }
   Remove-Item Env:\COOP_TEST_TF_FAIL -ErrorAction SilentlyContinue
 
-  # E5. a tool in use: skipped, reported busy, retried later.
+  # E5. a tool in use and behind its pin: skipped, reported busy, retried later.
   Remove-Item -LiteralPath $record -Force
   Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
-  $env:COOP_TEST_TF_BUSY = 'coop-data-doc,' + $plan.NpmTools[0].Name
+  $env:COOP_TEST_TF_BUSY = 'coop-data-doc'
   $result = Invoke-CoopToolsFollowRun
   $state = Get-CoopToolsFollowState
-  $calls = @(Get-Content -LiteralPath $callLog | Where-Object { $_ })
+  $calls = @(Get-ConvergeCalls)
   Remove-Item Env:\COOP_TEST_TF_BUSY -ErrorAction SilentlyContinue
   $bad = @()
-  if ($result -ne 'busy' -or $state.result -ne 'busy' -or @($state.pending).Count -ne 2) { $bad += "result=$result record=$($state | ConvertTo-Json -Compress)" }
+  if ($result -ne 'busy' -or $state.result -ne 'busy' -or @($state.pending).Count -ne 1) { $bad += "result=$result record=$($state | ConvertTo-Json -Compress)" }
   if (@($calls | Where-Object { $_ -like 'pipx coop-data-doc==*' }).Count -ne 0) { $bad += 'the busy pipx tool was converged' }
-  if (@($calls | Where-Object { $_ -like "npm *$($plan.NpmTools[0].Name)*" }).Count -ne 0 -or @($calls | Where-Object { $_ -like 'npm *' }).Count -ne [int][bool](@($plan.NpmTools).Count -gt 1)) { $bad += "the npm converge: $(@($calls | Where-Object { $_ -like 'npm *' }) -join ' | ')" }
-  if (@($state.pending | Where-Object { $_ -match 'in use by a running process; skipped' }).Count -ne 2) { $bad += "pending: $(@($state.pending) -join ' | ')" }
+  if ($calls.Count -ne (@($plan.PythonTools).Count + 1)) { $bad += "the other tools did not converge: $($calls -join ' | ')" }
+  if (@($state.pending | Where-Object { $_ -match '^coop-data-doc: coop-data-doc is in use by a running process; skipped$' }).Count -ne 1) { $bad += "pending: $(@($state.pending) -join ' | ')" }
   if (([System.IO.File]::ReadAllText($marker)).Trim() -ne '0.45.0+0123456789abcdef') { $bad += 'the setup marker was written with a tool skipped' }
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   $script:CoopToolsFollowPlan = $null
   Write-CoopToolsFollowLines
-  if ($script:CoopToolsFollowPlan.Action -ne 'wait' -or @($script:CoopWarnSink).Count -ne 1 -or $script:CoopWarnSink[0] -notmatch 'a tool was in use \(coop-data-doc: coop-data-doc is in use by a running process; skipped; .*\)\. coop tries again at the next launch after \d\d:\d\d; to do it now, close coop and run: coop update$') { $bad += "the launch after a busy run: $($script:CoopWarnSink -join ' | ')" }
+  if ($script:CoopToolsFollowPlan.Action -ne 'wait' -or @($script:CoopWarnSink).Count -ne 1 -or $script:CoopWarnSink[0] -notmatch 'a tool was in use \(coop-data-doc: coop-data-doc is in use by a running process; skipped\)\. coop tries again at the next launch after \d\d:\d\d; to do it now, close coop and run: coop update$') { $bad += "the launch after a busy run: $($script:CoopWarnSink -join ' | ')" }
   if ($bad.Count) { Ko 'a tool in use is handled wrong' ($bad -join "`n") }
-  else { Ok 'a tool a running process holds is skipped (the others converge), the run is recorded busy with no marker, and the next launch says which tool was in use and to close coop for coop update' }
+  else { Ok 'a tool a running process holds while behind its pin is skipped (the others converge), the run is recorded busy with no marker, and the next launch says which tool was in use and to close coop for coop update' }
+  # E5b. a tool in use but already at its pin (the window's own MCP server, a data_doc scan: the common case) is ok as it is: no busy loop while the window is open.
+  Remove-Item -LiteralPath $record -Force
+  Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
+  $env:COOP_TEST_TF_BUSY = 'coop-data-doc,' + $plan.Fabric.Name
+  $env:COOP_TEST_TF_DRIFTED = 'coop-schema-compare'
+  $result = Invoke-CoopToolsFollowRun
+  $state = Get-CoopToolsFollowState
+  $calls = @(Get-ConvergeCalls)
+  Remove-Item Env:\COOP_TEST_TF_BUSY, Env:\COOP_TEST_TF_DRIFTED -ErrorAction SilentlyContinue
+  $bad = @()
+  if ($result -ne 'ok' -or $state.result -ne 'ok' -or @($state.pending).Count -ne 0) { $bad += "result=$result record=$($state | ConvertTo-Json -Compress)" }
+  if (@($calls | Where-Object { $_ -like 'pipx coop-data-doc==*' -or $_ -like 'fabric *' }).Count -ne 0) { $bad += "a running tool at its pin was converged: $($calls -join ' | ')" }
+  if ($calls.Count -ne (@($plan.PythonTools).Count - 1)) { $bad += "the other tools did not converge: $($calls -join ' | ')" }
+  $logText = [System.IO.File]::ReadAllText((Get-CoopToolsFollowLogFile))
+  if ($logText -notmatch 'coop-data-doc: ok coop-data-doc [0-9.]+ matches manifest \(in use by a running process; left as it is\)') { $bad += 'the log does not say the running tool is at its pin' }
+  if (([System.IO.File]::ReadAllText($marker)).Trim() -ne $wantStamp) { $bad += "the setup marker after a clean run with a running tool at its pin: $([System.IO.File]::ReadAllText($marker))" }
+  if ($bad.Count) { Ko 'a running tool at its pin is handled wrong' ($bad -join "`n") }
+  else { Ok 'a tool a running process holds while already at its pin is ok as it is (the window''s own servers run from the tools): the run finishes, the marker is written, and no busy loop holds the account behind' }
+  [System.IO.File]::WriteAllText($marker, '0.45.0+0123456789abcdef')
 
   # E6. coop update --check and doctor's note on this machine install.
   Remove-Item -LiteralPath $record -Force
