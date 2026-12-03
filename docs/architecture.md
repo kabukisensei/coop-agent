@@ -382,15 +382,23 @@ show all of it. Task logs stay in the repository.
    through the same convergence functions install and update use, leaves a tool
    a running process holds (`Get-CoopToolsInUse`) as it is when it is at its pin
    and skips it as busy when it is behind, records the outcome, and on a clean
-   run with the extension lock already applied writes the setup marker; the
-   next launch tells the outcome once. A failed or busy run is retried at a
-   launch after an hour, doubling per attempt up to a day. Pi and the npm
-   authoring tools (the package's bundled npm prefix, D1d) and the extension
-   tree (the sync's) are not touched; an
-   account with nothing recorded gets the window's full first-launch setup
-   instead; a developer clone does nothing. The window's launch on an upgrade
-   refreshes the extensions and settings in seconds and leaves the tools to the
-   worker instead of running the full setup before the window. The uninstaller's
+   run writes the setup marker when this version's refresh (the window's sync)
+   already ran for the account (`~/.coop/desktop/window-sync-version`); the
+   next launch tells the outcome once. One claimant or worker runs at a time
+   per profile (a named mutex, the pattern of the extension tree's; a fresh
+   claim with no pid yet counts as a worker starting for two minutes). A failed
+   or busy run is retried at a launch after an hour, doubling per attempt up to
+   a day. Pi and the npm authoring tools (the package's bundled npm prefix,
+   D1d) and the extension tree (the sync's) are not touched; an account with
+   nothing recorded gets the window's full first-launch setup instead; a
+   developer clone does nothing. The window's launch on an upgrade
+   (`Resolve-CoopBundledSetupAction`) runs the sync once per version, in
+   seconds, skipping the Fabric runtime convergence when the worker does it,
+   and leaves the tools to the worker instead of running the full setup before
+   the window; a worker still behind at the next launch does not make it run
+   the sync again, a finished follow never stands in for the sync (a
+   terminal-first account's window still refreshes once), and an extension
+   tree behind the lock is a sync, never a reinstall. The uninstaller's
    `customUnInstall` runs the snapshot's `scripts/window-uninstall.ps1`, which
    removes the `coop` link and "coop" shortcuts a per-user first launch wrote
    only when they point into the package, then `machine-install.ps1 -Remove`

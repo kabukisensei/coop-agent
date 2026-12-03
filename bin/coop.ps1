@@ -1142,7 +1142,8 @@ function Initialize-CoopLaunch {
   if (-not $Window -and (Test-CoopBundledSetupPending)) {
     if (@('due', 'running', 'wait') -contains $script:CoopToolsFollowPlan.Action) { }
     elseif (Test-CoopBundledToolsPending) { Coop-Warn 'new tool pins for this coop: open the coop window once, or run: coop update' }
-    else { Coop-Warn 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)' }
+    elseif (Test-CoopBundledSyncPending) { Coop-Warn 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)' }
+    # Else both halves are there (the follow finished after the window's refresh): the window's next launch records it.
   }
 
   # Point the managed Warehouse MCP entry at THIS folder's project: the shared
@@ -1344,14 +1345,14 @@ function Invoke-CoopDesktop {
   Set-Location -LiteralPath $cwd
   if (-not $appExe -and $script:CoopWindowExe) { $appExe = $script:CoopWindowExe }
   $setupWatch = [System.Diagnostics.Stopwatch]::StartNew()
-  $setupPending = (-not $printSpec) -and (Test-CoopBundledSetupPending)
   # An account this package's setup never ran on (nothing recorded) gets the full
   # setup below; on a machine install, an account set up by an earlier version is
-  # refreshed in seconds and its tools follow the package in the background once
-  # the window is open (a per-account package has no follow: its new pins still
-  # run the full setup here).
-  $toolsFollow = $setupPending -and [bool](Get-CoopBundledSetupDoneStamp) -and (Test-CoopMachineInstall) -and ($env:COOP_NO_TOOLS_FOLLOW -ne '1')
-  if ($setupPending -and ($toolsFollow -or -not (Test-CoopBundledToolsPending))) {
+  # refreshed in seconds, once per version, and its tools follow the package in
+  # the background once the window is open (a per-account package has no follow:
+  # its new pins still run the full setup here). Resolve-CoopBundledSetupAction
+  # decides, from the setup marker, the sync record and the follow's record.
+  $setup = if ($printSpec) { [pscustomobject]@{ Action = 'none'; ToolsPending = $false; ToolsFollow = $false } } else { Resolve-CoopBundledSetupAction }
+  if ($setup.Action -eq 'sync') {
     # A new version (an upgrade): the extensions and settings are refreshed now,
     # nothing is reinstalled here, and the window opens in seconds instead of
     # minutes (suite review pick 3). With the tool pins this account already has
@@ -1359,7 +1360,9 @@ function Invoke-CoopDesktop {
     # is open (Start-CoopToolsFollowAtLaunch; the dev VM, 2026-12-02: until then
     # the full setup ran here, minutes before the window, and a terminal-only
     # account never got it), and the setup marker is written when they are there.
-    $toolsPending = Test-CoopBundledToolsPending
+    # The refresh is recorded for this version when it finishes, so a worker
+    # still behind at the next launch does not run it again.
+    $toolsPending = [bool]$setup.ToolsPending
     Coop-Head 'New coop version: refreshing this account'
     if ($toolsPending) {
       Coop-Info 'the extensions and settings are refreshed now; this version''s tools are updated in the background once the window is open (coop stays usable)'
@@ -1368,17 +1371,27 @@ function Invoke-CoopDesktop {
       Coop-Info 'the tool pins are the ones already installed here, so only the extensions and settings are refreshed; the window opens once that finishes'
       Set-CoopSetupPhase 1 1 "Refreshing this account for coop $($script:CoopVersion)" 'the extensions and settings; the tools installed here are already current'
     }
-    $setupRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\sync.ps1')
+    # With the tools left to the worker, the Fabric runtime (the Fabric CLI's
+    # fabric-cicd and pyodbc, a pip run) is the worker's too: the sync skips it
+    # rather than do it here, before the window, and again there.
+    $priorSkipFabricSync = $env:COOP_SKIP_FABRIC_SYNC
+    if ($toolsPending) { $env:COOP_SKIP_FABRIC_SYNC = '1' }
+    try { $setupRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\sync.ps1') }
+    finally { if ($null -eq $priorSkipFabricSync) { Remove-Item Env:COOP_SKIP_FABRIC_SYNC -ErrorAction SilentlyContinue } else { $env:COOP_SKIP_FABRIC_SYNC = $priorSkipFabricSync } }
     Reset-CoopLaunchPiVersion
     if ($setupRc -ne 0) {
       Coop-Warn ('the refresh did not finish (the lines above say why; they are also in ' + (Join-Path (Get-CoopProfileDir) 'desktop\launch.log') + '). The window opens anyway; the next launch tries again, or run: coop doctor')
     } elseif (-not (Test-CoopBundledToolsPending)) {
-      # Asked again after the sync: an extension lock the sync just applied is no
-      # longer pending. With new tool pins the worker writes the marker instead.
+      # Asked again after the sync (a follow may have finished meanwhile): the
+      # tools are there too, so the account matches the package.
       Set-CoopBundledSetupDone
+    } else {
+      # The refresh is done for this version; the worker writes the setup marker
+      # once the tools are there.
+      Set-CoopBundledSyncDone
     }
   }
-  elseif ($setupPending) {
+  elseif ($setup.Action -eq 'install') {
     Coop-Head 'First launch of the coop window: setting up this computer'
     # The installer is the user's "yes" (D1k): the package carries Git, Python,
     # the Azure CLI and every coop tool, so this installs from the package with

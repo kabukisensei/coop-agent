@@ -232,6 +232,9 @@ try {
   $started = Start-CoopToolsFollowAtLaunch
   if ($script:CoopToolsFollowPlan.Action -ne 'first-run' -or $script:CoopWarnSink.Count -ne 0 -or $started -ne 'none' -or (Test-Path -LiteralPath $record) -or -not (Test-CoopBundledToolsPending)) { Ko "nothing recorded: action=$($script:CoopToolsFollowPlan.Action) lines=$($script:CoopWarnSink -join ' | ') started=$started record=$(Test-Path -LiteralPath $record)" }
   else { Ok 'nothing recorded for the account: the launch says and starts nothing (the window''s first launch runs the full setup once, not twice)' }
+  $setup = Resolve-CoopBundledSetupAction
+  if ($setup.Action -ne 'install' -or -not $setup.ToolsPending -or $setup.ToolsFollow) { Ko "the window's setup action with nothing recorded: $($setup | ConvertTo-Json -Compress)" }
+  else { Ok 'the window''s first launch on an account with nothing recorded runs the full setup (install), with no follow' }
 
   # E2. an older marker: due; the start line reaches the console and the window's notices; the launch claims the run and starts the worker.
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $marker) | Out-Null
@@ -329,6 +332,17 @@ try {
   function Get-ConvergeCalls { if (Test-Path -LiteralPath $callLog) { return @(Get-Content -LiteralPath $callLog | Where-Object { $_ -and $_ -notlike 'in-use? *' }) }; return @() }
   Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
   $plan = Get-CoopFleetPlan
+  # The window's launch on this upgrade: the version's refresh (sync) once, with the tools left to the worker, and the Fabric runtime left to it too.
+  $syncMarker = Get-CoopBundledSyncMarker
+  Remove-Item -LiteralPath $syncMarker -Force -ErrorAction SilentlyContinue
+  $setup = Resolve-CoopBundledSetupAction
+  if ($setup.Action -ne 'sync' -or -not $setup.ToolsPending -or -not $setup.ToolsFollow) { Ko "the window's setup action on an upgrade with new pins: $($setup | ConvertTo-Json -Compress)" }
+  else { Ok 'the window''s launch on an upgrade with new tool pins refreshes the extensions and settings (sync) and leaves the tools to the follow' }
+  $coopSrc = [System.IO.File]::ReadAllText((Join-Path $root 'bin\coop.ps1'))
+  if ($coopSrc -notmatch "if \(\`$toolsPending\) \{ \`$env:COOP_SKIP_FABRIC_SYNC = '1' \}") { Ko 'bin/coop.ps1 runs the window''s sync with the Fabric runtime convergence when the worker does it too' }
+  else { Ok 'the window''s sync skips the Fabric runtime convergence (COOP_SKIP_FABRIC_SYNC=1) when the tools follow in the background' }
+  # The sync ran for this version (the window's launch records it; the tools are still the worker's).
+  Set-CoopBundledSyncDone
   $result = Invoke-CoopToolsFollowRun
   $calls = @(Get-ConvergeCalls)
   $state = Get-CoopToolsFollowState
@@ -344,7 +358,9 @@ try {
   if (Test-CoopBundledToolsPending) { $bad += 'the tools are still pending after a clean run' }
   if (-not (Test-Path -LiteralPath (Get-CoopToolsFollowLogFile))) { $bad += 'no log was written' }
   if ($bad.Count) { Ko 'the worker run is wrong' (($bad -join "`n") + "`ncalls:`n" + ($calls -join "`n")) }
-  else { Ok 'the worker runs the plan''s pipx converges and the Fabric CLI converge with its runtime libraries exactly once each, at the manifest pins, never --edge, and never the package''s npm tools; records ok and writes the setup marker (the extension tree already carries the lock)' }
+  else { Ok 'the worker runs the plan''s pipx converges and the Fabric CLI converge with its runtime libraries exactly once each, at the manifest pins, never --edge, and never the package''s npm tools; records ok and writes the setup marker (this version''s sync already ran)' }
+  if ((Resolve-CoopBundledSetupAction).Action -ne 'none' -or (Test-CoopBundledSetupPending)) { Ko 'the window still has a setup to run after the sync and the follow both finished' }
+  else { Ok 'with the sync and the follow both finished the window''s next launch has nothing to run before it opens' }
   # The outcome is told once at the next launch, then the account is current and no converge or worker runs.
   Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
   Clear-WorkerCalls
@@ -369,9 +385,50 @@ try {
   Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
   if ((Invoke-CoopToolsFollowRun) -ne 'current' -or (Test-Path -LiteralPath $callLog)) { Ko 'the worker converged a current account' }
   else { Ok 'a worker that finds the account current converges nothing' }
+  # E3c. terminal first: the follow finishes before the window ever refreshed this version. The tools
+  # are recorded, the setup marker is not (the version's sync has not run for the account), the
+  # terminal says to run coop update for the refresh, not for tool pins, and the window's next launch
+  # runs the sync once, with the tools already there; both there, the marker follows.
+  [System.IO.File]::WriteAllText($marker, '0.45.0+0123456789abcdef')
+  Remove-Item -LiteralPath $record, $syncMarker -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
+  $result = Invoke-CoopToolsFollowRun
+  $state = Get-CoopToolsFollowState
+  $setup = Resolve-CoopBundledSetupAction
+  $bad = @()
+  if ($result -ne 'ok' -or -not $state -or $state.result -ne 'ok') { $bad += "result=$result record=$($state | ConvertTo-Json -Compress)" }
+  if (([System.IO.File]::ReadAllText($marker)).Trim() -ne '0.45.0+0123456789abcdef') { $bad += "the setup marker was written without this version's sync: $([System.IO.File]::ReadAllText($marker))" }
+  if (Test-Path -LiteralPath $syncMarker) { $bad += 'the worker recorded a sync it never ran' }
+  if (Test-CoopBundledToolsPending) { $bad += 'the tools are pending after a finished follow' }
+  if (-not (Test-CoopBundledSyncPending) -or -not (Test-CoopBundledSetupPending)) { $bad += "the version's refresh is not pending (sync pending $(Test-CoopBundledSyncPending), setup pending $(Test-CoopBundledSetupPending))" }
+  if ($setup.Action -ne 'sync' -or $setup.ToolsPending) { $bad += "the window's setup action: $($setup | ConvertTo-Json -Compress)" }
+  if ($bad.Count) { Ko 'a terminal-first follow is handled wrong' ($bad -join "`n") }
+  else { Ok 'a follow that finishes before the window refreshed this version records the tools but not the setup: the refresh stays pending (coop update, or the window''s next launch runs the sync once, with no tool pending)' }
+  # The window's sync then finishes with the tools already there: the marker is written (both halves).
+  Set-CoopBundledSetupDone
+  if ((Resolve-CoopBundledSetupAction).Action -ne 'none' -or (Test-CoopBundledSetupPending) -or ([System.IO.File]::ReadAllText($marker)).Trim() -ne $wantStamp -or (Get-CoopBundledSyncDoneVersion) -ne '0.46.0') { Ko "after the window's sync with the follow done: marker=$([System.IO.File]::ReadAllText($marker)) sync=$(Get-CoopBundledSyncDoneVersion)" }
+  else { Ok 'the window''s sync after a finished follow records the setup and the sync for this version; nothing is pending' }
+  # The other order (window first, worker second) where the worker finished without reading the sync's
+  # record (it ran before the sync wrote it): the window's next launch finds both halves and records the setup.
+  [System.IO.File]::WriteAllText($marker, '0.45.0+0123456789abcdef')
+  $setup = Resolve-CoopBundledSetupAction
+  if ($setup.Action -ne 'none' -or $setup.ToolsPending -or ([System.IO.File]::ReadAllText($marker)).Trim() -ne $wantStamp) { Ko "both halves there, old marker: $($setup | ConvertTo-Json -Compress) marker=$([System.IO.File]::ReadAllText($marker))" }
+  else { Ok 'with the sync and the follow both recorded and the marker still the old one, the window''s launch runs nothing and writes the marker' }
+  # E3d. a tree behind the extension lock is the sync's, not a tool pin: with the follow finished it costs a
+  # sync, not a reinstall, and the terminal says "new coop version", not "new tool pins" (coop update then syncs).
+  [System.IO.File]::WriteAllText($marker, '0.45.0+0123456789abcdef')
+  $treeLock = Join-Path $env:COOP_AGENT_DIR 'npm\package-lock.json'
+  Remove-Item -LiteralPath $treeLock -Force
+  $lockPending = Test-CoopExtensionsLockPending -AgentDir (Get-CoopPiAgentDir) -PiVersion (Get-CoopLaunchPiVersion)
+  $toolsPendingWithLock = Test-CoopBundledToolsPending
+  $setup = Resolve-CoopBundledSetupAction
+  Copy-Item -LiteralPath (Join-Path $root 'config\extensions-lock.json') -Destination $treeLock -Force
+  if (-not $lockPending -or $toolsPendingWithLock -or $setup.Action -ne 'sync' -or $setup.ToolsPending) { Ko "a pending extension lock after a finished follow: lock pending $lockPending, tools pending $toolsPendingWithLock, action $($setup | ConvertTo-Json -Compress)" }
+  else { Ok 'an extension tree behind the lock after a finished follow is a sync, never new tool pins (no contradictory line, no reinstall from coop update)' }
 
   # E4. a failed converge: the marker stays, the failure is recorded, the retry waits for the backoff.
   [System.IO.File]::WriteAllText($marker, '0.45.0+0123456789abcdef')
+  Set-CoopBundledSyncDone
   Remove-Item -LiteralPath $record -Force
   Remove-Item -LiteralPath $callLog -Force -ErrorAction SilentlyContinue
   $env:COOP_TEST_TF_FAIL = 'coop-schema-compare'
@@ -380,6 +437,13 @@ try {
   $calls = @(Get-ConvergeCalls)
   $bad = @()
   if ($result -ne 'failed' -or -not $state -or $state.result -ne 'failed' -or [int]$state.attempts -ne 1) { $bad += "result=$result record=$($state | ConvertTo-Json -Compress)" }
+  # The window's launches while the worker is behind: the refresh ran once for this version, so nothing runs before the window (no setup screen each launch).
+  $setup = Resolve-CoopBundledSetupAction
+  if ($setup.Action -ne 'none' -or -not $setup.ToolsPending -or (Test-Path -LiteralPath $syncMarker) -eq $false) { $bad += "the window's launch during the backoff: $($setup | ConvertTo-Json -Compress)" }
+  Remove-Item -LiteralPath $syncMarker -Force
+  $setup = Resolve-CoopBundledSetupAction
+  Set-CoopBundledSyncDone
+  if ($setup.Action -ne 'sync' -or -not $setup.ToolsPending) { $bad += "the window's launch before this version's refresh: $($setup | ConvertTo-Json -Compress)" }
   if (@($state.pending).Count -ne 1 -or [string]$state.pending[0] -notmatch '^coop-schema-compare: failed to converge coop-schema-compare to ') { $bad += "pending: $(@($state.pending) -join ' | ')" }
   if ($calls.Count -ne (@($plan.PythonTools).Count + 2)) { $bad += "one failure stopped the others: $($calls.Count) calls" }
   if (([System.IO.File]::ReadAllText($marker)).Trim() -ne '0.45.0+0123456789abcdef') { $bad += 'the setup marker was written after a failed run' }
@@ -400,8 +464,23 @@ try {
   if ($result -ne 'failed' -or [int]$state.attempts -ne 2) { $bad += "the second run: result=$result attempts=$($state.attempts)" }
   if ((Get-CoopToolsFollowDecision -Machine $true -DoneStamp '0.45.0+0123456789abcdef' -WantStamp $wantStamp -State $state -Now ((Get-Date).AddMinutes(61)) -WorkerAlive $false) -ne 'wait' -or (Get-CoopToolsFollowDecision -Machine $true -DoneStamp '0.45.0+0123456789abcdef' -WantStamp $wantStamp -State $state -Now ((Get-Date).AddMinutes(121)) -WorkerAlive $false) -ne 'due') { $bad += 'the second failure does not wait two hours' }
   if ($bad.Count) { Ko 'a failed converge is handled wrong' ($bad -join "`n") }
-  else { Ok 'a failed converge stops nothing else, leaves the setup marker unwritten, records what is behind; the next launch says so once with coop update, starts nothing inside the hour and tries again after it (two hours after a second failure)' }
+  else { Ok 'a failed converge stops nothing else, leaves the setup marker unwritten, records what is behind; the next launch says so once with coop update, starts nothing inside the hour and tries again after it (two hours after a second failure); the window runs its refresh once per version, not on every launch while the worker is behind' }
   Remove-Item Env:\COOP_TEST_TF_FAIL -ErrorAction SilentlyContinue
+  # The window's sync with no keyboard: a missing ODBC driver is said, not asked about (a refused
+  # question failed the sync, and so every window launch); sync.ps1 passes whether its input is redirected.
+  $odbcProbe = Join-Path $t 'odbc-probe.ps1'
+  [System.IO.File]::WriteAllText($odbcProbe, "param([string]`$Root)`n`$ErrorActionPreference = 'Continue'`n`$env:OS = 'Windows_NT'`n. (Join-Path `$Root 'lib/common.ps1')`n`$script:CoopBundledOdbc = [pscustomobject]@{ Version = '18.4' }`nfunction Get-CoopFabricSqlRuntimeStatus { return [pscustomobject]@{ state = 'driver_missing' } }`nWrite-Output ('redirected=' + [Console]::IsInputRedirected + ' asked=' + (Ensure-CoopFabricOdbcDriver `$true `$false) + ' auto=' + (Ensure-CoopFabricOdbcDriver `$true ([Console]::IsInputRedirected)))`n", $utf8)
+  $probeOut = Join-Path $t 'odbc-probe.out'
+  $in = Join-Path $t 'launch.in'
+  [System.IO.File]::WriteAllText($in, '')
+  $p = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $odbcProbe + '"'), ('"' + $root + '"')) -WorkingDirectory $home2 -PassThru -NoNewWindow -RedirectStandardInput $in -RedirectStandardOutput $probeOut -RedirectStandardError (Join-Path $t 'odbc-probe.err')
+  $null = $p.Handle
+  $p.WaitForExit()
+  $probeText = [System.IO.File]::ReadAllText($probeOut)
+  $syncSrc = [System.IO.File]::ReadAllText((Join-Path $root 'scripts\sync.ps1'))
+  if ($probeText -notmatch 'redirected=True asked=False auto=True') { Ko "the ODBC check with no keyboard: $probeText" ([System.IO.File]::ReadAllText((Join-Path $t 'odbc-probe.err'))) }
+  elseif ($syncSrc -notmatch 'Ensure-CoopFabricOdbcDriver \$true \(\[Console\]::IsInputRedirected\)') { Ko 'scripts/sync.ps1 still asks about a missing ODBC driver with its input redirected' }
+  else { Ok 'with its input redirected the sync says a missing ODBC driver waits for the installer instead of refusing a question it cannot ask (the window''s launch no longer fails on it)' }
 
   # E5. a tool in use and behind its pin: skipped, reported busy, retried later.
   Remove-Item -LiteralPath $record -Force

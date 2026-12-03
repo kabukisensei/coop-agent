@@ -339,7 +339,29 @@ function Get-CoopBundledSetupDoneStamp {
   if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return '' }
   try { return ([System.IO.File]::ReadAllText($marker)).Trim() } catch { return '' }
 }
-# Both checks below ask Pi's version through Get-CoopLaunchPiVersion: `pi --version`
+# The setup has two halves with their own records: the version's refresh of the
+# extensions, settings, MCP config, standards and skills (scripts\sync.ps1, which
+# install.ps1 runs as a child too), recorded in desktop\window-sync-version as
+# the version it last finished for, and the tool pins, recorded in the setup
+# marker's hash by install.ps1 or by a finished background follow (below). The
+# marker names the package only once both are there; it is written by the
+# install and update paths after a sync ran, and by the worker only when the
+# sync already ran for this version (a terminal-first follow never stands in
+# for the window's refresh), so the window's launch runs the sync once per
+# version, not on every launch while a worker is still behind.
+function Get-CoopBundledSyncMarker { return (Join-Path (Get-CoopProfileDir) 'desktop\window-sync-version') }
+function Get-CoopBundledSyncDoneVersion {
+  $marker = Get-CoopBundledSyncMarker
+  if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return '' }
+  try { return ([System.IO.File]::ReadAllText($marker)).Trim() } catch { return '' }
+}
+function Set-CoopBundledSyncDone {
+  if (-not $script:CoopBundledRuntime) { return }
+  $marker = Get-CoopBundledSyncMarker
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $marker) | Out-Null
+  [System.IO.File]::WriteAllText($marker, [string]$script:CoopVersion)
+}
+# The checks below ask Pi's version through Get-CoopLaunchPiVersion: `pi --version`
 # costs about a second, and a launch asks it once (Reset-CoopLaunchPiVersion after
 # anything that can move Pi).
 # Something of this package has not reached this account: a new version (sync
@@ -349,18 +371,47 @@ function Test-CoopBundledSetupPending {
   if (Test-CoopExtensionsLockPending -AgentDir (Get-CoopPiAgentDir) -PiVersion (Get-CoopLaunchPiVersion)) { return $true }
   return ((Get-CoopBundledSetupDoneStamp) -ne (Get-CoopBundledSetupStamp))
 }
+# The version's refresh (sync.ps1) has not finished for this account: never for
+# this version, or the extension tree does not carry the package's lock yet.
+function Test-CoopBundledSyncPending {
+  if (-not $script:CoopBundledRuntime) { return $false }
+  if (Test-CoopExtensionsLockPending -AgentDir (Get-CoopPiAgentDir) -PiVersion (Get-CoopLaunchPiVersion)) { return $true }
+  return ((Get-CoopBundledSyncDoneVersion) -ne [string]$script:CoopVersion)
+}
 # The tool pins this package carries differ from the ones last installed for
 # this account (or nothing was ever installed): the full setup is needed, not
 # only a sync. A background follow that finished for this package (below) counts
 # as installed: the window's next launch and `coop update` then refresh the
-# extensions and settings only.
+# extensions and settings only. The extension lock is the sync's, not a tool pin
+# (Test-CoopBundledSyncPending): a tree behind the lock never costs a reinstall.
 function Test-CoopBundledToolsPending {
   if (-not $script:CoopBundledRuntime) { return $false }
-  if (Test-CoopExtensionsLockPending -AgentDir (Get-CoopPiAgentDir) -PiVersion (Get-CoopLaunchPiVersion)) { return $true }
   $tools = Get-CoopBundledToolsHash
   if (-not $tools) { return $true }
   if ((Get-CoopBundledSetupDoneStamp).EndsWith('+' + $tools)) { return $false }
   return (-not (Test-CoopToolsFollowDone))
+}
+# What the window's launch does for this account before it opens (Invoke-CoopDesktop):
+#   install  nothing recorded for this account, or new tool pins where no
+#            background follow runs (a per-account package, COOP_NO_TOOLS_FOLLOW):
+#            the full setup, minutes
+#   sync     the version's refresh, once per version (ToolsPending says whether
+#            the tools then follow in the background)
+#   none     nothing to do before the window; when both halves are there and the
+#            marker is still the old one (the follow finished after the window's
+#            refresh), the marker is written here
+# @{ Action; ToolsPending; ToolsFollow }.
+function Resolve-CoopBundledSetupAction {
+  $toolsPending = $false; $toolsFollow = $false
+  $action = 'none'
+  if (Test-CoopBundledSetupPending) {
+    $toolsPending = Test-CoopBundledToolsPending
+    $toolsFollow = $toolsPending -and [bool](Get-CoopBundledSetupDoneStamp) -and (Test-CoopMachineInstall) -and ($env:COOP_NO_TOOLS_FOLLOW -ne '1')
+    if ($toolsPending -and -not $toolsFollow) { $action = 'install' }
+    elseif (Test-CoopBundledSyncPending) { $action = 'sync' }
+    elseif (-not $toolsPending) { Set-CoopBundledSetupDone }
+  }
+  return [pscustomobject]@{ Action = $action; ToolsPending = $toolsPending; ToolsFollow = $toolsFollow }
 }
 # The Python tools this package pins that this account does not have as pinned
 # (#478): not installed, another version, or (the coop tools) an environment
@@ -397,12 +448,15 @@ function Get-CoopDriftedPythonTools {
   }
   return @($out)
 }
-# Record that this package (version and manifest) finished its setup on this profile.
+# Record that this package (version and manifest) finished its setup on this
+# profile: its tools are at the pins and its sync ran (every caller ran install.ps1
+# or sync.ps1 to the end, or found both recorded), so the sync record is written too.
 function Set-CoopBundledSetupDone {
   if (-not $script:CoopBundledRuntime) { return }
   $marker = Get-CoopBundledSetupMarker
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $marker) | Out-Null
   [System.IO.File]::WriteAllText($marker, (Get-CoopBundledSetupStamp))
+  Set-CoopBundledSyncDone
 }
 
 # --- This account's tools follow the package (F3; the dev VM, 2026-12-02) ------
@@ -427,8 +481,9 @@ function Set-CoopBundledSetupDone {
 # per-account tools on a machine install (the package carries them in its
 # bundled npm prefix, D1d; the update task replaces them with the package, and a
 # standard user could not write there), and the extension tree with the
-# settings is the sync's (the window's version refresh, `coop update`): none of
-# them is touched here. Nothing happens on a developer clone, a per-account
+# settings is the sync's (the window's version refresh, once per version, or
+# `coop update`): none of them is touched here, and a finished follow never
+# stands in for that refresh (Resolve-CoopBundledSetupAction). Nothing happens on a developer clone, a per-account
 # package or a copy, and nothing while nothing was ever recorded for the account
 # (the window's first launch runs the full setup; a second run of the same work
 # would be waste). COOP_NO_TOOLS_FOLLOW=1 decides and starts nothing (the test
@@ -903,8 +958,8 @@ function Invoke-CoopToolsFollowConverge {
 }
 # One worker run (scripts\tools-follow.ps1 -Run): under the profile's mutex,
 # record running with this pid, converge, record the outcome; on a clean outcome,
-# when the extension tree already carries the package's lock, the setup marker
-# too (the account then matches the package: no refresh pending). Returns the
+# when this version's sync already ran for the account, the setup marker too
+# (the account then matches the package: nothing pending). Returns the
 # result: 'clone', 'current', 'running' (another worker holds the mutex or is
 # alive), 'ok', 'failed' or 'busy'.
 function Invoke-CoopToolsFollowRun {
@@ -947,8 +1002,11 @@ function Invoke-CoopToolsFollowRunLocked([string]$want) {
   $record['finished'] = (Get-Date).ToString('o')
   Write-CoopToolsFollowState $record
   if ($result -eq 'ok') {
+    # The tools are the marker's one half; the version's sync (the window's
+    # launch, coop update) is the other, and the marker is written by whichever
+    # finishes second (Resolve-CoopBundledSetupAction when it is the sync).
     Reset-CoopLaunchPiVersion
-    if (-not (Test-CoopExtensionsLockPending -AgentDir (Get-CoopPiAgentDir) -PiVersion (Get-CoopLaunchPiVersion))) { Set-CoopBundledSetupDone }
+    if (-not (Test-CoopBundledSyncPending)) { Set-CoopBundledSetupDone }
   }
   Write-CoopToolsFollowLog "finished: $result ($($rows.Count) component(s), $($pending.Count) behind)"
   return $result

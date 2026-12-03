@@ -28,15 +28,26 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   own MCP server, a `data_doc` scan) is left as it is when it is already at its
   pin, and skipped and reported busy when it is behind; one failure stops
   nothing else; a failed or busy run is tried again at a launch after an hour,
-  doubling per attempt up to a day; a clean run with the extension lock already
-  applied also records the setup as done. Pi and the Power BI/Fabric authoring
+  doubling per attempt up to a day; a clean run records the setup as done once
+  this version's refresh of the extensions and settings has also run for the
+  account (the window's launch or `coop update`; a new record,
+  `~/.coop/desktop/window-sync-version`, says which version it last ran for).
+  Pi and the Power BI/Fabric authoring
   npm tools (both in the package's bundled npm prefix, replaced with the package)
   and the extension tree (the sync's) are
   not touched; nothing runs for an account the window's first launch has not
   set up yet (that setup installs everything once), nor on a developer clone.
   The window's launch after an upgrade now refreshes the extensions and
-  settings in seconds and leaves the tools to the worker instead of running the
-  full setup before the window. `coop update --check` and the "older than
+  settings in seconds, once per version (not again on every launch while a
+  worker is still behind, and never skipped because a terminal launch's worker
+  finished first), skips the Fabric runtime convergence the worker does, says a
+  missing ODBC driver waits for the installer instead of refusing a question it
+  cannot ask with no keyboard, and leaves the tools to the worker instead of
+  running the full setup before the window; an extension tree behind the lock
+  is refreshed by the sync, never counted as new tool pins. One claimant or
+  worker runs at a time per account (a named mutex), and a launch moments after
+  another reads the fresh claim as a worker starting, not as a failure.
+  `coop update --check` and the "older than
   manifest" rows of `coop doctor` say when coop will do it by itself and that
   `coop update` does it now. `COOP_NO_TOOLS_FOLLOW=1` (the test runners) decides
   and starts nothing.

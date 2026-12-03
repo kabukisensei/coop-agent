@@ -92,9 +92,12 @@ if ($settingsPy) {
 }
 
 # --- 4. Managed Fabric Python runtime ----------------------------------------
-# Repair an existing Fabric environment, but never install Fabric itself.
+# Repair an existing Fabric environment, but never install Fabric itself. With
+# no keyboard (the window's launch runs this with its input redirected) a missing
+# ODBC driver is said, not asked about: the installer's elevated step installs
+# it, and a refused question here would fail every window launch.
 if ($env:COOP_SKIP_FABRIC_SYNC -ne '1' -and ($env:COOP_FABRIC_PYTHON -or (Get-CoopVenvPythonPath $script:CoopFabricCliPackage))) {
-  if ((Sync-CoopFabricPythonPackages) -and (Ensure-CoopFabricOdbcDriver $true)) {
+  if ((Sync-CoopFabricPythonPackages) -and (Ensure-CoopFabricOdbcDriver $true ([Console]::IsInputRedirected))) {
     $sqlStatus = Get-CoopFabricSqlRuntimeStatus
     if ($sqlStatus.state -eq 'ready') { Coop-Ok 'Fabric SQL Python runtime ready (pyodbc + ODBC Driver 18+)' }
     elseif ($sqlStatus.state -eq 'driver_missing') { Coop-Ok 'Fabric SQL Python packages converged (ODBC Driver 18+ remains operator-managed)' }
