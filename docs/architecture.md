@@ -459,7 +459,7 @@ internal and not listed. The ones a person, a sandbox or a test fixture may set:
 | `COOP_SKIP_AZ=1` | Skip the Azure CLI tenant and token step at launch and in doctor. |
 | `COOP_SKIP_EXT_CHECK=1` | Skip the extension-tree preflight before Pi starts. |
 | `COOP_NO_TOOLS_FOLLOW=1` | On a machine install, a launch neither decides nor starts the background update of this account's tools (the test runners set it; `coop update` still does the work). |
-| `COOP_SKIP_FABRIC_SYNC=1` | `coop sync` leaves the Fabric Python runtime alone (install and update set it for their sync child). |
+| `COOP_SKIP_FABRIC_SYNC=1` | `coop sync` leaves the Fabric Python runtime alone (install and update set it for their sync child, and the window's upgrade sync in `bin/coop.ps1` when the tools follow in the background). |
 | `COOP_ALLOW_UNPINNED_PI=1` | Let a maintainer's `--edge` Pi launch instead of stopping at the pin check. |
 | `COOP_PIP_ONLINE=1` | Let a pinned pipx install read the index instead of the bundled wheels only. |
 | `COOP_CLIENT_PLATFORM=fabric\|azure_sql\|both` | Answer the client platform question without a prompt (`coop install --platform` sets it). |
