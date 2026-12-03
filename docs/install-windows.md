@@ -224,7 +224,10 @@ sign-ins under its user folder (`%USERPROFILE%\.coop`).
    coop-sql-source-control 1.0.12") with how long each has run, and the
    console's last lines; it closes when the coop window opens, and closing it
    early does not stop the setup. A new version's first launch shows the same
-   window while it refreshes the extensions. If no window opens, a message
+   window for the seconds it takes to refresh the extensions and settings; when
+   the new version pins newer tools, the window opens and the tools are updated
+   in the background (one notice says so, the next launch says how it went; a
+   terminal `coop` does the same). If no window opens, a message
    shows the console's last lines and names the launch log
    (`%USERPROFILE%\.coop\desktop\launch.log`). After that the console only
    shows coop's launch checks and closes on its own.
@@ -234,7 +237,8 @@ With the terminal coop from steps 1 to 5 as well, the window shares your
 "coop (terminal)" icon with the terminal install, and uses its own bundled copy
 of coop.
 Keep both at the same release: `coop update` for the terminal; the window
-updates itself. To remove the window, use **Add or remove programs** and pick
+updates itself, and each account's tools follow it at the next launch. To
+remove the window, use **Add or remove programs** and pick
 **coop** (an administrator confirms); every account's settings under `~/.coop`
 stay, and so do a terminal install's `coop` command and "coop (terminal)" icon.
 

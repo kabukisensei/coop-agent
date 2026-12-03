@@ -66,6 +66,9 @@ if (Test-CoopMachineInstall) {
       $note = if (Test-CoopVersionNewer $newest ([string]$script:CoopVersion)) { ' (newer: the update task installs it once coop is closed in every account)' } else { '' }
       Write-Output ('  {0,-32} {1}' -f 'newest release', "$newest$note")
     }
+    # This account's tools against the package's pins: what coop does by itself
+    # (a launch converges them in the background) and what `coop update` does now.
+    Write-Output ('  {0,-32} {1}' -f 'this account''s tools', (Get-CoopToolsFollowCheckLine))
     exit 0
   }
   Coop-Info (Get-CoopMachineUpdateSummary)

@@ -30,6 +30,9 @@ export COOP_ROOT="$ROOT"
 # The Daily lineage refresh is on by default: no launch fixture may leave a
 # waiter behind (the docs-refresh fixtures clear this to test it).
 export COOP_NO_DOCS_REFRESH=1
+# On a machine install a launch starts the worker that brings the account's tools
+# to the package's pins: no launch fixture may start one.
+export COOP_NO_TOOLS_FOLLOW=1
 # Launches sign in to Azure automatically (H2). No test may reach a runner's or a
 # developer's real Azure CLI; the sign-in fixtures opt back in with a fake az.
 export COOP_SKIP_AZ=1

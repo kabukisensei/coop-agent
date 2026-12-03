@@ -5,6 +5,62 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **After the update task installs a new version, each account's tools follow it
+  by themselves.** The "coop update" task installs the window package for every
+  account and touches nothing under any `~/.coop`, while the pipx tools and the
+  Microsoft Fabric CLI with its runtime libraries live per account; until now only the window's first launch
+  of a version (the full setup, minutes before the window opened) or a `coop
+  update` by hand brought them to the new pins, so an account that let the task
+  run and used the terminal stayed on the old tools (the dev VM, 2026-12-02:
+  coop-data-doc 1.6.4 and coop-schema-compare 0.1.16 under a 0.46.0 package
+  pinning 1.6.6 and 0.1.18, until a second `coop update`). Now every launch on a
+  machine install, the window and the terminal, compares the account's setup
+  marker (version plus manifest hash) and a small record
+  (`~/.coop/desktop/tools-follow.json`) with the package in a few milliseconds,
+  and when the account is behind says so once ("Updating this account's coop
+  tools to match coop 0.46.0 in the background (...)") and, once Pi or the
+  window is started, starts one detached worker (`scripts/tools-follow.ps1`,
+  the built-in PowerShell, hidden, below normal priority) that runs the same
+  convergence functions `coop install` and `coop update` run, one tool at a
+  time, to the manifest's exact pins (a tool at its pin is an offline no-op);
+  the next launch says how it went. The tools are judged by the manifest hash
+  alone: a release that moved no pin (most of them) leaves them current under
+  the new version, so only the extensions and settings are refreshed, no worker
+  starts, and `coop update --check` and `coop update` agree. A tool a running process holds (the window's
+  own MCP server, a `data_doc` scan) is left as it is when it and the libraries
+  in its environment (pyodbc; fabric-cicd and pyodbc for the Fabric CLI) are at their
+  pins, and skipped and reported busy when any is behind; one failure stops
+  nothing else; a failed or busy run is tried again at a launch after an hour,
+  doubling per attempt up to a day; a clean run records the setup as done once
+  this version's refresh of the extensions and settings has also run for the
+  account (the window's launch or `coop update`; a new record,
+  `~/.coop/desktop/window-sync-version`, says which version it last ran for).
+  Pi and the Power BI/Fabric authoring
+  npm tools (both in the package's bundled npm prefix, replaced with the package)
+  and the extension tree (the sync's) are
+  not touched; nothing runs for an account the window's first launch has not
+  set up yet (that setup installs everything once; the worker run by hand there
+  says so and writes nothing), nor on a developer clone. A record for other
+  tool pins is removed whenever the setup marker is written, so an old "ok"
+  never passes for the tools of the day after a downgrade or a `coop update`
+  by hand; a hand-edited or corrupt record never stops a launch or a worker.
+  The window's launch after an upgrade now refreshes the extensions and
+  settings in seconds, once per version (not again on every launch while a
+  worker is still behind, and never skipped because a terminal launch's worker
+  finished first), skips the Fabric runtime convergence the worker does, says a
+  missing ODBC driver waits for the installer instead of refusing a question it
+  cannot ask with no keyboard, and leaves the tools to the worker instead of
+  running the full setup before the window; an extension tree behind the lock
+  is refreshed by the sync, never counted as new tool pins. One claimant or
+  worker runs at a time per account (a named mutex), and a launch moments after
+  another reads the fresh claim as a worker starting, not as a failure.
+  `coop update --check` and the "older than
+  manifest" rows of `coop doctor` for the account's own tools say when coop will
+  do it by itself and that `coop update` does it now (the npm tools' rows do
+  not: those are the package's). `COOP_NO_TOOLS_FOLLOW=1` (the test runners)
+  decides and starts nothing.
+
 ## [0.46.0] — 2026-12-02
 
 ### Added
