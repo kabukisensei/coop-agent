@@ -375,7 +375,11 @@ show all of it. Task logs stay in the repository.
    (`~/.coop/desktop/window-setup-version`, the package version plus the
    manifest hash) and the record `~/.coop/desktop/tools-follow.json` with the
    package (`Get-CoopToolsFollowDecision`, pure: clone, first-run, current,
-   running, wait, due), and when the account is behind says so once and starts
+   running, wait, due). The tools are judged by the manifest hash alone
+   (`Get-CoopStampToolsKey`; the record carries it as `tools`): a release that
+   moved no pin leaves them current under the new version, so only the sync is
+   pending, no worker starts, and `coop update --check` agrees with `coop
+   update`. When the account is behind the launch says so once and starts
    `scripts/tools-follow.ps1 -Run` detached in the built-in PowerShell, hidden
    and below normal priority. The worker (`Invoke-CoopToolsFollowRun`) runs the
    fleet plan's pipx tools and the Fabric CLI with its runtime libraries
@@ -390,8 +394,12 @@ show all of it. Task logs stay in the repository.
    or busy run is retried at a launch after an hour, doubling per attempt up to
    a day. Pi and the npm authoring tools (the package's bundled npm prefix,
    D1d) and the extension tree (the sync's) are not touched; an account with
-   nothing recorded gets the window's full first-launch setup instead; a
-   developer clone does nothing. The window's launch on an upgrade
+   nothing recorded gets the window's full first-launch setup instead (a worker
+   run by hand there says first-run and writes nothing); a
+   developer clone does nothing. Whatever writes the setup marker
+   (`Set-CoopBundledSetupDone`: install, update, the window's sync, the worker)
+   removes a record for other tool pins, so an old "ok" never passes for the
+   tools of the day after a downgrade or a `coop update` by hand. The window's launch on an upgrade
    (`Resolve-CoopBundledSetupAction`) runs the sync once per version, in
    seconds, skipping the Fabric runtime convergence when the worker does it,
    and leaves the tools to the worker instead of running the full setup before

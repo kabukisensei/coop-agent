@@ -12,7 +12,10 @@
 # its pin is an offline no-op; exact pins only), records
 # <profile>\desktop\tools-follow.json and appends to
 # <profile>\logs\tools-follow.log; the next launch tells the outcome. Running it
-# by hand is harmless: `coop update` does the same work with a console.
+# by hand is harmless: `coop update` does the same work with a console, and on
+# an account the window's first launch has not set up yet it does nothing and
+# says first-run (that launch installs everything once; a record from here would
+# make it take a sync for that setup).
 #
 # Loads lib/common.ps1 and nothing else: scripts\auto-update.ps1 is standalone
 # and its Get-CoopFileSha256 (Get-FileHash, which a Windows PowerShell 5.1 that

@@ -24,9 +24,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the built-in PowerShell, hidden, below normal priority) that runs the same
   convergence functions `coop install` and `coop update` run, one tool at a
   time, to the manifest's exact pins (a tool at its pin is an offline no-op);
-  the next launch says how it went. A tool a running process holds (the window's
-  own MCP server, a `data_doc` scan) is left as it is when it is already at its
-  pin, and skipped and reported busy when it is behind; one failure stops
+  the next launch says how it went. The tools are judged by the manifest hash
+  alone: a release that moved no pin (most of them) leaves them current under
+  the new version, so only the extensions and settings are refreshed, no worker
+  starts, and `coop update --check` and `coop update` agree. A tool a running process holds (the window's
+  own MCP server, a `data_doc` scan) is left as it is when it and the libraries
+  in its environment (pyodbc; fabric-cicd and pyodbc for the Fabric CLI) are at their
+  pins, and skipped and reported busy when any is behind; one failure stops
   nothing else; a failed or busy run is tried again at a launch after an hour,
   doubling per attempt up to a day; a clean run records the setup as done once
   this version's refresh of the extensions and settings has also run for the
@@ -36,7 +40,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   npm tools (both in the package's bundled npm prefix, replaced with the package)
   and the extension tree (the sync's) are
   not touched; nothing runs for an account the window's first launch has not
-  set up yet (that setup installs everything once), nor on a developer clone.
+  set up yet (that setup installs everything once; the worker run by hand there
+  says so and writes nothing), nor on a developer clone. A record for other
+  tool pins is removed whenever the setup marker is written, so an old "ok"
+  never passes for the tools of the day after a downgrade or a `coop update`
+  by hand; a hand-edited or corrupt record never stops a launch or a worker.
   The window's launch after an upgrade now refreshes the extensions and
   settings in seconds, once per version (not again on every launch while a
   worker is still behind, and never skipped because a terminal launch's worker
