@@ -1445,8 +1445,35 @@ function Invoke-CoopDesktop {
   $env:COOP_DESKTOP_DATA = $dataDir
   if ($token) { $env:COOP_FABRIC_MCP_TOKEN = $token }
   try {
-    if ($exeArgs.Count) { Start-Process -FilePath $exe -ArgumentList $exeArgs -WorkingDirectory $cwd -ErrorAction Stop | Out-Null }
-    else { Start-Process -FilePath $exe -WorkingDirectory $cwd -ErrorAction Stop | Out-Null }
+    if ($env:OS -eq 'Windows_NT') {
+      # A GUI process. It does not stay attached to this console; this process
+      # exits 0 below once the start has succeeded, which is what closes the
+      # shortcut's window. A failure still exits 1, so the shortcut can pause.
+      if ($exeArgs.Count) { Start-Process -FilePath $exe -ArgumentList $exeArgs -WorkingDirectory $cwd -ErrorAction Stop | Out-Null }
+      else { Start-Process -FilePath $exe -WorkingDirectory $cwd -ErrorAction Stop | Out-Null }
+    } else {
+      # Start-Process returns at once but leaves the window in this terminal's
+      # session, so closing the terminal delivers SIGHUP and kills it. Node's
+      # detached spawn calls setsid (macOS has no setsid binary). Stdin is
+      # /dev/null; stdout and stderr append to the launch log. The helper exits
+      # 0 only after the process has actually started.
+      $launchLog = $env:COOP_BOOT_LOG
+      if (-not $launchLog) { $launchLog = Join-Path (Get-CoopDesktopDir) 'launch.log' }
+      $logParent = Split-Path -Parent $launchLog
+      if ($logParent) { New-Item -ItemType Directory -Force -Path $logParent -ErrorAction SilentlyContinue | Out-Null }
+      $env:COOP_WINDOW_LOG = $launchLog
+      $detach = Join-Path $script:CoopRoot 'desktop\lib\detach-window.mjs'
+      $detachArgs = @($detach, $exe)
+      if (-not $appExe) { $detachArgs += (Join-Path $script:CoopRoot 'desktop') }
+      $detachOut = & $nodeCmd.Source @detachArgs 2>&1
+      $detachRc = $LASTEXITCODE
+      if ($detachRc -ne 0) {
+        $detachMsg = (@($detachOut | ForEach-Object { "$_" }) | Where-Object { $_.Trim() }) -join ' '
+        $detachMsg = $detachMsg.Trim()
+        if (-not $detachMsg) { $detachMsg = "exit $detachRc" }
+        Coop-Die "could not open the coop window: $detachMsg"
+      }
+    }
     Coop-Ok "opened the coop window on $cwd"
   } catch {
     Coop-Die "could not open the coop window: $($_.Exception.Message)"
@@ -1455,10 +1482,17 @@ function Invoke-CoopDesktop {
     Remove-Item Env:COOP_DESKTOP_DATA -ErrorAction SilentlyContinue
     Remove-Item Env:COOP_FABRIC_MCP_TOKEN -ErrorAction SilentlyContinue
     Remove-Item Env:COOP_FIRST_RUN -ErrorAction SilentlyContinue
+    Remove-Item Env:COOP_WINDOW_LOG -ErrorAction SilentlyContinue
   }
   # The Daily lineage refresh (on by default): scheduled now the window is
   # open, once the token and the launch spec have left this environment.
+  # Already its own hidden process, so this console can exit.
   [void](Start-CoopDocsRefreshAtLaunch)
+  # Explicit exit 0: both Windows PowerShell 5.1 and pwsh then report success.
+  # A script that merely ends can keep an earlier native command's code, and
+  # the shortcut would treat that as a failed launch and wait for Enter.
+  # Failures above already called Coop-Die (exit 1).
+  exit 0
 }
 
 # --- coop web (retired) --------------------------------------------------------

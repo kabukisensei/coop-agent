@@ -146,6 +146,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   stance on, and `/quiz` asks you 3 to 5 questions about a change before you accept it.
   All three are read-only and stay on the model coop is signed in to.
 
+### Fixed
+- **The launcher console closes once the coop window is open.** On Windows the
+  desktop shortcut's console exits after the window starts, and a failed launch
+  still waits for Enter. Signing in to Windows no longer waits 3 seconds after
+  the window has opened; a failed sign-in still waits 30 seconds. On macOS and
+  Linux, `coop desktop` starts the window in its own session and returns to the
+  prompt, so closing the terminal does not close the window. The terminal agent
+  and Open in terminal stay in the foreground.
+
 ### Changed
 - **`/spec-first` asks for the brief and fixes "done" up front.** It asks about audience,
   scope and the finish line when the request leaves them open, and the spec gains a
