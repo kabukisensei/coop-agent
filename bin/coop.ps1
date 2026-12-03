@@ -1376,9 +1376,9 @@ function Invoke-CoopDesktop {
     # rather than do it here, before the window, and again there.
     $priorSkipFabricSync = $env:COOP_SKIP_FABRIC_SYNC
     if ($toolsPending) { $env:COOP_SKIP_FABRIC_SYNC = '1' }
-    try { $setupRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\sync.ps1') }
-    finally { if ($null -eq $priorSkipFabricSync) { Remove-Item Env:COOP_SKIP_FABRIC_SYNC -ErrorAction SilentlyContinue } else { $env:COOP_SKIP_FABRIC_SYNC = $priorSkipFabricSync } }
+    $setupRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\sync.ps1')
     Reset-CoopLaunchPiVersion
+    if ($null -eq $priorSkipFabricSync) { Remove-Item Env:COOP_SKIP_FABRIC_SYNC -ErrorAction SilentlyContinue } else { $env:COOP_SKIP_FABRIC_SYNC = $priorSkipFabricSync }
     if ($setupRc -ne 0) {
       Coop-Warn ('the refresh did not finish (the lines above say why; they are also in ' + (Join-Path (Get-CoopProfileDir) 'desktop\launch.log') + '). The window opens anyway; the next launch tries again, or run: coop doctor')
     } elseif (-not (Test-CoopBundledToolsPending)) {
