@@ -98,6 +98,28 @@ try {
   if (Get-ChildItem -LiteralPath (Split-Path -Parent $recFile) -Filter '*.tmp-*') { $bad += 'a temp file was left beside the record' }
   if ($bad.Count) { Ko 'the record is wrong' ($bad -join "`n") }
   else { Ok 'a corrupt, foreign or incomplete record reads as none; a written record reads back whole, with no temp file left' }
+  # A time read from the record: only a UTC one is converted to local; a local or a zone-less one
+  # (Unspecified kind, as ConvertFrom-Json or a parsed string without a zone hand over) is taken
+  # as local. .NET's ToLocalTime shifts an Unspecified value as if it were UTC (an 8 hour error on
+  # the UTC-8 dev VM). The runner runs this fixture under several TZ values.
+  $tenUtc = [datetime]::SpecifyKind([datetime]'2026-12-02T10:00:00', [System.DateTimeKind]::Utc)
+  $tenUtcLocal = $tenUtc.ToLocalTime().ToString('HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+  $tenLocal = [datetime]::SpecifyKind([datetime]'2026-12-02T10:00:00', [System.DateTimeKind]::Local)
+  $offsetLocal = ([datetime]::Parse('2026-12-02T10:00:00-08:00', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)).ToString('HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+  $times = @(
+    @{ Label = 'a zone-less string';            Value = '2026-12-02T10:00:00';                 Want = '10:00' },
+    @{ Label = 'an Unspecified-kind DateTime';  Value = [datetime]'2026-12-02T10:00:00';       Want = '10:00' },
+    @{ Label = 'a Local-kind DateTime';         Value = $tenLocal;                             Want = '10:00' },
+    @{ Label = 'the product''s own string';     Value = $tenLocal.ToString('o');               Want = '10:00' },
+    @{ Label = 'a UTC-kind DateTime';           Value = $tenUtc;                               Want = $tenUtcLocal },
+    @{ Label = 'a Z string';                    Value = '2026-12-02T10:00:00Z';                Want = $tenUtcLocal },
+    @{ Label = 'a string with an offset';       Value = '2026-12-02T10:00:00-08:00';           Want = $offsetLocal },
+    @{ Label = 'an empty string';               Value = '';                                    Want = '?' },
+    @{ Label = 'garbage';                       Value = 'yesterday-ish';                       Want = '?' })
+  $bad = @()
+  foreach ($c in $times) { $got = Format-CoopToolsFollowClock $c.Value; if ($got -ne $c.Want) { $bad += "$($c.Label): '$got' (want '$($c.Want)')" } }
+  if ($bad.Count) { Ko "a record time is read wrong (TZ=$env:TZ, local offset $([System.TimeZoneInfo]::Local.BaseUtcOffset))" ($bad -join "`n") }
+  else { Ok "a record time: local and zone-less values are taken as local, only UTC is converted (TZ=$env:TZ, local offset $([System.TimeZoneInfo]::Local.BaseUtcOffset))" }
 
   # --- C. the notice texts -----------------------------------------------------------------
   $failedState = & $mk 'failed' 10 1 20

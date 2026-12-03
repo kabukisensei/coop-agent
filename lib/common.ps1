@@ -468,13 +468,21 @@ function Write-CoopToolsFollowState($State, [string]$File = '') {
   catch { [System.IO.File]::WriteAllText($File, $json, $utf8); Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
 }
 # A time from the record as a local DateTime (pwsh 7's ConvertFrom-Json hands a
-# DateTime, Windows PowerShell 5.1 the ISO string), or $null.
+# DateTime, Windows PowerShell 5.1 the ISO string), or $null. Only a UTC value is
+# converted: a Local one is local already and a zone-less one (Unspecified kind)
+# is taken as local, where .NET's ToLocalTime would shift it as if it were UTC
+# (the product writes its own zone, so this guards other writers and the tests).
 function ConvertTo-CoopToolsFollowTime($Value) {
   if ($null -eq $Value) { return $null }
-  if ($Value -is [datetime]) { return $Value.ToLocalTime() }
-  $s = [string]$Value
-  if (-not $s) { return $null }
-  try { return ([datetime]::Parse($s, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)).ToLocalTime() } catch { return $null }
+  $t = $null
+  if ($Value -is [datetime]) { $t = $Value }
+  else {
+    $s = [string]$Value
+    if (-not $s) { return $null }
+    try { $t = [datetime]::Parse($s, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind) } catch { return $null }
+  }
+  if ($t.Kind -eq [System.DateTimeKind]::Utc) { return $t.ToLocalTime() }
+  return $t
 }
 function Format-CoopToolsFollowClock($Value) {
   $t = ConvertTo-CoopToolsFollowTime $Value
