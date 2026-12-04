@@ -68,6 +68,7 @@ class FakeDaemon {
     this.requests = []; // { method, tail, auth, body }
     this.streams = []; // every stream connection, in order
     this.streamStatus = 200;
+    this.redirect = ""; // an address: every request with the token is answered 302 to the same path there
     this.respond = () => undefined; // (tail, body) => [status, payload] | "hold" | undefined (the default below)
     this.server = createServer((req, res) => this.#handle(req, res));
   }
@@ -100,6 +101,7 @@ class FakeDaemon {
       const json = (status, payload) => { res.writeHead(status, { "content-type": "application/json; charset=utf-8" }); res.end(JSON.stringify(payload)); tick(); };
       // As the daemon does: the token first, on every route.
       if (record.auth !== `Bearer ${TOKEN}`) return json(401, { error: "Unauthorized" });
+      if (this.redirect) { res.writeHead(302, { location: `${this.redirect}${req.url}` }); res.end(); return tick(); }
       if (record.session !== FIXTURE.sessionId) return json(404, { error: "Session not found" });
       if (req.method === "GET" && record.tail === "stream") {
         if (this.streamStatus !== 200) return json(this.streamStatus, { error: "not now" });
@@ -961,6 +963,95 @@ await check("dialog ids are the session's own: approvals \"x\" and \"x#2\" never
   assert.equal(other.session.dialog(first.id), undefined);
   assert.equal(other.session.answer({ type: "extension_ui_response", id: first.id, confirmed: true }), false);
   assert.equal(daemon.posts().length, 3);
+});
+
+await check("a redirect is never followed, a hello for another session ends the session, and \".\" or \"..\" is never an id in a daemon URL", async ({ daemon, open, connect }) => {
+  // Another server on this computer, where a daemon that answers 302 points the window.
+  const elsewhere = { requests: [] };
+  elsewhere.server = createServer((req, res) => {
+    elsewhere.requests.push({ method: req.method, url: req.url, auth: req.headers.authorization || "" });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end("{\"accepted\":true,\"ok\":true}");
+    tick();
+  });
+  await new Promise((resolve) => elsewhere.server.listen(0, "127.0.0.1", resolve));
+  try {
+    const seen = open();
+    await connect(seen);
+    await until("the dialogs", () => seen.session.openDialogs().length === 4);
+    daemon.redirect = `http://127.0.0.1:${elsewhere.server.address().port}`;
+
+    // A command POST answered 302 fails as a daemon that cannot be reached does. Nothing goes to the other address.
+    assert.deepEqual(await seen.session.request({ type: "prompt", message: "Tidy vSales.sql" }),
+      { id: "d1", type: "response", command: "prompt", success: false, error: "could not reach the coop daemon" });
+    assert.deepEqual(await seen.session.request({ type: "abort" }),
+      { id: "d2", type: "response", command: "abort", success: false, error: "could not reach the coop daemon" });
+    // An answer's POST too: it was not delivered, so its card opens again.
+    assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 1), confirmed: true }), true);
+    await until("the approval to open again", () => seen.session.dialog(dialogId(seen, 5)));
+    assert.deepEqual(notices(seen.events), [["error", "coop did not get your answer, so the question is open again."]]);
+    assert.deepEqual(daemon.posts().map((post) => post.tail), ["turns", "abort", "approvals/apr_plain01"]);
+
+    // The stream answered 302 is a daemon that cannot be reached: tried again, then the session ends.
+    const requests = daemon.requests.length;
+    const moved = open();
+    moved.session.start();
+    await until("the session to give up", () => moved.exits.length);
+    assert.deepEqual(moved.exits, [{ code: null, reason: "could not reach the coop daemon; gave up after 3 tries", stderr: "" }]);
+    assert.deepEqual(daemon.requests.slice(requests).map((request) => [request.method, request.tail]), Array(4).fill(["GET", "stream"]));
+    assert.deepEqual(plain(moved.events), [status("coop-daemon", "Reconnecting to coop...")]);
+
+    // Seven requests were answered 302 and none was followed: the other address was never contacted, so the token never went there.
+    assert.deepEqual(elsewhere.requests, [], "the window followed a redirect away from the daemon's address");
+    daemon.redirect = "";
+
+    // A hello that names another session: the stream is not this window's session, and the session ends.
+    const wrong = open();
+    wrong.session.start();
+    const stream = await until("the stream request", () => daemon.streams[1]);
+    stream.send({ ...FIXTURE.hello, sessionId: "ses_other01" }, FIXTURE.snapshot);
+    await until("the session to stop", () => wrong.exits.length);
+    assert.deepEqual(wrong.errors, ["The coop daemon answered for another session"]);
+    assert.deepEqual(wrong.exits, [{ code: null, reason: "The coop daemon answered for another session", stderr: "" }]);
+    assert.deepEqual(wrong.events, [], "another session's snapshot reached the window");
+    await soon("the stream to close", stream.closed);
+    assert.equal(daemon.streams.length, 2, "the session reconnected to a daemon that answers for another session");
+
+    // "." and ".." are not ids: in a URL they are dropped, and the request would go to another route.
+    for (const sessionId of [".", ".."]) assert.throws(() => new DaemonSession({ baseUrl: daemon.url, token: TOKEN, sessionId }), /needs a session id/);
+    const dots = open();
+    const third = await connect(dots, 0);
+    const approval = (approvalId) => ({ ...FIXTURE.deltas[5].op.approval, approvalId });
+    const question = (questionId) => ({ ...FIXTURE.deltas[8].op.question, questionId });
+    const NO_APPROVAL = "The coop daemon sent an approval with an id the window cannot answer to";
+    const NO_QUESTION = "The coop daemon sent a question with an id the window cannot answer to";
+    third.send(
+      { type: "delta", seq: 3, op: { kind: "approval_requested", approval: approval("..") } },
+      { type: "delta", seq: 4, op: { kind: "approval_requested", approval: approval(".") } },
+      { type: "delta", seq: 5, op: { kind: "question_requested", question: question("..") } },
+      { type: "delta", seq: 6, op: { kind: "question_requested", question: question(".") } },
+      { type: "delta", seq: 7, op: { kind: "approval_requested", approval: approval("...") } }, // three dots is a name like any other
+    );
+    await until("the one card", () => dots.session.openDialogs().length);
+    assert.deepEqual(dots.errors, [NO_APPROVAL, NO_APPROVAL, NO_QUESTION, NO_QUESTION]);
+    assert.deepEqual(dots.session.openDialogs().map((dialog) => showing(dialog.id)), ["#1"]);
+    const posted = daemon.posts().length;
+    assert.equal(dots.session.answer({ type: "extension_ui_response", id: dialogId(dots, 1), confirmed: true }), true);
+    await until("the answer's POST", () => daemon.posts().length > posted);
+    assert.deepEqual(daemon.posts().slice(posted).map((post) => [post.session, post.tail, post.raw]), [[FIXTURE.sessionId, "approvals/...", "{\"approved\":true}"]]);
+    // The same in a snapshot.
+    third.send(
+      { type: "snapshot", snapshot: { ...FIXTURE.snapshot.snapshot, seq: 8, pendingApprovals: [approval("..")], pendingQuestions: [question(".")] } },
+      { type: "delta", seq: 9, op: { kind: "workflow_updated", workflow: { phase: "plan" } } },
+    );
+    await until("the delta after the snapshot", () => dots.events.some((event) => event.statusText === "Planning"));
+    assert.deepEqual(dots.errors.slice(4), [NO_APPROVAL, NO_QUESTION]);
+    assert.deepEqual(dots.session.openDialogs(), []);
+    assert.equal(daemon.posts().length, posted + 1);
+  } finally {
+    elsewhere.server.closeAllConnections();
+    await new Promise((resolve) => elsewhere.server.close(() => resolve()));
+  }
 });
 
 await check("PARITY.md, Daemon mode: each daemon command and every other window command has a row that says what the adapter does", async ({ open, connect }) => {

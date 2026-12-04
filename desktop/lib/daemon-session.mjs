@@ -115,6 +115,10 @@ export class SseParser {
   }
 }
 
+// An id goes into a daemon URL as one path segment. "." and ".." are not one:
+// a URL drops them, and the request would go to another route.
+const DOTS = new Set([".", ".."]);
+
 const oneLine = (value, max) => String(value === undefined || value === null ? "" : value).replace(/\s+/g, " ").trim().slice(0, max);
 
 function toPiMessage(message) {
@@ -220,7 +224,7 @@ export class DaemonSession extends EventEmitter {
   constructor({ baseUrl, token, sessionId, fetchImpl = globalThis.fetch, responseTimeoutMs = 120_000, reconnect = {}, maxEvent = MAX_EVENT } = {}) {
     super();
     if (typeof token !== "string" || !token) throw new Error("The coop daemon needs a token");
-    if (typeof sessionId !== "string" || !sessionId) throw new Error("The coop daemon needs a session id");
+    if (typeof sessionId !== "string" || !sessionId || DOTS.has(sessionId)) throw new Error("The coop daemon needs a session id");
     if (typeof fetchImpl !== "function") throw new Error("This Node has no fetch; the coop window needs Node 20 or later");
     let url;
     try { url = new URL(baseUrl); } catch { throw new Error("The coop daemon's address is not a URL"); }
@@ -506,6 +510,7 @@ export class DaemonSession extends EventEmitter {
 
   #openApproval(approval) {
     if (!approval || typeof approval !== "object" || typeof approval.approvalId !== "string" || !approval.approvalId) return "";
+    if (DOTS.has(approval.approvalId)) { this.emit("protocol-error", "The coop daemon sent an approval with an id the window cannot answer to"); return ""; }
     const key = `approval:${approval.approvalId}`;
     if (!this.asks.has(key)) {
       const { approvable, refusal, fields } = approvalDialog(approval);
@@ -516,6 +521,7 @@ export class DaemonSession extends EventEmitter {
 
   #openQuestion(question) {
     if (!question || typeof question !== "object" || typeof question.questionId !== "string" || !question.questionId) return "";
+    if (DOTS.has(question.questionId)) { this.emit("protocol-error", "The coop daemon sent a question with an id the window cannot answer to"); return ""; }
     const key = `question:${question.questionId}`;
     if (!this.asks.has(key)) {
       const { optionIds, typeIndex, fields } = questionDialog(question);
