@@ -1,0 +1,745 @@
+/**
+ * The coop window's daemon backend (desktop/lib/daemon-session.mjs; the
+ * contract is desktop/PARITY.md, "Daemon mode (experimental)"): the adapter
+ * that makes a coop-next daemon session look like PiSession to the window.
+ * It runs against a real HTTP server on 127.0.0.1 that streams the daemon's
+ * frames as Server-Sent Events and takes its POSTs, with the frames of
+ * tests/fixtures/daemon/session-frames.json. What the adapter emits is read
+ * by the window's own timeline.mjs and dialogs.mjs, unchanged.
+ *
+ * Gate lane: a loopback server on an OS-chosen port, no network, no
+ * Electron, no daemon process. Every wait is for an event; the watchdog only
+ * fails a check whose event never comes.
+ */
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DaemonSession, DAEMON_COMMANDS, UNSUPPORTED } from "../desktop/lib/daemon-session.mjs";
+import { classifyQuestion } from "../desktop/lib/companion-protocol.mjs";
+import { createTimeline, applyEvent, loadMessages } from "../desktop/renderer/timeline.mjs";
+import { parseConfirm, confirmLabels, parseQuestionSelect } from "../desktop/renderer/dialogs.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const FIXTURE = JSON.parse(readFileSync(join(ROOT, "tests", "fixtures", "daemon", "session-frames.json"), "utf8"));
+const TOKEN = "fixture-token";
+const PHRASE = FIXTURE.deltas.find((frame) => frame.op.kind === "approval_requested" && frame.op.approval.decision.requiredPermitPhrase).op.approval.decision.requiredPermitPhrase;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// Everything any check sent to the fake daemon or emitted to the window: the
+// last check reads both for the phrase a production go-ahead is typed with.
+const ALL_REQUESTS = [];
+const ALL_EMITTED = [];
+
+// ---- waiting for events, never for time -----------------------------------------
+
+const bus = new EventEmitter();
+bus.setMaxListeners(0);
+const tick = () => bus.emit("tick");
+
+function until(label, predicate) {
+  return new Promise((resolve, reject) => {
+    const look = () => {
+      let value;
+      try { value = predicate(); } catch (error) { done(); reject(error); return; }
+      if (value) { done(); resolve(value); }
+    };
+    const watchdog = setTimeout(() => { done(); reject(new Error(`never happened: ${label}`)); }, 10_000);
+    const done = () => { clearTimeout(watchdog); bus.off("tick", look); };
+    bus.on("tick", look);
+    look();
+  });
+}
+
+/** A promise that must settle: the watchdog fails the check instead of hanging the run. */
+function soon(label, promise) {
+  let watchdog;
+  const late = new Promise((_, reject) => { watchdog = setTimeout(() => reject(new Error(`never happened: ${label}`)), 10_000); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(watchdog));
+}
+
+// ---- the fake daemon: a real server, scripted by each check ------------------------
+
+class FakeDaemon {
+  constructor() {
+    this.requests = []; // { method, tail, auth, body }
+    this.streams = []; // every stream connection, in order
+    this.streamStatus = 200;
+    this.respond = () => undefined; // (tail, body) => [status, payload] | "hold" | undefined (the default below)
+    this.server = createServer((req, res) => this.#handle(req, res));
+  }
+
+  listen() {
+    return new Promise((resolve) => this.server.listen(0, "127.0.0.1", () => {
+      this.url = `http://127.0.0.1:${this.server.address().port}`;
+      resolve(this);
+    }));
+  }
+
+  close() {
+    this.server.closeAllConnections();
+    return new Promise((resolve) => this.server.close(() => resolve()));
+  }
+
+  posts(tail) {
+    return this.requests.filter((request) => request.method === "POST" && (tail === undefined || request.tail === tail));
+  }
+
+  #handle(req, res) {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const match = /^\/v1\/sessions\/([^/]+)\/(.+)$/.exec(new URL(req.url, this.url).pathname) || [];
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const record = { method: req.method, session: decodeURIComponent(match[1] || ""), tail: match[2] || "", auth: req.headers.authorization || "", raw, body: raw ? JSON.parse(raw) : undefined };
+      this.requests.push(record);
+      ALL_REQUESTS.push(record);
+      const json = (status, payload) => { res.writeHead(status, { "content-type": "application/json; charset=utf-8" }); res.end(JSON.stringify(payload)); tick(); };
+      // As the daemon does: the token first, on every route.
+      if (record.auth !== `Bearer ${TOKEN}`) return json(401, { error: "Unauthorized" });
+      if (record.session !== FIXTURE.sessionId) return json(404, { error: "Session not found" });
+      if (req.method === "GET" && record.tail === "stream") {
+        if (this.streamStatus !== 200) return json(this.streamStatus, { error: "not now" });
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+        res.flushHeaders();
+        const stream = {
+          res,
+          // The response's close: the connection went away (a request's own "close" only says it was read).
+          closed: new Promise((resolve) => res.on("close", resolve)),
+          send: (...frames) => { for (const frame of frames) res.write(`data: ${JSON.stringify(frame)}\n\n`); },
+          raw: (bytes) => res.write(bytes),
+          drop: () => res.destroy(),
+        };
+        this.streams.push(stream);
+        return tick();
+      }
+      const scripted = this.respond(record.tail, record.body);
+      if (scripted === "hold") return tick();
+      if (scripted) return json(scripted[0], scripted[1]);
+      if (record.tail === "turns") return json(200, { accepted: true, duplicate: false, messageId: "msg_new" });
+      if (/^(approvals|questions)\//.test(record.tail)) return json(200, { ok: true });
+      // The daemon has no abort route yet.
+      return json(404, { error: "Route not found" });
+    });
+  }
+}
+
+const DIALOGS = new Set(["select", "confirm", "input", "editor"]);
+/** Events as compared: a status or notice id is a fresh UUID each time, so it is checked and dropped. */
+function plain(events) {
+  return events.map((event) => {
+    if (event.type !== "extension_ui_request" || DIALOGS.has(event.method)) return event;
+    assert.match(event.id, UUID);
+    const { id, ...rest } = event;
+    return rest;
+  });
+}
+
+let passed = 0;
+let failed = 0;
+/** One check: its own fake daemon, and every session it opened is stopped after it. */
+async function check(name, fn) {
+  const daemon = await new FakeDaemon().listen();
+  const sessions = [];
+  const open = (options = {}) => {
+    const calls = [];
+    const fetchImpl = options.fetchImpl || ((url, init) => { calls.push({ url: String(url), method: init.method, body: init.body }); return fetch(url, init); });
+    const session = new DaemonSession({
+      baseUrl: daemon.url, token: options.token === undefined ? TOKEN : options.token, sessionId: options.sessionId || FIXTURE.sessionId,
+      fetchImpl, responseTimeoutMs: 8000, reconnect: { baseMs: 1, maxMs: 4, maxAttempts: 3 },
+    });
+    const seen = { session, calls, events: [], errors: [], exits: [], closed: [], resyncs: [] };
+    session.on("event", (event) => { seen.events.push(event); ALL_EMITTED.push(event); tick(); });
+    session.on("protocol-error", (text) => { seen.errors.push(text); tick(); });
+    session.on("exit", (info) => { seen.exits.push(info); tick(); });
+    session.on("dialog-closed", (info) => { seen.closed.push(info); tick(); });
+    session.on("resync", (info) => { seen.resyncs.push(info); tick(); });
+    sessions.push(session);
+    return seen;
+  };
+  /** Start a session and send it hello, the snapshot and the first `deltas` deltas. */
+  const connect = async (seen, deltas = FIXTURE.deltas.length) => {
+    const at = daemon.streams.length;
+    seen.session.start();
+    const stream = await until("the stream request", () => daemon.streams[at]);
+    stream.send(FIXTURE.hello, FIXTURE.snapshot, ...FIXTURE.deltas.slice(0, deltas));
+    return stream;
+  };
+  try {
+    await fn({ daemon, open, connect });
+    console.log(`  ✓ ${name}`);
+    passed += 1;
+  } catch (error) {
+    console.error(`  ✗ ${name}`);
+    console.error(`    ${String(error && error.stack || error).split("\n").slice(0, 8).join("\n    ")}`);
+    failed += 1;
+  } finally {
+    for (const session of sessions) await session.stop();
+    await daemon.close();
+  }
+}
+
+// ---- what the fixture's frames must become --------------------------------------
+
+const at = (iso) => Date.parse(iso);
+const user = (text, ts) => ({ role: "user", content: [{ type: "text", text }], timestamp: at(ts) });
+const assistant = (text, ts) => ({ role: "assistant", content: [{ type: "text", text }], stopReason: "stop", timestamp: at(ts) });
+const system = (text, ts) => ({ role: "custom", customType: "coop-daemon-system", content: text, display: true, timestamp: at(ts) });
+const said = (message) => [{ type: "message_start", message }, { type: "message_end", message }];
+const status = (statusKey, statusText) => ({ type: "extension_ui_request", method: "setStatus", statusKey, ...(statusText ? { statusText } : {}) });
+const notices = (events) => events.filter((event) => event.method === "notify").map((event) => [event.notifyType, event.message]);
+
+const M1 = user("Tidy vSales.sql", "2026-12-04T09:00:00.000Z");
+const M2 = assistant("I will read the view first. Café ☕ 🐝", "2026-12-04T09:00:02.000Z");
+const M3 = system("The lineage docs are three days old.", "2026-12-04T09:00:03.000Z");
+const M4 = user("Go ahead", "2026-12-04T09:00:10.000Z");
+const M5 = assistant("Here is the plan.\n\n1. Reformat the view.", "2026-12-04T09:00:12.000Z");
+const M6 = assistant("The view is reformatted.", "2026-12-04T09:00:30.000Z");
+
+const PLAIN_APPROVAL = {
+  type: "extension_ui_request", id: "approval:apr_plain01", method: "confirm", title: "coop guardrails",
+  message: [
+    "coop wants to run edit_file (write local).",
+    "Edits a tracked SQL file.",
+    "Targets: sql/vSales.sql",
+    "",
+    "  path: sql/vSales.sql",
+    "  edits: [{\"find\":\"select *\",\"replace\":\"SELECT\\n    SaleId,\\n    Amount\"}]",
+    "",
+    "Run it?",
+  ].join("\n"),
+};
+const LAYOUT_QUESTION = {
+  type: "extension_ui_request", id: "question:q_layout01", method: "select",
+  title: "Which layout should vSales.sql use?\n\nThe team standard is one column per line.",
+  options: ["1. Cooptimize style (recommended) — Upper-case keywords, one column per line", "2. Keep as is — Fix the spacing only", "3. Type something."],
+};
+const PRODUCTION_APPROVAL = {
+  type: "extension_ui_request", id: "approval:apr_prod01", method: "confirm", title: "coop guardrails",
+  message: [
+    "PRODUCTION: coop wants to run sql_execute.",
+    "Changes a production object.",
+    "Targets: dbo.vSales",
+    "",
+    "  statement: ALTER VIEW dbo.vSales AS",
+    "    SELECT SaleId, Amount FROM dbo.Sales;",
+    "  target: warehouse",
+    "",
+    "This needs a separate production go-ahead, which a person gives outside this session. The coop window cannot approve it; you can decline it here.",
+  ].join("\n"),
+};
+const NOTE_QUESTION = { type: "extension_ui_request", id: "question:q_note01", method: "input", title: "What should the change note say?" };
+
+// hello, the snapshot and every delta of the fixture, in order.
+const BUILT = [
+  ...said(M1), ...said(M2), status("coop-workflow", "Discovering"),
+  ...said(M3), status("coop-workflow", "Planning"),
+  ...said(M4), ...said(M5), status("coop-workflow", "Waiting for your approval"),
+  PLAIN_APPROVAL, LAYOUT_QUESTION, PRODUCTION_APPROVAL, NOTE_QUESTION,
+];
+
+/** The conversation as the window's own timeline builds it from these events (app.mjs: dialogs and status go elsewhere). */
+function timelineOf(events) {
+  const tl = createTimeline();
+  for (const event of events) if (event.type !== "extension_ui_request") applyEvent(tl, event);
+  return tl;
+}
+const shown = (tl) => tl.items.map((item) => (item.kind === "assistant"
+  ? ["assistant", item.blocks.map((block) => block.text).join("\n"), item.streaming]
+  : [item.kind, item.text]));
+const CONVERSATION = [
+  ["user", "Tidy vSales.sql"],
+  ["assistant", "I will read the view first. Café ☕ 🐝", false],
+  ["custom", "The lineage docs are three days old."],
+  ["user", "Go ahead"],
+  ["assistant", "Here is the plan.\n\n1. Reformat the view.", false],
+];
+
+// ---- the checks ----------------------------------------------------------------
+
+await check("hello: protocol version 1 is taken; any other version is a protocol error and the session stops", async ({ daemon, open }) => {
+  const seen = open();
+  seen.session.start();
+  const stream = await until("the stream request", () => daemon.streams[0]);
+  assert.equal(daemon.requests[0].auth, `Bearer ${TOKEN}`);
+  stream.send({ ...FIXTURE.hello, protocolVersion: 2 }, FIXTURE.snapshot);
+  await until("the session to stop", () => seen.exits.length);
+  const reason = "The coop daemon speaks protocol version 2 and this coop window speaks version 1. Update coop.";
+  assert.deepEqual(seen.errors, [reason]);
+  assert.deepEqual(seen.exits, [{ code: null, reason, stderr: "" }]);
+  assert.deepEqual(seen.events, [], "a frame of an unknown protocol reached the window");
+  await soon("the stream to close", stream.closed);
+  assert.equal(daemon.streams.length, 1, "the session reconnected after a version it cannot speak");
+  assert.equal(seen.session.retryTimer, null);
+
+  // A stream that does not say hello first is of no known version either.
+  const silent = open();
+  silent.session.start();
+  (await until("the second stream request", () => daemon.streams[1])).send(FIXTURE.snapshot);
+  await until("the session to stop", () => silent.exits.length);
+  assert.deepEqual(silent.errors, ["The coop daemon's stream did not start with hello"]);
+  assert.deepEqual(silent.events, []);
+
+  // Version 1 goes on to the snapshot.
+  const good = open();
+  good.session.start();
+  (await until("the third stream request", () => daemon.streams[2])).send(FIXTURE.hello, FIXTURE.snapshot);
+  await until("the snapshot's messages", () => good.events.length >= 5);
+  assert.deepEqual([good.errors, good.exits], [[], []]);
+});
+
+await check("a snapshot then deltas become the Pi events the window's timeline and dialog cards read", async ({ open, connect }) => {
+  const seen = open();
+  await connect(seen);
+  await until("every frame's events", () => seen.events.length >= BUILT.length);
+  assert.deepEqual(plain(seen.events), BUILT);
+  assert.deepEqual([seen.errors, seen.exits, seen.closed, seen.resyncs], [[], [], [], []]);
+
+  // The window's own timeline: one entry per message, the system message as a custom entry.
+  assert.deepEqual(shown(timelineOf(seen.events)), CONVERSATION);
+
+  // The window's own dialog readers: an approval card with its code block and verb, a question card.
+  const approval = parseConfirm(PLAIN_APPROVAL.message);
+  assert.deepEqual(approval.blocks.map((block) => block.kind), ["text", "code"]);
+  assert.equal(approval.blocks[1].text, "path: sql/vSales.sql\nedits: [{\"find\":\"select *\",\"replace\":\"SELECT\\n    SaleId,\\n    Amount\"}]");
+  assert.equal(approval.question, "Run it?");
+  assert.deepEqual(confirmLabels({ title: PLAIN_APPROVAL.title, question: approval.question, message: PLAIN_APPROVAL.message }), { yes: "Run it", no: "No", risky: true });
+  const question = parseQuestionSelect(LAYOUT_QUESTION.title, LAYOUT_QUESTION.options);
+  assert.equal(question.question, LAYOUT_QUESTION.title);
+  assert.deepEqual(question.options.map((option) => [option.label, option.description, option.other]), [
+    ["Cooptimize style (recommended)", "Upper-case keywords, one column per line", false],
+    ["Keep as is", "Fix the spacing only", false],
+    ["Type something.", "", true],
+  ]);
+
+  // The same surface PiSession gives the window for open dialogs.
+  assert.deepEqual(seen.session.openDialogs(), [PLAIN_APPROVAL, LAYOUT_QUESTION, PRODUCTION_APPROVAL, NOTE_QUESTION]);
+  assert.deepEqual(seen.session.dialog("question:q_note01"), NOTE_QUESTION);
+  assert.equal(seen.session.dialog("nope"), undefined);
+
+  // Commands answered from the snapshot and its deltas, in Pi's response envelope.
+  const messages = await seen.session.request({ type: "get_messages" });
+  assert.deepEqual(messages, { id: "d1", type: "response", command: "get_messages", success: true, data: { messages: [M1, M2, M3, M4, M5] } });
+  assert.deepEqual(shown(loadMessages(createTimeline(), messages.data.messages)), CONVERSATION);
+  assert.deepEqual(await seen.session.request({ type: "get_state" }), {
+    id: "d2", type: "response", command: "get_state", success: true,
+    data: {
+      sessionId: FIXTURE.sessionId, isStreaming: false, isCompacting: false, messageCount: 5, pendingMessageCount: 0,
+      daemon: { protocolVersion: 1, connected: true, seq: 11, clientId: "fixture-client", workflowPhase: "awaiting_approval", pendingApprovals: 2, pendingQuestions: 2 },
+    },
+  });
+  assert.deepEqual(await seen.session.request({ type: "get_commands" }), { id: "d3", type: "response", command: "get_commands", success: true, data: { commands: [] } });
+  // Anything else fails the way a Pi command fails, so the window opens the terminal for it.
+  assert.deepEqual(await seen.session.request({ type: "set_model", provider: "openai", modelId: "gpt-5" }), { id: "d4", type: "response", command: "set_model", success: false, error: "unsupported in daemon mode" });
+  assert.deepEqual(await seen.session.request({ type: "bash", command: "dir" }), { id: "d5", type: "response", command: "bash", success: false, error: UNSUPPORTED });
+});
+
+await check("a dropped stream reconnects and the next snapshot is the truth: no message twice, dialogs follow the daemon", async ({ daemon, open, connect }) => {
+  const seen = open();
+  // Up to the production approval; the note question (the last delta) comes while the stream is down.
+  const first = await connect(seen, FIXTURE.deltas.length - 1);
+  await until("the first connection's events", () => seen.events.length >= BUILT.length - 1);
+  const before = seen.events.length;
+  first.drop();
+  const second = await until("the reconnect", () => daemon.streams[1]);
+  const M7 = assistant("Anything else?", "2026-12-04T09:00:40.000Z");
+  second.send(
+    FIXTURE.hello,
+    // Before this connection's snapshot a delta is not applied: the snapshot carries it.
+    { type: "delta", seq: 14, op: { kind: "workflow_updated", workflow: { ...FIXTURE.reconnect.snapshot.workflow, phase: "handoff" } } },
+    FIXTURE.reconnect,
+    // Deltas the snapshot already holds, by sequence number (a status, an
+    // approval since settled, a message) and by message id.
+    FIXTURE.deltas[1],
+    FIXTURE.deltas[5],
+    FIXTURE.deltas[2],
+    { type: "delta", seq: 16, op: { kind: "message_added", message: FIXTURE.reconnect.snapshot.messages[5] } },
+    { type: "delta", seq: 17, op: { kind: "message_added", message: { id: "msg_0007", ts: "2026-12-04T09:00:40.000Z", role: "assistant", text: "Anything else?" } } },
+  );
+  await until("the message after the reconnect", () => seen.events.some((event) => event.type === "message_end" && event.message.timestamp === M7.timestamp));
+  assert.deepEqual(plain(seen.events.slice(before)), [
+    status("coop-daemon", "Reconnecting to coop..."),
+    ...said(M6), // the one message the window had not been shown
+    status("coop-workflow", "Making changes"),
+    NOTE_QUESTION, // asked while the stream was down
+    status("coop-daemon"),
+    ...said(M7),
+  ]);
+  // The timeline the window builds from everything it was sent: each message once.
+  assert.deepEqual(shown(timelineOf(seen.events)), [...CONVERSATION, ["assistant", "The view is reformatted.", false], ["assistant", "Anything else?", false]]);
+  // What the daemon no longer waits on is closed; what it still waits on is not asked twice.
+  assert.deepEqual(seen.closed, [{ id: "approval:apr_plain01", outcome: "gone" }, { id: "question:q_layout01", outcome: "gone" }]);
+  assert.deepEqual(seen.session.openDialogs(), [PRODUCTION_APPROVAL, NOTE_QUESTION]);
+  assert.equal(seen.events.filter((event) => event.id === "approval:apr_prod01").length, 1);
+  assert.equal(daemon.streams.length, 2);
+  assert.deepEqual([seen.errors, seen.exits, seen.resyncs], [[], [], []]);
+
+  // The same state again changes nothing (the status line is the marker that it was read).
+  const again = seen.events.length;
+  const current = { ...FIXTURE.reconnect.snapshot, seq: 17, messages: [...FIXTURE.reconnect.snapshot.messages, { id: "msg_0007", ts: "2026-12-04T09:00:40.000Z", role: "assistant", text: "Anything else?" }] };
+  second.send({ type: "snapshot", snapshot: current }, { type: "delta", seq: 18, op: { kind: "workflow_updated", workflow: { ...current.workflow, phase: "verify" } } });
+  await until("the marker", () => seen.events.length > again);
+  assert.deepEqual(plain(seen.events.slice(again)), [status("coop-workflow", "Verifying")]);
+
+  // A conversation that is not the one shown plus more cannot be repaired with
+  // message events: the window is told to reload it, and get_messages has it.
+  const rewritten = { ...current, seq: 19, workflow: { ...current.workflow, phase: "verify" }, messages: [current.messages[0], current.messages[3]] };
+  second.send({ type: "snapshot", snapshot: rewritten });
+  await until("the resync", () => seen.resyncs.length);
+  assert.deepEqual(seen.resyncs, [{ reason: "snapshot" }]);
+  assert.equal(seen.events.length, again + 1, "a rewritten conversation was sent as message events");
+  assert.deepEqual((await seen.session.request({ type: "get_messages" })).data.messages, [M1, M4]);
+});
+
+await check("a frame split across chunks, CRLF and CR line ends, keepalive comments and multi-line data read the same", async ({ daemon, open }) => {
+  // The fixture's stream written three ways (LF with other fields and
+  // keepalive comments, CRLF with the JSON over several data lines, bare CR),
+  // then cut into pieces of one to seven bytes on the way in: inside frames,
+  // inside "é" and "☕", and between the CR and the LF of every other CRLF.
+  const frames = [FIXTURE.hello, FIXTURE.snapshot, ...FIXTURE.deltas];
+  let wire = ": connected\n\n";
+  frames.forEach((frame, index) => {
+    const json = JSON.stringify(frame);
+    if (index % 3 === 0) wire += `event: message\nid: ${index}\ndata: ${json}\n\n: keepalive\n\n`;
+    else if (index % 3 === 1) wire += `${JSON.stringify(frame, null, 1).split("\n").map((line) => `data: ${line}\r\n`).join("")}\r\n:\r\n`;
+    else wire += `retry: 1000\rdata:${json}\r\r`;
+  });
+  const bytes = Buffer.from(wire, "utf8");
+  const sizes = [1, 2, 3, 5, 1, 7];
+  let pieces = 0;
+  let crlf = 0;
+  let splitCrlf = 0;
+  const fetchImpl = async (url, init) => {
+    const response = await fetch(url, init);
+    if (!String(url).endsWith("/stream")) return response;
+    const cut = new TransformStream({
+      transform(chunk, controller) {
+        for (let i = 0; i < chunk.length;) {
+          let end = Math.min(chunk.length, i + sizes[pieces++ % sizes.length]);
+          for (let at = i; at < end; at++) {
+            if (chunk[at] !== 13 || chunk[at + 1] !== 10) continue;
+            if (crlf++ % 2 === 0) { end = at + 1; splitCrlf += 1; } // this piece ends on the CR
+            else if (end === at + 1) end = at + 2; // this one keeps its CRLF whole
+            break;
+          }
+          controller.enqueue(chunk.subarray(i, end));
+          i = end;
+        }
+      },
+    });
+    return new Response(response.body.pipeThrough(cut), { status: response.status, headers: response.headers });
+  };
+  const seen = open({ fetchImpl });
+  seen.session.start();
+  const stream = await until("the stream request", () => daemon.streams[0]);
+  // The daemon's own writes end mid-frame too.
+  const half = Math.floor(bytes.length / 2) + 1;
+  stream.raw(bytes.subarray(0, half));
+  stream.raw(bytes.subarray(half));
+  await until("every frame's events", () => seen.events.length >= BUILT.length);
+  assert.ok(pieces > bytes.length / 7 && pieces > 500, `the stream arrived in ${pieces} pieces`);
+  assert.ok(splitCrlf > 20 && crlf - splitCrlf > 20, `${splitCrlf} of ${crlf} CRLFs were cut in two`);
+  assert.deepEqual(plain(seen.events), BUILT);
+  assert.deepEqual([seen.errors, seen.exits], [[], []]);
+
+  // One frame that is not JSON is reported and the stream goes on.
+  stream.raw("data: {not json\n\n");
+  stream.send({ type: "delta", seq: 12, op: { kind: "workflow_updated", workflow: { phase: "execute" } } });
+  await until("the frame after the bad one", () => seen.events.length > BUILT.length);
+  assert.deepEqual(seen.errors, ["The coop daemon sent a frame that is not JSON"]);
+  assert.deepEqual(plain(seen.events.slice(BUILT.length)), [status("coop-workflow", "Making changes")]);
+});
+
+await check("401 (and 403, 404) on the stream end the session with the reason; other failures retry a bounded number of times", async ({ daemon, open }) => {
+  const wrong = open({ token: "not-the-token" });
+  wrong.session.start();
+  await until("the session to stop", () => wrong.exits.length);
+  assert.deepEqual(wrong.exits, [{ code: null, reason: "the coop daemon did not accept this window's token (HTTP 401)", stderr: "" }]);
+  assert.equal(daemon.requests.length, 1, "the session tried again with a token the daemon refused");
+  assert.equal(wrong.session.retryTimer, null);
+  assert.deepEqual([wrong.events, wrong.errors], [[], []]);
+  await assert.rejects(wrong.session.request({ type: "get_state" }), /The coop daemon session is not running/);
+
+  const missing = open({ sessionId: "ses_missing" });
+  missing.session.start();
+  await until("the session to stop", () => missing.exits.length);
+  assert.deepEqual(missing.exits, [{ code: null, reason: "the coop daemon has no such session (HTTP 404)", stderr: "" }]);
+  assert.equal(daemon.requests.length, 2);
+
+  daemon.streamStatus = 403;
+  const refused = open();
+  refused.session.start();
+  await until("the session to stop", () => refused.exits.length);
+  assert.deepEqual(refused.exits, [{ code: null, reason: "the coop daemon refused this window (HTTP 403)", stderr: "" }]);
+  assert.equal(daemon.requests.length, 3);
+
+  // A daemon that is not ready is tried again: the first try, then three more, then the session ends.
+  daemon.streamStatus = 503;
+  const busy = open();
+  busy.session.start();
+  await until("the session to give up", () => busy.exits.length);
+  assert.deepEqual(busy.exits, [{ code: null, reason: "the coop daemon answered HTTP 503; gave up after 3 tries", stderr: "" }]);
+  assert.equal(daemon.requests.length, 3 + 4);
+  assert.deepEqual(plain(busy.events), [status("coop-daemon", "Reconnecting to coop...")]);
+
+  // The token goes to this computer only.
+  for (const baseUrl of ["http://daemon.example:4100", "https://127.0.0.1:4100", "http://user:pw@127.0.0.1:4100", "not a url"]) {
+    assert.throws(() => new DaemonSession({ baseUrl, token: TOKEN, sessionId: "s" }), /The coop daemon's address/);
+  }
+  assert.throws(() => new DaemonSession({ baseUrl: daemon.url, token: "", sessionId: "s" }), /needs a token/);
+});
+
+await check("prompt posts exactly one turn with a fresh requestId and answers in Pi's envelope", async ({ daemon, open, connect }) => {
+  const seen = open();
+  await connect(seen, 0);
+  // The window sends prompt with no deadline (main.mjs, WAITS_ON_WORK).
+  const first = await seen.session.request({ type: "prompt", message: "Tidy vSales.sql" }, { timeoutMs: 0 });
+  const second = await seen.session.request({ type: "prompt", message: "Tidy vSales.sql" });
+  const turns = daemon.posts("turns");
+  assert.equal(turns.length, 2, "one prompt is one POST");
+  assert.deepEqual(daemon.posts().length, 2);
+  for (const turn of turns) {
+    assert.deepEqual(Object.keys(turn.body).sort(), ["requestId", "text"]);
+    assert.match(turn.body.requestId, UUID);
+    assert.equal(turn.body.text, "Tidy vSales.sql");
+    assert.equal(turn.auth, `Bearer ${TOKEN}`);
+    assert.equal(turn.session, FIXTURE.sessionId);
+  }
+  assert.notEqual(turns[0].body.requestId, turns[1].body.requestId, "two prompts shared a requestId, so the daemon would drop the second");
+  assert.deepEqual(first, { id: "d1", type: "response", command: "prompt", success: true, data: { requestId: turns[0].body.requestId, duplicate: false } });
+  assert.deepEqual(second, { id: "d2", type: "response", command: "prompt", success: true, data: { requestId: turns[1].body.requestId, duplicate: false } });
+
+  // The daemon's turn is text: an image is refused, not dropped; nothing is posted.
+  assert.deepEqual(await seen.session.request({ type: "prompt", message: "Look", images: [{ type: "image", data: "AAAA", mimeType: "image/png" }] }),
+    { id: "d3", type: "response", command: "prompt", success: false, error: "unsupported in daemon mode: images" });
+  assert.equal(daemon.posts().length, 2);
+
+  // A refusal is Pi's failure envelope with what the daemon said, never a throw.
+  daemon.respond = () => [500, { error: "Session not found: ses_fixture01" }];
+  assert.deepEqual(await seen.session.request({ type: "prompt", message: "Again" }),
+    { id: "d4", type: "response", command: "prompt", success: false, error: "the coop daemon answered HTTP 500: Session not found: ses_fixture01" });
+  daemon.respond = () => [200, { accepted: false }];
+  assert.equal((await seen.session.request({ type: "prompt", message: "Again" })).success, false);
+});
+
+await check("an approval is answered with a POST of { approved }; one that needs a production go-ahead cannot be approved from the window", async ({ daemon, open, connect }) => {
+  const seen = open();
+  const stream = await connect(seen);
+  await until("the dialogs", () => seen.session.openDialogs().length === 4);
+
+  // The plain approval: Yes posts { approved: true } and nothing else.
+  // An answer that says neither yes nor no is not one: the card stays, nothing is sent.
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01" }), false);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01", confirmed: "true" }), false);
+  assert.deepEqual(seen.session.dialog("approval:apr_plain01"), PLAIN_APPROVAL);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01", confirmed: true }), true);
+  assert.equal(seen.session.dialog("approval:apr_plain01"), undefined);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01", confirmed: true }), false, "one dialog took two answers");
+  await until("the approval's POST", () => daemon.posts("approvals/apr_plain01").length);
+  assert.deepEqual(daemon.posts().map((post) => [post.tail, post.raw, post.auth]), [["approvals/apr_plain01", "{\"approved\":true}", `Bearer ${TOKEN}`]]);
+  // The daemon's own frame settles it; the window's card is already closed.
+  stream.send(FIXTURE.resolved.approval);
+
+  // The production approval is a card the window reads as risky, with no verb to approve by.
+  const card = seen.session.dialog("approval:apr_prod01");
+  assert.deepEqual(card, PRODUCTION_APPROVAL);
+  assert.equal(parseConfirm(card.message).question, "");
+  // The phone's classifier keeps it at the desk (decline only), as with Pi's PRODUCTION confirms.
+  assert.deepEqual([classifyQuestion(card, "i".repeat(22)).phone, classifyQuestion(card, "i".repeat(22)).reason], ["desktop", "production"]);
+
+  // Approving it sends nothing at all.
+  const posted = daemon.posts().length;
+  const called = seen.calls.length;
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_prod01", confirmed: true }), false);
+  assert.equal(seen.calls.length, called, "approving a production action called the daemon");
+  // A real round trip after it: had anything been sent, it would be on the daemon's list before this.
+  await seen.session.request({ type: "abort" });
+  assert.deepEqual(daemon.posts().slice(posted).map((post) => post.tail), ["abort"]);
+  assert.deepEqual(seen.calls.slice(called).map((call) => call.url.split("/").pop()), ["abort"]);
+  // The person is told why, and the approval is still open (under a new dialog id) to decline.
+  assert.deepEqual(notices(seen.events), [["warning", "This needs a separate production go-ahead, which a person gives outside this session. The coop window cannot approve it; you can decline it here."]]);
+  const again = { ...PRODUCTION_APPROVAL, id: "approval:apr_prod01#2" };
+  assert.deepEqual(seen.events.at(-1), again);
+  assert.deepEqual(seen.session.openDialogs().map((dialog) => dialog.id), ["question:q_layout01", "question:q_note01", "approval:apr_prod01#2"]);
+
+  // No (or Esc) declines it: { approved: false }, and still nothing more.
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_prod01#2", cancelled: true }), true);
+  await until("the decline's POST", () => daemon.posts("approvals/apr_prod01").length);
+  assert.deepEqual(daemon.posts("approvals/apr_prod01").map((post) => post.raw), ["{\"approved\":false}"]);
+  stream.send({ type: "delta", seq: 13, op: { kind: "approval_resolved", approvalId: "apr_prod01", approved: false } });
+
+  // An approval of a kind this window does not know can only be declined too.
+  const odd = structuredClone(FIXTURE.deltas[5]);
+  Object.assign(odd, { seq: 14 });
+  Object.assign(odd.op.approval, { approvalId: "apr_odd01" });
+  odd.op.approval.decision.action = "require_two_people";
+  stream.send(odd);
+  await until("the unknown approval", () => seen.session.dialog("approval:apr_odd01"));
+  assert.match(seen.session.dialog("approval:apr_odd01").message, /does not know this kind of approval, so it cannot approve it; you can decline it here\.$/);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_odd01", confirmed: true }), false);
+  assert.equal(daemon.posts("approvals/apr_odd01").length, 0);
+  assert.deepEqual(notices(seen.events).at(-1), ["warning", "The coop window does not know this kind of approval, so it cannot approve it; you can decline it here."]);
+
+  // An approval settled somewhere else (another client, the desk) closes its card here.
+  stream.send({ type: "delta", seq: 15, op: { kind: "approval_resolved", approvalId: "apr_odd01", approved: true } });
+  await until("the card to close", () => seen.closed.length);
+  assert.deepEqual(seen.closed, [{ id: "approval:apr_odd01#2", outcome: "approved" }]);
+  assert.equal(daemon.posts("approvals/apr_odd01").length, 0);
+});
+
+await check("questions: an option posts its id, typed text posts freeText, a resolved question closes its card", async ({ daemon, open, connect }) => {
+  const seen = open();
+  const stream = await connect(seen);
+  await until("the dialogs", () => seen.session.openDialogs().length === 4);
+
+  // Only what was offered is an answer.
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_layout01", value: "4. Delete the view" }), false);
+  assert.deepEqual(seen.session.dialog("question:q_layout01"), LAYOUT_QUESTION);
+  // "Type something." asks for the text in an input card on the same question.
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_layout01", value: "3. Type something." }), true);
+  const typed = { type: "extension_ui_request", id: "question:q_layout01#2", method: "input", title: LAYOUT_QUESTION.title, placeholder: "Type your answer" };
+  assert.deepEqual(seen.events.at(-1), typed);
+  assert.equal(daemon.posts().length, 0);
+  // Esc there goes back to the options.
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_layout01#2", cancelled: true }), true);
+  assert.deepEqual(seen.events.at(-1), { ...LAYOUT_QUESTION, id: "question:q_layout01#3" });
+  // An option is answered by its id.
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_layout01#3", value: "2. Keep as is — Fix the spacing only" }), true);
+  await until("the answer's POST", () => daemon.posts("questions/q_layout01").length);
+  assert.deepEqual(daemon.posts().map((post) => [post.tail, post.raw]), [["questions/q_layout01", "{\"selectedOptionId\":\"opt_keep\"}"]]);
+  stream.send(FIXTURE.resolved.question);
+
+  // A question with no options is an input card; its text is the answer.
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_note01", value: "Reformatted vSales" }), true);
+  await until("the typed answer's POST", () => daemon.posts("questions/q_note01").length);
+  assert.deepEqual(daemon.posts("questions/q_note01").map((post) => post.raw), ["{\"freeText\":\"Reformatted vSales\"}"]);
+
+  // A question answered somewhere else closes its card here.
+  const asked = structuredClone(FIXTURE.deltas[6]);
+  Object.assign(asked, { seq: 20 });
+  Object.assign(asked.op.question, { questionId: "q_other01" });
+  stream.send(asked, { type: "delta", seq: 21, op: { kind: "question_resolved", response: { questionId: "q_other01", freeText: "from the terminal", answeredAt: "2026-12-04T09:01:00.000Z" } } });
+  await until("the card to close", () => seen.closed.length);
+  assert.deepEqual(seen.closed, [{ id: "question:q_other01", outcome: "answered" }]);
+  assert.equal(seen.session.dialog("question:q_other01"), undefined);
+
+  // The daemon cannot withdraw a question: Esc leaves it open and says so.
+  const second = structuredClone(asked);
+  Object.assign(second, { seq: 22 });
+  Object.assign(second.op.question, { questionId: "q_other02" });
+  stream.send(second);
+  await until("the next question", () => seen.session.dialog("question:q_other02"));
+  const posts = daemon.posts().length;
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_other02", cancelled: true }), true);
+  assert.deepEqual(notices(seen.events), [["warning", "coop is still waiting for an answer to that question."]]);
+  assert.deepEqual(seen.session.openDialogs().map((dialog) => dialog.id), ["approval:apr_plain01", "approval:apr_prod01", "question:q_other02#2"]);
+  assert.equal(daemon.posts().length, posts);
+});
+
+await check("an answer the daemon did not get opens the dialog again; one it refuses closes it", async ({ daemon, open, connect }) => {
+  const seen = open();
+  await connect(seen);
+  await until("the dialogs", () => seen.session.openDialogs().length === 4);
+  daemon.respond = () => [500, { error: "boom" }];
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01", confirmed: true }), true);
+  await until("the approval to open again", () => seen.session.dialog("approval:apr_plain01#2"));
+  assert.deepEqual(seen.events.at(-1), { ...PLAIN_APPROVAL, id: "approval:apr_plain01#2" });
+  assert.deepEqual(notices(seen.events), [["error", "coop did not get your answer, so the question is open again."]]);
+  // The daemon's 403 is "no such approval" (settled elsewhere, or not this window's to settle).
+  daemon.respond = () => [403, { ok: false, error: "Unknown approvalId: apr_plain01" }];
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01#2", confirmed: false }), true);
+  await until("the notice", () => notices(seen.events).length === 2);
+  assert.deepEqual(notices(seen.events)[1], ["warning", "That question is no longer open; coop did not use your answer."]);
+  assert.equal(seen.session.openDialogs().some((dialog) => dialog.id.startsWith("approval:apr_plain01")), false);
+  assert.deepEqual(daemon.posts().map((post) => post.raw), ["{\"approved\":true}", "{\"approved\":false}"]);
+});
+
+await check("abort: a daemon without the route (404) answers success false and does not throw", async ({ daemon, open, connect }) => {
+  const seen = open();
+  await connect(seen, 0);
+  assert.deepEqual(await seen.session.request({ type: "abort" }), { id: "d1", type: "response", command: "abort", success: false, error: "the coop daemon cannot stop a turn yet" });
+  assert.deepEqual(daemon.posts().map((post) => [post.tail, post.raw]), [["abort", "{}"]]);
+  // With the route, it is Pi's bare success.
+  daemon.respond = (tail) => (tail === "abort" ? [200, { ok: true }] : undefined);
+  assert.deepEqual(await seen.session.request({ type: "abort" }), { id: "d2", type: "response", command: "abort", success: true });
+  assert.deepEqual([seen.errors, seen.exits], [[], []]);
+});
+
+await check("stop() closes the stream and emits exit once; waiting requests are rejected and nothing reconnects", async ({ daemon, open, connect }) => {
+  const seen = open();
+  const stream = await connect(seen);
+  await until("the dialogs", () => seen.session.openDialogs().length === 4);
+  // A prompt the daemon is still holding when the window closes.
+  daemon.respond = () => "hold";
+  const waiting = seen.session.request({ type: "prompt", message: "Tidy vSales.sql" }, { timeoutMs: 0 });
+  const rejected = assert.rejects(waiting, /The coop daemon session ended/);
+  await until("the held prompt", () => daemon.posts("turns").length);
+  await seen.session.stop();
+  await seen.session.stop();
+  await soon("the held prompt to be rejected", rejected);
+  await soon("the stream to close", stream.closed); // the daemon saw this window's stream close
+  assert.deepEqual(seen.exits, [{ code: 0, reason: "", stderr: "" }]);
+  assert.equal(seen.session.exited, true);
+  assert.deepEqual(seen.session.openDialogs(), []);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01", confirmed: true }), false);
+  await assert.rejects(seen.session.request({ type: "get_state" }), /The coop daemon session is not running/);
+  assert.equal(daemon.streams.length, 1);
+  assert.equal(seen.session.retryTimer, null);
+  assert.equal(daemon.posts("approvals/apr_plain01").length, 0);
+  assert.throws(() => seen.session.start(), /already started/);
+});
+
+await check("PARITY.md, Daemon mode: each daemon command and every other window command has a row that says what the adapter does", async ({ open, connect }) => {
+  const parity = readFileSync(join(ROOT, "desktop", "PARITY.md"), "utf8").replace(/\r\n/g, "\n");
+  const start = parity.indexOf("\n## Daemon mode (experimental)\n");
+  assert.ok(start >= 0, "PARITY.md has no \"## Daemon mode (experimental)\" section");
+  const end = parity.indexOf("\n## ", start + 4);
+  const rows = new Map();
+  for (const line of parity.slice(start, end < 0 ? undefined : end).split("\n")) {
+    const cells = line.split(/(?<!\\)\|/).slice(1, -1).map((cell) => cell.trim());
+    const key = /^`([^`]+)`$/.exec(cells[0] || "");
+    if (key) rows.set(key[1], cells.slice(1));
+  }
+  // Every command the window can send (rpc-commands.mjs, plus the two main.mjs builds itself).
+  const source = readFileSync(join(ROOT, "desktop", "lib", "rpc-commands.mjs"), "utf8");
+  const builder = source.slice(source.indexOf("export function buildCommand"), source.indexOf("export function buildUiResponse"));
+  const windowCommands = new Set([
+    .../const BARE = new Set\(\[([\s\S]*?)\]\)/.exec(source)[1].match(/[a-z_]+/g),
+    ...[...builder.matchAll(/case "([a-z_]+)":/g)].map((match) => match[1]),
+    "switch_session", "export_html",
+  ]);
+  assert.ok(windowCommands.size >= 25 && windowCommands.has("prompt") && windowCommands.has("get_tree") && windowCommands.has("set_model"));
+  const seen = open();
+  await connect(seen, 0);
+  for (const command of windowCommands) {
+    const row = rows.get(command);
+    assert.ok(row, `PARITY.md's daemon section has no row for ${command}`);
+    const supported = DAEMON_COMMANDS.includes(command);
+    assert.equal(row[0], supported ? "daemon" : "unsupported -> terminal", command);
+    if (!supported) assert.deepEqual(await seen.session.request({ type: command }), { id: `d${seen.session.counter}`, type: "response", command, success: false, error: UNSUPPORTED });
+  }
+  for (const command of DAEMON_COMMANDS) assert.ok(windowCommands.has(command), `${command} is not a command the window sends`);
+  for (const [key, row] of rows) if (row[0] === "daemon" || row[0] === "unsupported -> terminal") assert.ok(windowCommands.has(key), `PARITY.md's daemon section lists ${key}, which the window never sends`);
+  // The frame mapping, one row per frame the protocol has.
+  for (const frame of ["hello", "snapshot", "delta message_added", "delta workflow_updated", "delta approval_requested", "delta approval_resolved", "delta question_requested", "delta question_resolved"]) {
+    assert.ok(rows.has(frame) && rows.get(frame)[1].length > 5, `PARITY.md's daemon section has no row for the ${frame} frame`);
+  }
+});
+
+await check("no production go-ahead travels through the adapter: not in a request, not to the window, not in its source", async () => {
+  assert.ok(ALL_REQUESTS.length > 30 && ALL_EMITTED.length > 100);
+  for (const request of ALL_REQUESTS) {
+    assert.ok(!request.raw.includes(PHRASE) && !/permit/i.test(request.raw), `${request.tail} carried ${request.raw}`);
+    if (request.tail.startsWith("approvals/")) assert.deepEqual(Object.keys(request.body), ["approved"]);
+  }
+  assert.ok(!JSON.stringify(ALL_EMITTED).includes(PHRASE), "the window was shown the phrase");
+  const adapter = readFileSync(join(ROOT, "desktop", "lib", "daemon-session.mjs"), "utf8");
+  assert.ok(!/typedPermit/.test(adapter), "the adapter names the field a go-ahead is sent in");
+  // The one place the policy decision's phrase field is touched is the presence test.
+  assert.deepEqual(adapter.match(/requiredPermitPhrase/g), ["requiredPermitPhrase"]);
+});
+
+console.log(`\n${passed} daemon session tests passed, ${failed} failed.`);
+process.exit(failed > 0 ? 1 : 0);
