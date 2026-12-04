@@ -18,6 +18,7 @@ import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DaemonSession, DAEMON_COMMANDS, UNSUPPORTED } from "../desktop/lib/daemon-session.mjs";
+import { SseParser } from "../desktop/lib/daemon-session.mjs";
 import { classifyQuestion } from "../desktop/lib/companion-protocol.mjs";
 import { createTimeline, applyEvent, loadMessages } from "../desktop/renderer/timeline.mjs";
 import { parseConfirm, confirmLabels, parseQuestionSelect } from "../desktop/renderer/dialogs.mjs";
@@ -161,6 +162,7 @@ async function check(name, fn) {
     const session = new DaemonSession({
       baseUrl: daemon.url, token: options.token === undefined ? TOKEN : options.token, sessionId: options.sessionId || FIXTURE.sessionId,
       fetchImpl, responseTimeoutMs: 8000, reconnect: { baseMs: 1, maxMs: 4, maxAttempts: 3 },
+      maxEvent: options.maxEvent, // undefined: the adapter's own limit
     });
     const seen = { session, calls, events: [], errors: [], exits: [], closed: [], resyncs: [] };
     session.on("event", (event) => { seen.events.push(event); ALL_EMITTED.push(event); tick(); });
@@ -462,6 +464,87 @@ await check("a frame split across chunks, CRLF and CR line ends, keepalive comme
   await until("the frame after the bad one", () => seen.events.length > BUILT.length);
   assert.deepEqual(seen.errors, ["The coop daemon sent a frame that is not JSON"]);
   assert.deepEqual(plain(seen.events.slice(BUILT.length)), [status("coop-workflow", "Making changes")]);
+});
+
+await check("a frame over the limit is never put together: the parser stops there, and the session drops the stream for the next snapshot", async ({ daemon, open }) => {
+  const TOO_LONG = "The coop daemon sent a frame longer than the window accepts.";
+  const thrown = { message: TOO_LONG };
+  // The parser alone, one event limited to 100 characters.
+  const parse = () => {
+    const got = [];
+    return { got, parser: new SseParser((data) => got.push(data), { maxEvent: 100 }) };
+  };
+
+  // An event of exactly the limit is taken (the line "data: " and 94 characters).
+  const edge = parse();
+  edge.parser.push(`data: ${"x".repeat(94)}\n\n`);
+  assert.deepEqual(edge.got, ["x".repeat(94)]);
+
+  // Over the limit in ONE chunk, between two good events: the one before it is
+  // delivered, the long one never is, and nothing after it is read.
+  const one = parse();
+  assert.throws(() => one.parser.push(`data: {"n":1}\n\ndata: ${"x".repeat(95)}\n\ndata: {"n":2}\n\n`), thrown);
+  assert.deepEqual(one.got, ["{\"n\":1}"]);
+  assert.throws(() => one.parser.push("data: {\"n\":3}\n\n"), thrown);
+  assert.deepEqual(one.got, ["{\"n\":1}"]);
+
+  // The data lines of one event count together: eight short lines fit, ten do not.
+  const eight = parse();
+  eight.parser.push(`${"data: 0123456789\n".repeat(8)}\n`);
+  assert.deepEqual(eight.got, [Array(8).fill("0123456789").join("\n")]);
+  const ten = parse();
+  assert.throws(() => ten.parser.push(`${"data: 0123456789\n".repeat(10)}\n`), thrown);
+  assert.deepEqual(ten.got, []);
+  // A line that is not data is held to the limit while it is read, too.
+  assert.throws(() => parse().parser.push(`: ${"k".repeat(200)}`), thrown);
+
+  // Over the limit ACROSS chunks: neither chunk is too long, the line they make is.
+  const across = parse();
+  across.parser.push(`data: ${"x".repeat(60)}`);
+  assert.throws(() => across.parser.push("x".repeat(60)), thrown);
+  // The long line's tail, and the frames behind it, are not read as new events.
+  assert.throws(() => across.parser.push("x\n\ndata: {\"tail\":true}\n\n"), thrown);
+  assert.throws(() => across.parser.push("data: {\"later\":true}\n\n"), thrown);
+  assert.deepEqual(across.got, []);
+
+  // The session, with a limit of 2000 characters and its stream arriving in
+  // pieces of 256 bytes, so the long frame is over the limit across chunks.
+  const pieces = async (url, init) => {
+    const response = await fetch(url, init);
+    if (!String(url).endsWith("/stream")) return response;
+    const cut = new TransformStream({ transform(chunk, controller) { for (let i = 0; i < chunk.length; i += 256) controller.enqueue(chunk.subarray(i, i + 256)); } });
+    return new Response(response.body.pipeThrough(cut), { status: response.status, headers: response.headers });
+  };
+  const seen = open({ fetchImpl: pieces, maxEvent: 2000 });
+  seen.session.start();
+  const first = await until("the stream request", () => daemon.streams[0]);
+  first.send(FIXTURE.hello, FIXTURE.snapshot);
+  await until("the snapshot", () => seen.events.length >= 5);
+  const before = seen.events.length;
+  // A message of 5000 characters, and behind it a delta that is fine.
+  first.send({ type: "delta", seq: 3, op: { kind: "message_added", message: { id: "msg_long", ts: "2026-12-04T09:00:03.000Z", role: "assistant", text: "y".repeat(5000) } } }, FIXTURE.deltas[1]);
+  // The window lets go of that stream: what is behind the long frame cannot be told into frames.
+  await soon("the stream to be dropped", first.closed);
+  const second = await until("the reconnect", () => daemon.streams[1]);
+  assert.deepEqual(seen.errors, [TOO_LONG]);
+  // Neither the long message nor the delta behind it was applied.
+  assert.deepEqual(plain(seen.events.slice(before)), [status("coop-daemon", "Reconnecting to coop...")]);
+  // The next connection's snapshot is the truth, and its deltas are read again.
+  second.send(FIXTURE.hello, FIXTURE.snapshot, FIXTURE.deltas[1]);
+  await until("the delta after the reconnect", () => seen.events.length >= before + 3);
+  assert.deepEqual(plain(seen.events.slice(before + 1)), [status("coop-daemon"), status("coop-workflow", "Planning")]);
+  assert.deepEqual([seen.errors, seen.exits], [[TOO_LONG], []]);
+  assert.deepEqual(shown(timelineOf(seen.events)), CONVERSATION.slice(0, 2));
+
+  // A daemon whose snapshot is always over the limit: the first try and three more, then the session ends and says why.
+  const small = open({ maxEvent: 200 });
+  small.session.start();
+  for (let n = 2; n < 6; n++) (await until("the next stream request", () => daemon.streams[n])).send(FIXTURE.hello, FIXTURE.snapshot);
+  await until("the session to give up", () => small.exits.length);
+  assert.deepEqual(small.exits, [{ code: null, reason: "the coop daemon sent a frame longer than the window accepts; gave up after 3 tries", stderr: "" }]);
+  assert.deepEqual(small.errors, Array(4).fill(TOO_LONG));
+  assert.deepEqual(plain(small.events), [status("coop-daemon", "Reconnecting to coop...")]);
+  assert.equal(daemon.streams.length, 6);
 });
 
 await check("401 (and 403, 404) on the stream end the session with the reason; other failures retry a bounded number of times", async ({ daemon, open }) => {

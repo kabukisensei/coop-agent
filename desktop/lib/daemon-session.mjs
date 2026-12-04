@@ -36,6 +36,8 @@ const PHASES = Object.freeze({
 const STATUS_WORKFLOW = "coop-workflow";
 const STATUS_LINK = "coop-daemon";
 const SYSTEM_MESSAGE = "coop-daemon-system";
+const MAX_EVENT = 64 * 1024 * 1024;
+const TOO_LONG = "The coop daemon sent a frame longer than the window accepts.";
 
 /**
  * Server-Sent Events, as far as the daemon uses them: `data:` lines joined
@@ -43,19 +45,27 @@ const SYSTEM_MESSAGE = "coop-daemon-system";
  * CR; a chunk may end anywhere, inside a line, between CR and LF or inside a
  * UTF-8 character. Comment lines (`:` first, the keepalive) and the `event`,
  * `id` and `retry` fields carry nothing the window reads.
+ *
+ * One event (its data so far plus the line being read) holds at most
+ * `maxEvent` characters. The limit is checked before anything is kept, so a
+ * longer one is never put together or handed on: push() throws, and from then
+ * on every push() throws, because what follows a cut frame is its tail, not
+ * the next event. The caller drops the connection.
  */
 export class SseParser {
-  constructor(onData, { maxEvent = 64 * 1024 * 1024 } = {}) {
+  constructor(onData, { maxEvent = MAX_EVENT } = {}) {
     this.onData = onData;
     this.maxEvent = maxEvent;
     this.line = "";
     this.data = [];
     this.size = 0;
+    this.broken = false;
     this.afterCr = false;
     this.decoder = new TextDecoder("utf-8");
   }
 
   push(chunk) {
+    if (this.broken) throw new Error(TOO_LONG);
     let text = typeof chunk === "string" ? chunk : this.decoder.decode(chunk, { stream: true });
     if (!text) return;
     // The last chunk ended on CR: an LF that opens this one belongs to it.
@@ -64,6 +74,7 @@ export class SseParser {
     for (let i = 0; i < text.length; i++) {
       const code = text.charCodeAt(i);
       if (code !== 10 && code !== 13) continue;
+      this.#room(i - start);
       const line = this.line + text.slice(start, i);
       this.line = "";
       if (code === 13) {
@@ -73,11 +84,16 @@ export class SseParser {
       start = i + 1;
       this.#endLine(line);
     }
+    this.#room(text.length - start);
     this.line += text.slice(start);
-    if (this.line.length + this.size > this.maxEvent) {
-      this.line = ""; this.data = []; this.size = 0;
-      throw new Error("The coop daemon sent a frame longer than the window accepts.");
-    }
+  }
+
+  /** The event being read may take `more` characters, or the stream is over its limit and is read no further. */
+  #room(more) {
+    if (this.size + this.line.length + more <= this.maxEvent) return;
+    this.broken = true;
+    this.line = ""; this.data = []; this.size = 0;
+    throw new Error(TOO_LONG);
   }
 
   #endLine(line) {
@@ -201,7 +217,7 @@ export class DaemonSession extends EventEmitter {
    * to maxMs, and after maxAttempts tries in a row without a snapshot the
    * session ends ("exit"), as a Pi that died does.
    */
-  constructor({ baseUrl, token, sessionId, fetchImpl = globalThis.fetch, responseTimeoutMs = 120_000, reconnect = {} } = {}) {
+  constructor({ baseUrl, token, sessionId, fetchImpl = globalThis.fetch, responseTimeoutMs = 120_000, reconnect = {}, maxEvent = MAX_EVENT } = {}) {
     super();
     if (typeof token !== "string" || !token) throw new Error("The coop daemon needs a token");
     if (typeof sessionId !== "string" || !sessionId) throw new Error("The coop daemon needs a session id");
@@ -216,6 +232,7 @@ export class DaemonSession extends EventEmitter {
     this.fetchImpl = fetchImpl;
     this.responseTimeoutMs = responseTimeoutMs;
     this.reconnect = { baseMs: 250, maxMs: 5000, maxAttempts: 8, ...reconnect };
+    this.maxEvent = maxEvent; // the longest frame the stream may carry, in characters
     this.pending = new Set();
     this.dialogs = new Map(); // dialog id -> the extension_ui_request the window shows
     this.asks = new Map(); // "approval:<id>" | "question:<id>" -> what the daemon waits on
@@ -284,20 +301,29 @@ export class DaemonSession extends EventEmitter {
     if (Object.hasOwn(TERMINAL, response.status)) { drop(); this.#finish(null, TERMINAL[response.status]); return; }
     if (!response.ok || !response.body) { drop(); this.#retry(`the coop daemon answered HTTP ${response.status}`); return; }
     const connection = { hello: false, snapshot: false };
-    const parser = new SseParser((data) => { try { this.#onFrame(connection, data); } catch (error) { this.#report(error); } });
+    const parser = new SseParser((data) => { try { this.#onFrame(connection, data); } catch (error) { this.#report(error); } }, { maxEvent: this.maxEvent });
     const reader = response.body.getReader();
+    let reason = "the coop daemon closed the stream";
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (this.exited) { reader.cancel().catch(() => {}); return; }
         if (done) break;
-        try { parser.push(value); } catch (error) { this.#report(error); }
+        try { parser.push(value); } catch (error) {
+          // A frame over the limit: the rest of this stream cannot be told
+          // into frames, so the connection is dropped and tried again like
+          // any lost one. The next snapshot is the truth, or the tries run out.
+          this.#report(error);
+          reader.cancel().catch(() => {});
+          reason = "the coop daemon sent a frame longer than the window accepts";
+          break;
+        }
         if (this.exited) { reader.cancel().catch(() => {}); return; }
       }
     } catch {
       if (this.exited) return;
     }
-    this.#retry("the coop daemon closed the stream");
+    this.#retry(reason);
   }
 
   /** Bounded backoff: wait, then connect again; the next snapshot is the truth. */
