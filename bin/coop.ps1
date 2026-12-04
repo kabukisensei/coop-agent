@@ -1431,6 +1431,7 @@ function Invoke-CoopDesktop {
 
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   if ($setupNote) { [void]$script:CoopWarnSink.Add($setupNote) }
+  [void](Set-CoopProjectYmlEnv)
   $token = ''
   if (-not $printSpec) {
     Initialize-CoopLaunch -Window
@@ -1439,7 +1440,6 @@ function Invoke-CoopDesktop {
     $token = Get-CoopFabricMcpToken
     Write-CoopLaunchTiming 'Warehouse token' $tokenWatch
   }
-  [void](Set-CoopProjectYmlEnv)
   [void](Set-CoopClientFolderEnv)
   $piArgs = Build-CoopPiArgs
   $envMap = Get-CoopLaunchEnvMap

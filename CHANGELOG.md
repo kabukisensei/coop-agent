@@ -26,6 +26,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   sets.
 
 ### Fixed
+- **The window uses the selected project's tenant and resource for SQL sign-in.**
+  Opening a folder that relies on a remembered or neighboring project file
+  previously allowed an inherited project file to direct the token request.
 - **Manual setup and the automatic tool update take turns on a machine install.**
   `coop update`, `coop install` and `coop doctor --fix` report when this
   account's tools are already updating. A launch during manual setup leaves
