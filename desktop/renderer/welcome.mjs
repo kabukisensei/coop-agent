@@ -23,6 +23,7 @@ const NOTICE_RULES = [
  * Get-CoopUpdateLines; each shows once per account per version).
  */
 const INFO_RULES = [
+  { test: /^coop is updating this account's tools right now\b/i, id: "tools-updating" },
   { test: /^coop updated to v\S+/i, id: "updated" },
   { test: /^an update to v\S+ is ready\b/i, id: "update-ready" },
   { test: /^coop now opens ready when you sign in\b/i, id: "startup" },

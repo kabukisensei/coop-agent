@@ -32,7 +32,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - **Manual setup and the automatic tool update take turns on a machine install.**
   `coop update`, `coop install` and `coop doctor --fix` report when this
   account's tools are already updating. A launch during manual setup leaves
-  the account's pipx environments to the command that is running.
+  the account's pipx environments to the command that is running. When a worker
+  holds the lock at window setup, the window reports the update in progress
+  and retries setup on the next launch.
 - **A file path spelled with a leading `@` is judged as the file it opens.** Pi's
   `read`, `edit` and `write` drop one leading `@` from a path before they open it,
   and the guardrails' file rule read the path as written, so `read("@.env")` did

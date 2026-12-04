@@ -1407,7 +1407,10 @@ function Invoke-CoopDesktop {
     Set-CoopSetupPhase 0 8 "Setting up coop $($script:CoopVersion) for this account" 'starting the setup'
     $setupRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\install.ps1') @('--prereqs', 'auto', '--unattended')
     Reset-CoopLaunchPiVersion
-    if ($setupRc -ne 0) {
+    if ($setupRc -eq 3) {
+      $setupNote = Get-CoopToolsFollowBusyLine
+      Coop-Info $setupNote
+    } elseif ($setupRc -ne 0) {
       # Not the end of the launch (the dev VM, 2026-10-20: three tool installs
       # failed and the window never opened, with the reason in a console that
       # closed at once). When Pi and Node are there the window opens anyway,
