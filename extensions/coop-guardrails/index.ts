@@ -1138,7 +1138,6 @@ export function leadingCdDir(before: string): string | null {
  *  and arithmetic can span separators that splitShellSegments returns. */
 function firstHereDocOffset(text: string): number {
   let quote = "";
-  let arithmeticDepth = 0;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === "\\" && quote !== "'") { i++; continue; }
@@ -1149,12 +1148,21 @@ function firstHereDocOffset(text: string): number {
       i++;
     } else if (ch === "'" || ch === '"') {
       quote = ch;
-    } else if (arithmeticDepth) {
-      if (ch === "(") arithmeticDepth++;
-      if (ch === ")") arithmeticDepth--;
     } else if (text.startsWith("$((", i)) {
-      arithmeticDepth = 2;
-      i += 2;
+      // Skip shifts only after proving the whole expansion is plain arithmetic.
+      // A lone closing ')' can end a subshell inside a command substitution.
+      let nested = 0;
+      for (let end = i + 3; end < text.length; end++) {
+        const token = text[end];
+        if (text.startsWith("$(", end) || /[`;&|\r\n'"\\]/.test(token)) break;
+        if (token === "(") nested++;
+        if (token !== ")") continue;
+        if (nested === 0) {
+          if (text[end + 1] === ")") i = end + 1;
+          break;
+        }
+        nested--;
+      }
     } else if (ch === "#" && (i === 0 || (/[\s;&|()<>]/.test(text[i - 1]) && !isEscapedAt(text, i - 1)))) {
       while (i + 1 < text.length && !/[\r\n]/.test(text[i + 1])) i++;
     } else if (ch === "<" && text[i - 1] !== "<" && /^<<(?!<)-?[^\S\r\n]*[^\s;|&()<>]/.test(text.slice(i))) {

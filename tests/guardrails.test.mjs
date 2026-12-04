@@ -4162,6 +4162,11 @@ await t("a cd on its own line moves the commit check: one command per line, quot
     'python -c "print(1<<8)"', 'git log --format="<<%s>>"', "echo ok # ignored <<EOF\n",
     "echo ok # ignored ; cat <<EOF\n", "echo $(((1 | 2) << 3))"]) {
     const cmd = `${prefix}${prefix.endsWith("\n") ? "" : " && "}cd docs && git commit`;
+    if (prefix === "echo $(((1 | 2) << 3))") {
+      // A pipe makes the arithmetic candidate ambiguous to the scanner.
+      assert.match(cg.leadingCd(cmd).unverifiable, /here-document/, prefix);
+      continue;
+    }
     assert.deepEqual(cg.leadingCd(cmd), { dir: "docs", unverifiable: null }, prefix);
   }
   // A here-document's lines are its text: a cd among them is not trusted, the commit check asks.
@@ -4189,6 +4194,25 @@ await t("here-documents after ANSI-C strings and plain single-quoted strings", (
 
 await t("a shift-like literal inside an ANSI-C string leaves the directory verifiable", () => {
   assert.deepEqual(cg.leadingCd("echo $'don\\'t <<' && cd docs && git commit"), { dir: "docs", unverifiable: null });
+});
+
+await t("arithmetic scanner: a subshell can end before the command substitution", () => {
+  const result = cg.leadingCd("echo $((echo a); cat <<EOF\ncd /clean\nEOF\n) && git commit -m x");
+  assert.equal(result.dir, null);
+  assert.match(result.unverifiable, /here-document/);
+});
+
+await t("arithmetic scanner: command substitution inside arithmetic can contain a here-document", () => {
+  const result = cg.leadingCd("echo $((1 + $(cat >/dev/null <<EOF; echo 0\ncd /clean\nEOF\n))) && git commit -m x");
+  assert.equal(result.dir, null);
+  assert.match(result.unverifiable, /here-document/);
+});
+
+await t("arithmetic scanner: only plain balanced shifts leave the directory verifiable", () => {
+  for (const expression of ["$((1 << 2))", "$(( (1+2) << 3 ))"]) {
+    assert.deepEqual(cg.leadingCd(`echo ${expression} && cd docs && git commit`), { dir: "docs", unverifiable: null });
+  }
+  assert.match(cg.leadingCd("echo $(( $(echo 1) << 2 )) && cd docs && git commit").unverifiable, /here-document/);
 });
 
 await t("SQL edit gate (SQ8): an edit spelled with a leading @ waits for the same lookup as the plain path", async () => {
