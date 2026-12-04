@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.46.2] — 2026-12-04
+
 ### Changed
 - **`/semantic-model-review` is retired; use `/clean-model`.** Both reviewed a
   Power BI semantic model against the standards. `/clean-model` covers the same
