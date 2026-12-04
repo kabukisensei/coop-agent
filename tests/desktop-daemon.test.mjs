@@ -1014,4 +1014,6 @@ await check("no production go-ahead travels through the adapter: not in a reques
 });
 
 console.log(`\n${passed} daemon session tests passed, ${failed} failed.`);
-process.exit(failed > 0 ? 1 : 0);
+// No exit on success: the run ends when nothing is left open, so a timer or a
+// stream that a stopped session leaks keeps it from ending instead of passing unseen.
+if (failed > 0) process.exit(1);
