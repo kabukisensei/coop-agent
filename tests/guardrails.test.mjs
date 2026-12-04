@@ -3972,6 +3972,9 @@ await t("fabric-cicd: a deployment script's publish is a deploy; dev or test ask
   assert.equal(cg.fabricCicdRun("python deploy.py dev", dir).label, "fabric-cicd publish");
   assert.equal(cg.fabricCicdRun("python3.12 -u deploy.py dev", dir).label, "fabric-cicd publish");
   assert.equal(cg.fabricCicdRun('"C:/Users/me/pipx/venvs/ms-fabric-cli/Scripts/python.exe" deploy.py dev', dir).label, "fabric-cicd publish");
+  for (const runner of ["python.bat", "conda.bat run python", "conda run python.bat"]) {
+    assert.deepEqual(cg.fabricCicdRun(`${runner} deploy.py dev`, dir), cg.fabricCicdRun("python deploy.py dev", dir), runner);
+  }
   assert.equal(cg.fabricCicdRun("uv run deploy.py dev", dir).label, "fabric-cicd publish");
   assert.equal(cg.fabricCicdRun("cd deploy && python deploy.py dev", LIVE_ROOT).label, "fabric-cicd publish", "cd moves the script's folder");
   assert.equal(cg.fabricCicdRun("python run.py", dir).label, "fabric-cicd publish", "a local module the script imports is read");
@@ -4096,6 +4099,9 @@ await t("Fabric and Azure writes are recognised by their Windows names: az.cmd, 
   const { fabricWriteLabel, cliName } = cg;
   assert.equal(cliName("C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd"), "az");
   assert.equal(cliName("/c/tools/FAB.EXE"), "fab");
+  assert.equal(cliName('"C:\\Program Files\\nodejs\\npx.cmd"'), "npx");
+  assert.equal(cliName("'python.bat'"), "python");
+  assert.equal(cg.desktopReloadTarget('"C:\\Program Files\\nodejs\\npx.cmd" -y powerbi-desktop reload')?.label, "powerbi-desktop reload");
   assert.equal(cliName("rayfin.bat"), "rayfin");
   assert.equal(cliName("deploy.ps1"), "deploy");
   assert.equal(cliName("azcopy"), "azcopy");

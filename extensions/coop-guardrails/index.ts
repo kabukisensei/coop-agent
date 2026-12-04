@@ -708,7 +708,7 @@ export function programName(word: string): string {
  *  `x.ps1`). programName keeps `.cmd`/`.bat`/`.ps1`, so a script named `test.ps1`
  *  is never read as bash's own `test`. */
 export function cliName(word: string): string {
-  return (word || "").split(/[\\/]/).pop()?.toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, "") || "";
+  return (word || "").replace(/^(['"])(.*)\1$/s, "$2").split(/[\\/]/).pop()?.toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, "") || "";
 }
 
 /** Wrappers that run their last argument as the command: their flags that take
@@ -3298,17 +3298,17 @@ export function fabricCicdRun(cmd: string, cwd: string): FabricCicdRun | null {
     const word = resolveCommandWord(segment);
     if (!word) continue;
     const toks = tokenizeArgs(segment.slice(word.charOffset));
-    let name = word.name;
-    if (/^(cd|pushd|chdir|set-location|sl)$/.test(name)) {
+    if (/^(cd|pushd|chdir|set-location|sl)$/.test(word.name)) {
       const target = toks.slice(1).find((t) => !t.startsWith("-"));
       if (target && !/[$~`%]/.test(target)) dir = resolve(dir, target);
       continue;
     }
     let i = 0;
+    let name = cliName(toks[i]);
     if (PYTHON_RUNNERS.has(name) && (toks[1] || "").toLowerCase() === "run") {
       i = 2;
       while (i < toks.length && toks[i].startsWith("-")) i++;
-      name = programName(toks[i] || "");
+      name = cliName(toks[i] || "");
     }
     const direct = /\.py$/i.test(toks[i] || "");
     if (!direct && !PYTHON_PROGRAM.test(name)) continue;
@@ -3399,7 +3399,7 @@ export function desktopReloadTarget(cmd: string): DesktopReloadTarget | null {
   for (const { segment } of splitShellSegments(cmd)) {
     const toks = tokenizeArgs(segment.trim()).map((t) => t.replace(/^['"]|['"]$/g, ""));
     let i = 0;
-    while (i < toks.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i]) || toks[i] === "sudo" || toks[i] === "command" || toks[i] === "npx" || (toks[i - 1] === "npx" && /^(-y|--yes)$/.test(toks[i])))) i++;
+    while (i < toks.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i]) || toks[i] === "sudo" || toks[i] === "command" || cliName(toks[i]) === "npx" || (cliName(toks[i - 1] || "") === "npx" && /^(-y|--yes)$/.test(toks[i])))) i++;
     const prog = cliName(toks[i] || "");
     const sub = (toks[i + 1] || "").toLowerCase();
     const rest = toks.slice(i + 2);
