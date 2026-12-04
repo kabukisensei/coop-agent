@@ -242,19 +242,32 @@ function readLines(file: string): string[] {
     return [];
   }
 }
-function loadVibes(set?: string): string[] {
+/** The sets a session rotates through until someone picks one. What shows by
+ *  default is on client screens, so it is the client-safe commands and tips. */
+export const DEFAULT_VIBE_SETS = ["professional", "tips"];
+/** The crew's set (in-jokes): shown only when it is picked by name. */
+const INTERNAL_VIBE_SET = "coop-internal";
+/** The lines of one set (`<set>.txt`); `all` is every set but the crew's; no set
+ *  is the default rotation (DEFAULT_VIBE_SETS, or every set but the crew's when
+ *  the vibes folder has neither, as a custom COOP_VIBES_DIR may). */
+export function loadVibes(set?: string): string[] {
   const dir = vibesDir();
   try {
-    if (set) {
+    if (set && set !== "all") {
       const f = join(dir, `${set}.txt`);
       if (existsSync(f)) return readLines(f);
     }
-    const all: string[] = [];
-    for (const name of readdirSync(dir)) {
-      if (!name.endsWith(".txt")) continue;
-      all.push(...readLines(join(dir, name)));
-    }
-    return all;
+    const everyOther = (): string[] => {
+      const all: string[] = [];
+      for (const name of readdirSync(dir)) {
+        if (!name.endsWith(".txt") || name === `${INTERNAL_VIBE_SET}.txt`) continue;
+        all.push(...readLines(join(dir, name)));
+      }
+      return all;
+    };
+    if (set === "all") return everyOther();
+    const picked = DEFAULT_VIBE_SETS.flatMap((name) => readLines(join(dir, `${name}.txt`)));
+    return picked.length > 0 ? picked : everyOther();
   } catch {
     return [];
   }
@@ -451,7 +464,7 @@ export function unknownSlashCommand(text: string, known: Set<string>): string | 
 }
 
 export default function coopPowerline(pi: ExtensionAPI) {
-  let currentSet: string | undefined; // active vibe theme (undefined = all)
+  let currentSet: string | undefined; // active vibe set (undefined = the default rotation, "all" = every set but coop-internal)
   let vibes = loadVibes();
   if (vibes.length === 0) vibes = FALLBACK_VIBES;
 
@@ -728,7 +741,7 @@ export default function coopPowerline(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("coop-vibe", {
-    description: "Pick a Cooptimize vibe set (rotating feature tips & easter eggs), or show a fresh one",
+    description: "Pick a Cooptimize vibe set (rotating feature tips & easter eggs; all = every set but coop-internal), or show a fresh one",
     handler: async (args, ctx) => {
       const want = args.trim();
       const sets = vibeSets();
@@ -739,7 +752,7 @@ export default function coopPowerline(pi: ExtensionAPI) {
         }
         currentSet = want;
       } else if (want === "all") {
-        currentSet = undefined;
+        currentSet = "all";
       }
       vibes = loadVibes(currentSet);
       if (vibes.length === 0) vibes = FALLBACK_VIBES;
@@ -747,7 +760,7 @@ export default function coopPowerline(pi: ExtensionAPI) {
       if (ctx.hasUI && typeof ctx.ui.setWorkingMessage === "function") {
         ctx.ui.setWorkingMessage(v);
       }
-      ctx.ui.notify(`vibe[${currentSet ?? "all"}]: ${stripAnsi(v)}`, "info");
+      ctx.ui.notify(`vibe[${currentSet ?? DEFAULT_VIBE_SETS.join(" + ")}]: ${stripAnsi(v)}`, "info");
     },
   });
 

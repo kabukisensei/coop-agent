@@ -13,7 +13,7 @@ At launch, `bin/coop.ps1` loads, from this repo:
 | Theme | `themes/cooptimize.json` | registered via `--theme`; a user picks it in `/settings` |
 | Guardrails prompt | `docs/guardrails.md` | via `--append-system-prompt` (advisory; the `coop-guardrails` extension enforces it) |
 | Companion extensions | `extensions/coop-*/` (`coop-powerline`, `coop-tools`, `coop-guardrails`, `coop-profile`, and on Pi 1.x `coop-codemode` and `coop-router`) | via `pi -e` |
-| Vibes | `vibes/*.txt` | read by `coop-powerline` |
+| Vibes | `vibes/*.txt` | read by `coop-powerline` (`professional` + `tips` by default; another set with `/coop-vibe <set>`, `coop-internal` only by name) |
 
 So adding a capability is usually just **adding a file and committing it**.
 

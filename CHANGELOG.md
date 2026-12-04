@@ -13,6 +13,17 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the remaining steps of the old prompt (project file, plan and approval, backup,
   docs and daily log, never commit source) come from the `coop-workflow` skill
   both use. The two tips that named the old command now name `/clean-model`.
+- **The tips coop shows by default are the client-safe ones.** With no vibe set
+  picked, the terminal's working line and the window's splash rotated through
+  every file in `vibes/`, including `coop-internal.txt` (crew in-jokes, two lines
+  with swearing), on screens clients see. This reverses 0.23.0's "the default
+  rotation also includes `coop-internal`". The default rotation is now the
+  `professional` and `tips` sets only; `/coop-vibe all` is every set except
+  `coop-internal`; `/coop-vibe coop-internal` (by name) is the only way to see
+  the crew's set, and `/coop-vibe <set>` works as before. The terminal
+  (`extensions/coop-powerline`) and the window (`desktop/lib/vibes.mjs`) follow
+  the same rule; a custom `COOP_VIBES_DIR` without those two sets shows its own
+  sets.
 
 ### Fixed
 - **A file path spelled with a leading `@` is judged as the file it opens.** Pi's

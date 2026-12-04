@@ -1,6 +1,6 @@
 # tips — curated tips-only rotation: practical coop commands and working habits, no easter eggs
 # Every line is an actionable tip; keep it client-safe, plain text, and under 100 chars.
-Type /coop-vibe tips for a tips-only rotation, or /coop-vibe all for the full mix.
+Type /coop-vibe tips for a tips-only rotation, or /coop-vibe all for every client-safe set.
 Type /coop-vibe <set> to switch pools any time; bare /coop-vibe shows a fresh one.
 Type /start when you forget which command does what; it opens the task menu.
 Read .coop/project.yml before file work; it is the contract for paths and approvals.
