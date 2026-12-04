@@ -381,10 +381,20 @@ Each command maps to one of:
 
 - **daemon**: the adapter serves it from the daemon and answers in Pi's
   response envelope (`{ id, type: "response", command, success, data }`).
-- **unsupported -> terminal**: the daemon has no call for it. The adapter
-  answers as a failed Pi command does (`success: false`, `error: "unsupported
-  in daemon mode"`), and the window's default rule applies: what the window
-  cannot do opens in the terminal on the same session.
+- **unsupported -> terminal**: the daemon has no call for it, so the
+  capability stays where it is today, in the terminal. The adapter answers in
+  Pi's failure envelope (`{ id, type: "response", command, success: false,
+  error: "unsupported in daemon mode" }`) and does nothing else: it opens no
+  terminal. The window surfaces that as it does any failed command: an error
+  toast where it reports a failure (`cmdOrToast` in `renderer/app.mjs`, for
+  example "Could not switch the model: unsupported in daemon mode"), the error
+  text as the output of a `!command`, and no change for a background read or a
+  cycle key. A failed command never opens the terminal by itself. Only the
+  slash commands marked `terminal` in the tables above and the `TERMINAL_ONLY`
+  list do that on their own, and the window handles those without sending the
+  adapter anything. Whether the window should hand an unsupported command to
+  the terminal for the person is for the slice that wires this backend in;
+  nothing does so today.
 
 | Command | Maps to | In daemon mode |
 | --- | --- | --- |

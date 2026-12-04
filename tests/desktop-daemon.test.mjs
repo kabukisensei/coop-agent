@@ -347,7 +347,7 @@ await check("a snapshot then deltas become the Pi events the window's timeline a
     },
   });
   assert.deepEqual(await seen.session.request({ type: "get_commands" }), { id: "d3", type: "response", command: "get_commands", success: true, data: { commands: [] } });
-  // Anything else fails the way a Pi command fails, so the window opens the terminal for it.
+  // Anything else fails the way a Pi command fails; the window shows that failure (PARITY.md says how).
   assert.deepEqual(await seen.session.request({ type: "set_model", provider: "openai", modelId: "gpt-5" }), { id: "d4", type: "response", command: "set_model", success: false, error: "unsupported in daemon mode" });
   assert.deepEqual(await seen.session.request({ type: "bash", command: "dir" }), { id: "d5", type: "response", command: "bash", success: false, error: UNSUPPORTED });
 });
@@ -1089,6 +1089,22 @@ await check("PARITY.md, Daemon mode: each daemon command and every other window 
   for (const frame of ["hello", "snapshot", "delta message_added", "delta workflow_updated", "delta approval_requested", "delta approval_resolved", "delta question_requested", "delta question_resolved"]) {
     assert.ok(rows.has(frame) && rows.get(frame)[1].length > 5, `PARITY.md's daemon section has no row for the ${frame} frame`);
   }
+  // What "unsupported -> terminal" says happens: the adapter answers in Pi's
+  // failure envelope and the window shows a failed command (a toast). It does
+  // not say a terminal opens by itself, because nothing opens one.
+  const section = parity.slice(start, end < 0 ? undefined : end).replace(/\s+/g, " ");
+  const meaning = /- \*\*unsupported -> terminal\*\*: (.*?) \| Command \|/.exec(section);
+  assert.ok(meaning, "PARITY.md's daemon section does not say what unsupported -> terminal means");
+  assert.match(meaning[1], /answers in Pi's failure envelope \(`\{ id, type: "response", command, success: false, error: "unsupported in daemon mode" \}`\)/);
+  assert.match(meaning[1], /it opens no terminal\./);
+  assert.match(meaning[1], /an error toast/);
+  assert.match(meaning[1], /A failed command never opens the terminal by itself\./);
+  assert.match(meaning[1], /`TERMINAL_ONLY`/);
+  assert.doesNotMatch(meaning[1], /default rule applies|opens in the terminal on the same session/);
+  // That is what the window does with a failed command (renderer/app.mjs), and where its terminal-only list is.
+  const app = readFileSync(join(ROOT, "desktop", "renderer", "app.mjs"), "utf8");
+  assert.match(app, /async function cmdOrToast\(input, failure\) \{\s+const result = await cmd\(input\);\s+if \(!result\.success\) toast\(/);
+  assert.match(readFileSync(join(ROOT, "desktop", "renderer", "commands.mjs"), "utf8"), /export const TERMINAL_ONLY = /);
 });
 
 await check("no production go-ahead travels through the adapter: not in a request, not to the window, not in its source", async () => {
