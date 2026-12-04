@@ -4150,6 +4150,10 @@ await t("a cd on its own line moves the commit check: one command per line, quot
   assert.deepEqual(cg.leadingCd('echo "x; cd /q" &&'), { dir: null, unverifiable: null });
   assert.equal(gitRepoDir("echo 'one\ncd /q\ntwo' && git commit -m x", "/cwd"), "/cwd");
   // A here-document's lines are its text: a cd among them is not trusted, the commit check asks.
+  for (const delimiter of ["EOF", "1EOF", "0", "''EOF", "'---'"]) {
+    assert.match(cg.leadingCd(`cd /a <<${delimiter}\n`).unverifiable, /here-document/, delimiter);
+    assert.match(cg.leadingCd(`cat <<-${delimiter}\ncd sub\n`).unverifiable, /here-document/, delimiter);
+  }
   const here = "cat > notes.md <<'EOF'\ncd /clean\nEOF\ngit commit -m x";
   assert.equal(cg.leadingCd(here.slice(0, here.indexOf("git commit"))).dir, null);
   assert.match(cg.leadingCd(here.slice(0, here.indexOf("git commit"))).unverifiable, /here-document/);

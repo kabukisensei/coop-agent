@@ -1149,10 +1149,8 @@ export function leadingCd(before: string): { dir: string | null; unverifiable: s
     const toks = tokenizeArgs(seg.trim());
     while (toks.length && /^[({]+$/.test(toks[0])) toks.shift(); // `{ cd x && …; }`
     const word = (toks[0] || "").replace(/^[({]+/, "");
-    if (word !== "cd" && word !== "pushd") {
-      if (/(?<!<)<<(?!<)-?\s*["'\\]?[A-Za-z_]/.test(seg)) hereDoc = true;
-      continue;
-    }
+    if (/(?<!<)<<(?!<)-?\s*[^\s;|&()<>]/.test(seg)) hereDoc = true;
+    if (word !== "cd" && word !== "pushd") continue;
     const operand = toks[1];
     if (hereDoc) {
       // The lines of a here-document are its text: a `cd` among them may never run.
