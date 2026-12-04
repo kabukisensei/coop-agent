@@ -359,6 +359,12 @@ await check("update indicator: a shortcut clicked while an update installs shows
   assert.match(common, /function Write-CoopLaunchTiming[\s\S]*"timing: \$Step \$ms ms"[\s\S]*COOP_BOOT_LOG/);
   const coopPs = readFileSync(join(ROOT, "bin", "coop.ps1"), "utf8");
   for (const name of ["extension check", "standards refresh", "Azure sign-in check", "Warehouse token", "PowerShell start and loading coop"]) assert.ok(coopPs.includes(name), `coop.ps1 times the ${name}`);
+  // The window mints its Warehouse token after the project file travels as
+  // COOP_PROJECT_YML (warehouse_mcp.py's launcher_project_yml reads it), as the
+  // terminal launch does.
+  const desktopFn = coopPs.split("function Invoke-CoopDesktop {")[1];
+  assert.ok(desktopFn.indexOf("Set-CoopProjectYmlEnv") > 0, "the window exports the project file");
+  assert.ok(desktopFn.indexOf("Set-CoopProjectYmlEnv") < desktopFn.indexOf("Get-CoopFabricMcpToken"), "the window exports the project file before it mints the token");
   // The launch asks Pi's version once, and the standards refresh runs beside the other checks.
   assert.equal((common.match(/-PiVersion \(Get-CoopLaunchPiVersion\)\) \{ return \$true \}/g) || []).length, 2, "both setup checks share the launch's one `pi --version`");
   assert.equal((coopPs.match(/Invoke-CoopScript \(Join-Path \$script:CoopRoot 'scripts\\(sync|install)\.ps1'\)[^\n]*\r?\n    Reset-CoopLaunchPiVersion/g) || []).length, 2, "the setup that can move Pi makes the launch ask its version again");

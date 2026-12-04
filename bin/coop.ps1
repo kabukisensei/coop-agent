@@ -1432,15 +1432,20 @@ function Invoke-CoopDesktop {
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   if ($setupNote) { [void]$script:CoopWarnSink.Add($setupNote) }
   $token = ''
+  if (-not $printSpec) { Initialize-CoopLaunch -Window }
+  # The project file travels as COOP_PROJECT_YML before the token mints, as in
+  # Invoke-CoopPiProcess: the window opens in the client folder, whose project
+  # file sits in a repository inside it, and warehouse_mcp.py's
+  # launcher_project_yml() reads this variable for the tenant pin and the
+  # resource. Minted first, the token fell back to coop's bundled contract.
+  [void](Set-CoopProjectYmlEnv)
+  [void](Set-CoopClientFolderEnv)
   if (-not $printSpec) {
-    Initialize-CoopLaunch -Window
     Remove-Item Env:COOP_FABRIC_MCP_TOKEN -ErrorAction SilentlyContinue
     $tokenWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $token = Get-CoopFabricMcpToken
     Write-CoopLaunchTiming 'Warehouse token' $tokenWatch
   }
-  [void](Set-CoopProjectYmlEnv)
-  [void](Set-CoopClientFolderEnv)
   $piArgs = Build-CoopPiArgs
   $envMap = Get-CoopLaunchEnvMap
   # The profile location travels too, so a second window handed to an

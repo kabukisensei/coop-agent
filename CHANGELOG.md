@@ -5,6 +5,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **The window's Warehouse token now uses the client's project file.** The window
+  minted its launch token before it exported `COOP_PROJECT_YML`, so a window
+  opened in a client folder (project file in a repository inside it) minted
+  against coop's bundled contract: no tenant pin, and the Fabric resource even
+  for Azure SQL clients. It now exports the project file first, as the terminal
+  launch does.
+
 ## [0.46.1] — 2026-12-03
 
 ### Fixed
