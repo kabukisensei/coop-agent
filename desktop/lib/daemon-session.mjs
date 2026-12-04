@@ -420,9 +420,12 @@ export class DaemonSession extends EventEmitter {
       this.messageIds = ids;
       this.emit("resync", { reason: "snapshot" });
     }
+    // A listener may leave the session (stop()) on any event: the rest of the snapshot is then no one's.
+    if (this.exited) return;
     this.seq = snapshot.seq;
     this.clientId = typeof snapshot.clientId === "string" ? snapshot.clientId : "";
     this.#workflow(snapshot.workflow);
+    if (this.exited) return;
     const waiting = new Set();
     for (const approval of Array.isArray(snapshot.pendingApprovals) ? snapshot.pendingApprovals : []) waiting.add(this.#openApproval(approval));
     for (const question of Array.isArray(snapshot.pendingQuestions) ? snapshot.pendingQuestions : []) waiting.add(this.#openQuestion(question));
@@ -471,12 +474,18 @@ export class DaemonSession extends EventEmitter {
     }
   }
 
+  // Nothing is emitted, and no dialog is opened, once the session has ended:
+  // a listener may call stop() from inside any event, and the code that
+  // emitted it goes on from there.
   #emitMessage(message) {
+    if (this.exited) return;
     this.emit("event", { type: "message_start", message });
+    if (this.exited) return;
     this.emit("event", { type: "message_end", message });
   }
 
   #ui(method, fields) {
+    if (this.exited) return;
     this.emit("event", { type: "extension_ui_request", id: randomUUID(), method, ...fields });
   }
 
@@ -523,6 +532,7 @@ export class DaemonSession extends EventEmitter {
    * the id of another ask's dialog, whatever ids the daemon gives its asks.
    */
   #show(ask, { fields = ask.fields, emit = true } = {}) {
+    if (this.exited) return;
     this.asks.set(ask.key, ask);
     this.showings += 1;
     ask.dialogId = `${this.dialogPrefix}${this.showings}`;

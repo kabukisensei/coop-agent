@@ -847,6 +847,64 @@ await check("stop() closes the stream and emits exit once; waiting requests are 
   assert.throws(() => seen.session.start(), /already started/);
 });
 
+await check("stop() from inside an event listener: nothing more is emitted and no dialog is left open", async ({ daemon, open }) => {
+  // The fixture's first snapshot with something of every kind in it: two messages, a workflow phase, an approval and a question.
+  const full = { type: "snapshot", snapshot: { ...FIXTURE.snapshot.snapshot, pendingApprovals: [FIXTURE.deltas[5].op.approval], pendingQuestions: [FIXTURE.deltas[6].op.question] } };
+  /** A session whose own listener leaves it, on the first event `when` picks (seen.events holds that event already). */
+  const stopsOn = (when) => {
+    const seen = open();
+    let left = false;
+    seen.session.on("event", (event) => { if (!left && when(event)) { left = true; seen.session.stop(); } });
+    return seen;
+  };
+  const STOPPED = [{ code: 0, reason: "", stderr: "" }];
+
+  // On the first message while the snapshot is replayed: not that message's end, not the next message, no status, no card.
+  const replay = stopsOn((event) => event.type === "message_start");
+  replay.session.start();
+  (await until("the stream request", () => daemon.streams[0])).send(FIXTURE.hello, full);
+  await until("the session to stop", () => replay.exits.length);
+  assert.deepEqual(replay.events, [{ type: "message_start", message: M1 }]);
+  assert.deepEqual(replay.session.openDialogs(), []);
+  assert.deepEqual([replay.exits, replay.errors, replay.closed], [STOPPED, [], []]);
+
+  // On the workflow's status line, after the messages: the cards are not opened.
+  const phase = stopsOn((event) => event.method === "setStatus");
+  phase.session.start();
+  (await until("the second stream request", () => daemon.streams[1])).send(FIXTURE.hello, full);
+  await until("the session to stop", () => phase.exits.length);
+  assert.deepEqual(plain(phase.events), [...said(M1), ...said(M2), status("coop-workflow", "Discovering")]);
+  assert.deepEqual(phase.session.openDialogs(), []);
+  assert.deepEqual(phase.exits, STOPPED);
+
+  // On the notice that a production approval cannot be approved here: the card is not put back.
+  const notice = stopsOn((event) => event.method === "notify");
+  notice.session.start();
+  (await until("the third stream request", () => daemon.streams[2])).send(FIXTURE.hello, { type: "snapshot", snapshot: { ...FIXTURE.snapshot.snapshot, pendingApprovals: [FIXTURE.deltas[7].op.approval] } });
+  await until("the production card", () => notice.session.openDialogs().length === 1);
+  const shownBefore = notice.events.length;
+  assert.equal(notice.session.answer({ type: "extension_ui_response", id: notice.session.openDialogs()[0].id, confirmed: true }), false);
+  assert.deepEqual(notices(notice.events.slice(shownBefore)), [["warning", "This needs a separate production go-ahead, which a person gives outside this session. The coop window cannot approve it; you can decline it here."]]);
+  assert.equal(notice.events.length, shownBefore + 1, "a card was shown after the session ended");
+  assert.deepEqual(notice.session.openDialogs(), []);
+  assert.deepEqual(notice.exits, STOPPED);
+  assert.equal(daemon.posts().length, 0);
+
+  // On a card that a reconnect's snapshot opens: the question behind it is not
+  // opened, and the "Reconnecting" line is not taken away on a session that has ended.
+  const card = stopsOn((event) => event.method === "confirm");
+  card.session.start();
+  const first = await until("the fourth stream request", () => daemon.streams[3]);
+  first.send(FIXTURE.hello, FIXTURE.snapshot);
+  await until("the first snapshot", () => card.events.length >= 5);
+  first.drop();
+  (await until("the reconnect", () => daemon.streams[4])).send(FIXTURE.hello, full);
+  await until("the session to stop", () => card.exits.length);
+  assert.deepEqual(plain(card.events.slice(5)), [status("coop-daemon", "Reconnecting to coop..."), PLAIN_APPROVAL]);
+  assert.deepEqual(card.session.openDialogs(), []);
+  assert.deepEqual([card.exits, card.errors, card.closed], [STOPPED, [], []]);
+});
+
 await check("dialog ids are the session's own: approvals \"x\" and \"x#2\" never share one, and each answer goes to its own approval", async ({ daemon, open, connect }) => {
   const seen = open();
   const stream = await connect(seen, 0);
