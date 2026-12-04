@@ -5,6 +5,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- Searching for `DROP` or `TRUNCATE` with a read-only command (`grep`, `rg`, `git log -S`, and pipes of reads) no longer asks as if it were a destructive command. A command that can run SQL, writes a file, or hides a command in `$(…)`, backticks or a subshell still asks.
+
 ## [0.46.1] — 2026-12-03
 
 ### Fixed
