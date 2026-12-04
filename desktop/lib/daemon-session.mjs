@@ -390,6 +390,12 @@ export class DaemonSession extends EventEmitter {
       this.emit("protocol-error", "The coop daemon sent a snapshot without messages");
       return;
     }
+    // Its seq says which deltas it already holds. Without one it is not taken:
+    // read as 0, every delta the window has applied would be applied again.
+    if (!Number.isSafeInteger(snapshot.seq) || snapshot.seq < 0) {
+      this.emit("protocol-error", "The coop daemon sent a snapshot without a sequence number");
+      return;
+    }
     connection.snapshot = true;
     this.attempt = 0;
     this.connected = true;
@@ -414,7 +420,7 @@ export class DaemonSession extends EventEmitter {
       this.messageIds = ids;
       this.emit("resync", { reason: "snapshot" });
     }
-    this.seq = Number.isSafeInteger(snapshot.seq) ? snapshot.seq : 0;
+    this.seq = snapshot.seq;
     this.clientId = typeof snapshot.clientId === "string" ? snapshot.clientId : "";
     this.#workflow(snapshot.workflow);
     const waiting = new Set();
@@ -426,13 +432,16 @@ export class DaemonSession extends EventEmitter {
   }
 
   #onDelta(frame) {
+    // A delta that does not say where it comes in the sequence is not applied: it may be one already held.
+    if (!Number.isSafeInteger(frame.seq)) {
+      this.emit("protocol-error", "The coop daemon sent a delta without a sequence number");
+      return;
+    }
     const op = frame.op;
     if (!op || typeof op !== "object") return;
     // A delta the snapshot already holds (or one sent twice) is not applied again.
-    if (Number.isSafeInteger(frame.seq)) {
-      if (frame.seq <= this.seq) return;
-      this.seq = frame.seq;
-    }
+    if (frame.seq <= this.seq) return;
+    this.seq = frame.seq;
     switch (op.kind) {
       case "message_added": {
         const shaped = toPiMessage(op.message);

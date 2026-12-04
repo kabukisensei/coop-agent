@@ -407,6 +407,67 @@ await check("a dropped stream reconnects and the next snapshot is the truth: no 
   assert.deepEqual((await seen.session.request({ type: "get_messages" })).data.messages, [M1, M4]);
 });
 
+await check("seq: a delta or a snapshot without a whole-number seq is a protocol error and is not applied", async ({ daemon, open, connect }) => {
+  const DELTA = "The coop daemon sent a delta without a sequence number";
+  const SNAPSHOT = "The coop daemon sent a snapshot without a sequence number";
+  const NOT_JSON = "The coop daemon sent a frame that is not JSON";
+  const seen = open();
+  const stream = await connect(seen);
+  await until("every frame's events", () => seen.events.length >= BUILT.length);
+  const before = seen.events.length;
+
+  // What each of these deltas would do if it were applied: a message, a status, a card closed, a card opened.
+  const message = { kind: "message_added", message: { id: "msg_unsequenced", ts: "2026-12-04T09:00:50.000Z", role: "assistant", text: "Not in the sequence." } };
+  const workflow = { kind: "workflow_updated", workflow: { phase: "handoff" } };
+  const resolved = { kind: "approval_resolved", approvalId: "apr_plain01", approved: true };
+  const asked = { kind: "question_requested", question: { ...FIXTURE.deltas[8].op.question, questionId: "q_unsequenced" } };
+  stream.send({ type: "delta", op: message }); // seq missing
+  stream.send({ type: "delta", seq: null, op: workflow });
+  stream.send({ type: "delta", seq: "12", op: resolved }); // a string
+  stream.send({ type: "delta", seq: 12.5, op: asked }); // not a whole number
+  stream.raw(`data: {"type":"delta","seq":1e999,"op":${JSON.stringify(message)}}\n\n`); // reads as Infinity
+  stream.raw(`data: {"type":"delta","seq":9007199254740993,"op":${JSON.stringify(workflow)}}\n\n`); // past the whole numbers a double holds
+  stream.raw(`data: {"type":"delta","seq":NaN,"op":${JSON.stringify(message)}}\n\n`); // NaN is not JSON: the whole frame is refused
+  // The next delta of the sequence is applied, and is the only thing the window sees.
+  stream.send({ type: "delta", seq: 12, op: { kind: "workflow_updated", workflow: { phase: "execute" } } });
+  await until("the next delta of the sequence", () => seen.events.length > before);
+  assert.deepEqual(plain(seen.events.slice(before)), [status("coop-workflow", "Making changes")]);
+  assert.deepEqual(seen.errors, [DELTA, DELTA, DELTA, DELTA, DELTA, DELTA, NOT_JSON]);
+  assert.deepEqual(seen.closed, []);
+  assert.deepEqual(plain(seen.session.openDialogs()), [PLAIN_APPROVAL, LAYOUT_QUESTION, PRODUCTION_APPROVAL, NOTE_QUESTION]);
+  const state = (await seen.session.request({ type: "get_state" })).data;
+  assert.deepEqual([state.messageCount, state.daemon.seq, state.daemon.workflowPhase], [5, 12, "execute"]);
+
+  // A snapshot without a usable seq is not taken. Read as 0 it would put the
+  // window behind every delta it has applied, and each would be applied again.
+  const other = FIXTURE.reconnect.snapshot; // another state: a sixth message, two dialogs gone
+  for (const seq of [undefined, null, "15", 1.5, -1]) stream.send({ type: "snapshot", snapshot: { ...other, seq } });
+  stream.raw(`data: ${JSON.stringify({ type: "snapshot", snapshot: { ...other, seq: "NaN" } }).replace("\"NaN\"", "NaN")}\n\n`);
+  // A delta the window holds already (seq 4, "Planning"), then the next of the sequence.
+  stream.send(FIXTURE.deltas[1], { type: "delta", seq: 13, op: { kind: "workflow_updated", workflow: { phase: "verify" } } });
+  await until("the delta after the snapshots", () => seen.events.length > before + 1);
+  assert.deepEqual(plain(seen.events.slice(before + 1)), [status("coop-workflow", "Verifying")]);
+  assert.deepEqual(seen.errors.slice(7), [SNAPSHOT, SNAPSHOT, SNAPSHOT, SNAPSHOT, SNAPSHOT, NOT_JSON]);
+  assert.deepEqual([seen.closed, seen.resyncs, seen.exits], [[], [], []]);
+  assert.equal(seen.session.openDialogs().length, 4);
+  assert.equal((await seen.session.request({ type: "get_state" })).data.daemon.seq, 13);
+
+  // A connection's first snapshot without a seq shows nothing, and no delta is applied until a good one comes.
+  const fresh = open();
+  fresh.session.start();
+  const next = await until("the second stream request", () => daemon.streams[1]);
+  const { seq, ...unsequenced } = FIXTURE.snapshot.snapshot;
+  assert.equal(seq, 2);
+  next.send(FIXTURE.hello, { type: "snapshot", snapshot: unsequenced }, FIXTURE.deltas[0]);
+  await until("the snapshot to be refused", () => fresh.errors.length);
+  assert.deepEqual(fresh.events, []);
+  next.send(FIXTURE.snapshot, FIXTURE.deltas[1]);
+  await until("the delta after the good snapshot", () => fresh.events.length >= 6);
+  // The message of the delta sent behind the refused snapshot (seq 3) is not there.
+  assert.deepEqual(plain(fresh.events), [...said(M1), ...said(M2), status("coop-workflow", "Discovering"), status("coop-workflow", "Planning")]);
+  assert.deepEqual([fresh.errors, fresh.exits], [[SNAPSHOT], []]);
+});
+
 await check("a frame split across chunks, CRLF and CR line ends, keepalive comments and multi-line data read the same", async ({ daemon, open }) => {
   // The fixture's stream written three ways (LF with other fields and
   // keepalive comments, CRLF with the JSON over several data lines, bare CR),
