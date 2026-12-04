@@ -159,6 +159,7 @@ try {
   Test-Stopped 'coop install --frce' (Invoke-Lifecycle $coop @('install', '--frce')) 2 $usage.install $ranIt
   Test-Stopped 'coop update --help' (Invoke-Lifecycle $coop @('update', '--help')) 0 $usage.update $ranIt
   Test-Stopped 'coop update --chek' (Invoke-Lifecycle $coop @('update', '--chek')) 2 $usage.update $ranIt
+  Test-Stopped 'coop sync --bogus --help' (Invoke-Lifecycle $coop @('sync', '--bogus', '--help')) 0 $usage.sync $ranIt
   Test-Stopped 'coop sync --help' (Invoke-Lifecycle $coop @('sync', '--help')) 0 $usage.sync $ranIt
   Test-Stopped 'coop dev sync --help' (Invoke-Lifecycle $coop @('dev', 'sync', '--help')) 0 $usage.sync $ranIt
   Test-Stopped 'coop sync --anything' (Invoke-Lifecycle $coop @('sync', '--anything')) 2 $usage.sync $ranIt

@@ -21,9 +21,9 @@ $ErrorActionPreference = 'Continue'
 # coop sync takes no flags (install, update and doctor --fix run it bare). Help
 # prints the usage and exits 0; anything else on the line prints it and exits 2,
 # before anything is installed or written (a blank argument is no flag).
+$syncHelp = $args -ccontains '--help' -or $args -ccontains '-h' -or $args -ccontains '-?'
 foreach ($a in $args) {
   if ([string]::IsNullOrWhiteSpace([string]$a)) { continue }
-  $syncHelp = ($a -cin @('-h', '--help', '-?'))
   if (-not $syncHelp) { Coop-Err "sync: unknown flag '$a'" }
   Coop-Say 'Usage: coop sync'
   Coop-Say "  Brings coop's Pi extensions to their pins and places the read-only MCP config and brand assets (no flags)."

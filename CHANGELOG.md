@@ -73,7 +73,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   `coop sync` ignored everything on its line, a mistyped `coop update --chek` ran
   the real update, and `coop uninstall --keep-tool --yes` removed the tools. Each
   of the four now prints its usage and exits 0 for `-h`, `--help` or `-?` (given
-  anywhere on the line), and prints the usage and exits 2 for a flag it does not
+  anywhere on the line, including `coop sync --bogus --help`), and prints the usage and exits 2 for a flag it does not
   know, before any tool is started or any file is written. Every flag they
   accepted before still works, including `--pi-latest` (deprecated, still warns)
   and the ones coop passes itself (`--prereqs auto`, `--unattended`).
