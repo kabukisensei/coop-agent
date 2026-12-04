@@ -246,8 +246,9 @@ stay, and so do a terminal install's `coop` command and "coop (terminal)" icon.
 GitHub for the newest release every night at 03:00 (and hourly until it
 succeeds, and when someone signs in) and installs it while no coop window or
 `coop` terminal from the package is open. You never run `coop update` for the
-window: that command only reports when the last check ran and which version is
-installed. The next time you open coop after an update, it prints one line
+window. The command reports the machine update status and brings this account's
+tools to the installed package's pins. If an automatic tool update is running,
+the command reports that and leaves it to finish. The next time you open coop after an update, it prints one line
 saying so, with a link to the release notes; `coop doctor` shows the same on its
 install row and names the log, `%ProgramData%\coop\logs\update.log`, if a
 run failed.

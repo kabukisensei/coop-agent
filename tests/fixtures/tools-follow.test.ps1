@@ -33,6 +33,12 @@
 #      trigger in Initialize-CoopLaunch / Invoke-LaunchPi this fails), and on a
 #      no-pin release prints the sync line and starts nothing;
 #      coop update --check and doctor's note say what coop does by itself;
+#      a manual command (coop update, coop install, coop doctor --fix) and the
+#      worker never converge the same pipx environments at once: with the
+#      profile's mutex held by a worker the command says so and stops without
+#      starting its setup (worker-first); the command holds the mutex for its
+#      decision and its setup, its child script does not ask for it again, and
+#      a worker or a launch started meanwhile does nothing (manual-first);
 #   F. a developer clone: nothing decided, nothing written, nothing started.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '_common.ps1')
@@ -44,6 +50,7 @@ $saved = Save-Env @('PATH', 'HOME', 'USERPROFILE', 'COOP_DIR', 'COOP_AGENT_DIR',
   'COOP_NO_TOOLS_FOLLOW', 'COOP_NO_DOCS_REFRESH', 'COOP_BUILTIN_POWERSHELL', 'COOP_SKIP_AZ', 'COOP_AZ_BIN', 'COOP_NO_ONBOARD', 'COOP_NO_MODEL_LOGIN',
   'COOP_AUTO_UPDATE_LATEST', 'COOP_SKIP_UPDATE_CHECK', 'COOP_PIPX_BIN', 'COOP_PIPX_HOME', 'PIPX_STATE', 'COOP_FABRIC_MCP_TOKEN', 'COOP_DESKTOP_SPEC',
   'COOP_STANDARDS_ROOT', 'COOP_STANDARDS_STATE', 'COOP_STANDARDS_SNAPSHOT_ROOT', 'COOP_SKIP_EXT_CHECK', 'COOP_TEST_TF_CALLS', 'npm_config_prefix')
+$saved += Save-Env @('COOP_TEST_MANUAL_LOG')
 try {
   $manifest = [System.IO.File]::ReadAllText((Join-Path $root 'config\release-manifest.json')) | ConvertFrom-Json
   $piPin = [string]$manifest.pi.version
@@ -875,6 +882,92 @@ try {
   $bigLines = @(Get-Content -LiteralPath $bigLog)
   if ($before -le 1048576 -or $after -gt 600000 -or $bigLines[0] -notmatch '^2026-12-02 10:00:00 line \d{5} x+$' -or $bigLines[-1] -notmatch '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d the newest line$') { Ko "the bounded log: $before -> $after bytes; first '$($bigLines[0])' last '$($bigLines[-1])'" }
   else { Ok "the worker's log is cut to its newest half at a line start once it passes 1 MB ($before -> $after bytes)" }
+
+  # Exercise the manual entry points in the snapshot. Replace install's first fleet-plan
+  # read and the sync child with a probe, so even a missing lock cannot install software.
+  $env:COOP_PIPX_BIN = Join-Path $t 'no-pipx'
+  $manualLog = Join-Path $t 'manual-children'
+  $env:COOP_TEST_MANUAL_LOG = $manualLog
+  $probe = @'
+param([string]$Step)
+. (Join-Path $PSScriptRoot '../lib/common.ps1')
+function Invoke-CoopToolsFollowConverge { return (New-CoopToolsFollowRow 'fixture' $true 'probe') }
+$mutex = Lock-CoopToolsFollow
+$held = -not $mutex
+Unlock-CoopToolsFollow $mutex
+$worker = Invoke-CoopToolsFollowRun
+[System.IO.File]::AppendAllText($env:COOP_TEST_MANUAL_LOG, "$Step held=$held worker=$worker`n")
+exit 0
+'@
+  $bomUtf8 = New-Object System.Text.UTF8Encoding $true
+  $probePath = Join-Path $snapshot 'scripts\probe.ps1'
+  [System.IO.File]::WriteAllText($probePath, $probe, $bomUtf8)
+  $install = [System.IO.File]::ReadAllText((Join-Path $root 'scripts\install.ps1'))
+  $firstPlan = '$PLAN = Get-CoopFleetPlan'
+  if (-not $install.Contains($firstPlan)) { throw 'install probe could not locate the first fleet plan' }
+  $probeInstall = '& (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "probe.ps1") install; exit $LASTEXITCODE'
+  $install = $install.Replace($firstPlan, $probeInstall + "`n" + $firstPlan)
+  [System.IO.File]::WriteAllText((Join-Path $snapshot 'scripts\install.ps1'), $install, $bomUtf8)
+  [System.IO.File]::WriteAllText((Join-Path $snapshot 'scripts\sync.ps1'), "& (Join-Path `$PSScriptRoot 'probe.ps1') sync; exit `$LASTEXITCODE", $bomUtf8)
+  function Invoke-Manual([string]$Script, [string[]]$ScriptArgs = @()) {
+    Remove-Item -LiteralPath $manualLog -Force -ErrorAction SilentlyContinue
+    $path = Join-Path $snapshot "scripts\$Script.ps1"
+    $argv = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $path + '"')) + $ScriptArgs
+    $proc = Start-Process -FilePath $psExe -ArgumentList $argv -PassThru -NoNewWindow -WorkingDirectory $home2 -RedirectStandardInput $in -RedirectStandardOutput $so -RedirectStandardError $se
+    $null = $proc.Handle
+    try {
+      if (-not $proc.WaitForExit(120000)) {
+        if ($isWindowsHost) { & taskkill.exe /PID $proc.Id /T /F | Out-Null } else { $proc.Kill($true) }
+        throw "$Script did not finish within two minutes"
+      }
+      $script:manualRc = $proc.ExitCode
+      return ([System.IO.File]::ReadAllText($so) + [System.IO.File]::ReadAllText($se))
+    } finally { $proc.Dispose() }
+  }
+  $olderMarker = '0.45.0+0123456789abcdef'
+  $runningRecord = [ordered]@{ schema_version = 1; stamp = $wantStamp; tools = (Get-CoopStampToolsKey $wantStamp); version = '0.46.0'; result = 'running'; pid = 0; pid_started = 0; started = (Get-Date).ToString('o'); finished = ''; attempts = 1; pending = @(); reported = $false }
+  $busyLine = "coop is updating this account's tools right now (started $(Format-CoopToolsFollowClock $runningRecord.started)); check again in a few minutes"
+  $mutex = Lock-CoopToolsFollow
+  if (-not $mutex) { throw 'fixture could not hold the profile mutex' }
+  try {
+    foreach ($command in @('update', 'install', 'doctor')) {
+      [System.IO.File]::WriteAllText($marker, $olderMarker)
+      Write-CoopToolsFollowState $runningRecord
+      $beforeRecord = [System.IO.File]::ReadAllText($record)
+      $flags = @()
+      if ($command -eq 'doctor') { $flags += '--fix' }
+      $out = Invoke-Manual $command $flags
+      if (-not $out.Contains($busyLine) -or (Test-Path -LiteralPath $manualLog) -or
+          [System.IO.File]::ReadAllText($marker) -ne $olderMarker -or [System.IO.File]::ReadAllText($record) -ne $beforeRecord -or
+          ($command -ne 'doctor' -and $manualRc -ne 0)) {
+        Ko "worker first: $command (rc=$manualRc, reached setup=$(Test-Path -LiteralPath $manualLog), busy line=$($out.Contains($busyLine)))"
+      } else { Ok "worker first: $command reports the running update and leaves setup, marker and worker record alone" }
+    }
+    $out = Invoke-Manual 'install' @('--unattended')
+    if ($manualRc -ne 3 -or -not $out.Contains($busyLine) -or (Test-Path -LiteralPath $manualLog)) {
+      Ko "a busy unattended install must tell the window to leave setup pending (rc=$manualRc)"
+    } else { Ok 'a busy unattended install leaves the window setup due for retry' }
+  } finally { Unlock-CoopToolsFollow $mutex }
+
+  foreach ($case in @(
+    @{ Script='update'; Step='install'; Marker=$olderMarker; Worker='running' }
+    @{ Script='update'; Step='sync'; Marker=('0.45.0+' + (Get-CoopStampToolsKey $wantStamp)); Worker='current' }
+    @{ Script='install'; Step='install'; Marker=$olderMarker; Worker='running' }
+    @{ Script='doctor'; Step='sync'; Marker=$olderMarker; Worker='running' }
+  )) {
+    [System.IO.File]::WriteAllText($marker, $case.Marker)
+    Remove-Item -LiteralPath $record -Force -ErrorAction SilentlyContinue
+    $flags = @()
+    if ($case.Script -eq 'doctor') { $flags += '--fix' }
+    $out = Invoke-Manual $case.Script $flags
+    $observed = if (Test-Path -LiteralPath $manualLog) { [System.IO.File]::ReadAllText($manualLog).Trim() } else { 'no setup' }
+    $afterMarker = [System.IO.File]::ReadAllText($marker).Trim()
+    if ($observed -ne "$($case.Step) held=True worker=$($case.Worker)" -or (Test-Path -LiteralPath $record) -or
+        ($case.Script -ne 'doctor' -and $manualRc -ne 0) -or ($case.Script -eq 'update' -and $afterMarker -ne $wantStamp)) {
+      Ko "manual first: $($case.Script) via $($case.Step) (rc=$manualRc, $observed, marker=$afterMarker)"
+    } else { Ok "manual first: $($case.Script) reaches $($case.Step) with the profile mutex held and the worker declines" }
+  }
+  Remove-Item Env:\COOP_PIPX_BIN -ErrorAction SilentlyContinue
 
   # --- F. a developer clone keeps today's behaviour ----------------------------------------
   Remove-Item Env:\COOP_BUNDLED_RUNTIME -ErrorAction SilentlyContinue

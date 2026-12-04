@@ -1213,7 +1213,9 @@ to match coop X in the background" and starts one detached worker
 (`scripts\tools-follow.ps1`, hidden, below normal priority, in the built-in
 Windows PowerShell) that runs the same convergence functions `coop install` and
 `coop update` run, one tool at a time, to the release manifest's exact pins;
-coop stays usable meanwhile, and the next launch says how it went. A tool a
+coop stays usable meanwhile, and the next launch says how it went. If this
+worker is already running, `coop update`, `coop install` and `coop doctor --fix`
+report that the account's tools are updating and skip the repair. A tool a
 running process holds (a `data_doc` scan, an MCP server) is left as it is when
 it is already at its pin, and skipped and tried again when it is behind; a
 failed run is tried again at a later launch, not sooner than an hour after it

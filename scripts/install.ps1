@@ -110,6 +110,37 @@ for ($ai = 0; $ai -lt $args.Count; $ai++) {
   }
 }
 
+if ((Test-CoopBundledRuntime) -and (Test-CoopMachineInstall)) {
+  $mutexName = Get-CoopToolsFollowMutexName
+  if ($env:COOP_TOOLS_INSTALL_MUTEX -eq $mutexName) {
+    # This synchronous child is covered by the waiting install or update.
+    Remove-Item Env:COOP_TOOLS_INSTALL_MUTEX
+  } else {
+    $mutex = Lock-CoopToolsFollow
+    if (-not $mutex) {
+      Coop-Info (Get-CoopToolsFollowBusyLine)
+      # A window setup caller records success on exit 0. Leave it due for retry.
+      if ($UNATTENDED) { exit 3 }
+      exit 0
+    }
+    # Keep ownership on one thread while the child runs its usual prerequisite
+    # checks and Coop-Unit jobs under the same edition of PowerShell.
+    try {
+      $env:COOP_TOOLS_INSTALL_MUTEX = $mutexName
+      $global:LASTEXITCODE = $null
+      & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @args
+      if ($null -eq $LASTEXITCODE) { exit 1 }
+      exit $LASTEXITCODE
+    } catch {
+      Coop-Err 'could not run the account setup'
+      exit 1
+    } finally {
+      Remove-Item Env:COOP_TOOLS_INSTALL_MUTEX -ErrorAction SilentlyContinue
+      Unlock-CoopToolsFollow $mutex
+    }
+  }
+}
+
 # --- What we install: the release manifest, through Get-CoopFleetPlan ----------
 # One manifest-driven plan (lib/common.ps1) feeds install, update, sync and
 # uninstall: Pi, the extensions (converged by the sync child in the last step),
