@@ -3975,6 +3975,9 @@ await t("fabric-cicd: a deployment script's publish is a deploy; dev or test ask
   for (const runner of ["python.bat", "conda.bat run python", "conda run python.bat"]) {
     assert.deepEqual(cg.fabricCicdRun(`${runner} deploy.py dev`, dir), cg.fabricCicdRun("python deploy.py dev", dir), runner);
   }
+  for (const runner of ['py"thon"', 'u"v" run', String.raw`C:\tools\"python.exe"`, 'conda run py"thon".cmd']) {
+    assert.equal(cg.fabricCicdRun(`${runner} deploy.py dev`, dir)?.label, "fabric-cicd publish", runner);
+  }
   assert.equal(cg.fabricCicdRun("uv run deploy.py dev", dir).label, "fabric-cicd publish");
   assert.equal(cg.fabricCicdRun("cd deploy && python deploy.py dev", LIVE_ROOT).label, "fabric-cicd publish", "cd moves the script's folder");
   assert.equal(cg.fabricCicdRun("python run.py", dir).label, "fabric-cicd publish", "a local module the script imports is read");

@@ -58,7 +58,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   (`az.cmd group delete`), `sqlsc` for the SQL source control check, and the
   Power BI Desktop reload check. Desktop reloads through a Windows `npx`
   launcher and fabric-cicd scripts run by Windows Python or Conda launchers
-  receive the same checks as their plain command names.
+  receive the same checks as their plain command names, including when only
+  part of the program name is quoted.
 - **A `cd` on its own line moves the commit check to that folder.** The check
   that finds the repository of a `git commit` split the command on `&&`, `||`,
   `;`, `&` and `|` only, so `echo hi`, `cd /other`, `git commit` on three lines

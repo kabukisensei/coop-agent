@@ -3305,11 +3305,11 @@ export function fabricCicdRun(cmd: string, cwd: string): FabricCicdRun | null {
       continue;
     }
     let i = 0;
-    let name = cliName(toks[i]);
+    let name = cliName(word.name);
     if (PYTHON_RUNNERS.has(name) && (toks[1] || "").toLowerCase() === "run") {
       i = 2;
       while (i < toks.length && toks[i].startsWith("-")) i++;
-      name = cliName(toks[i] || "");
+      name = cliName(programName(toks[i] || ""));
     }
     const direct = /\.py$/i.test(toks[i] || "");
     if (!direct && !PYTHON_PROGRAM.test(name)) continue;
