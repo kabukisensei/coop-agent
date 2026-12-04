@@ -108,9 +108,14 @@ try {
   }
   # The scripts' own reading of -? (no host in between): the flag handed over as a value.
   foreach ($pair in @(@($install, $usage.install), @($update, $usage.update), @($sync, $usage.sync), @($uninstall, $usage.uninstall))) {
+    # Windows PowerShell 5.1 turns a native command's stderr lines into error records, which
+    # throw under 'Stop' (the usage text goes to stderr): read them under 'Continue'.
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     $text = (& $psExe -NoLogo -NoProfile -NonInteractive -Command "`$f = @('-?'); & '$($pair[0])' @f; exit `$LASTEXITCODE" 2>&1 | Out-String)
-    if ($LASTEXITCODE -eq 0 -and $text.Contains($pair[1])) { Ok "$(Split-Path -Leaf $pair[0]) reads -? as help when it is handed the flag" }
-    else { Ko "$(Split-Path -Leaf $pair[0]) must read -? as help (exit $LASTEXITCODE)" $text }
+    $helpRc = $LASTEXITCODE
+    $ErrorActionPreference = $eap
+    if ($helpRc -eq 0 -and $text.Contains($pair[1])) { Ok "$(Split-Path -Leaf $pair[0]) reads -? as help when it is handed the flag" }
+    else { Ko "$(Split-Path -Leaf $pair[0]) must read -? as help (exit $helpRc)" $text }
   }
   Test-Stopped 'install.ps1 --force --yes --help (help after other flags)' (Invoke-Lifecycle $install @('--force', '--yes', '--help')) 0 $usage.install
   Test-Stopped 'install.ps1 --prereqs --help (help where a value was expected)' (Invoke-Lifecycle $install @('--prereqs', '--help')) 0 $usage.install
