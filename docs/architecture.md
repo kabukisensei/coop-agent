@@ -541,7 +541,7 @@ flowchart TD
       fmcp["fabric"]
       pmcp["powerbi-modeling-mcp (edits ask)"]
       lmcp["microsoft-learn"]
-      smcp["fabric-sqlendpoint (SQL asks)"]
+      smcp["fabric-sqlendpoint (SQL writes ask)"]
     end
     mcpad --> MCP
 

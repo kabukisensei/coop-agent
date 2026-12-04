@@ -36,7 +36,7 @@ Run /setup-project to create or edit .coop/project.yml; the wizard keeps fields 
 Type /new after editing .coop/project.yml; the guardrails read the contract only at session start.
 Type /standards-status to check which coop-standards commit is active and whether it is fresh.
 Set standards.<domain>.path in project.yml to replace the shared wiki for one domain only.
-Type /approvals before a live query to see what this session is already allowed to read.
+Compare production with dev using a focused read on each. Neither read needs approval.
 Type /approvals revoke when you want the next MCP edit to ask again.
 Run /share-learning when a correction should reach the whole team, not just this session.
 Type /export before /new to keep an HTML copy of a session worth referring back to.

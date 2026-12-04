@@ -95,7 +95,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   lineage note all say never to scan or build unasked. `/discovery` loses the
   step; `/fabric-architecture-review` reads the existing docs and lineage. Their
   `git status` and `git pull` step stays: the workflow and the approval policy
-  allow it.
+  allow it. The impact-analysis and data-doc skills also use existing docs
+  unless the user requests a scan or build. The setup wizard, tool description,
+  default tips and reference docs now describe the same live-read policy.
 
 ## [0.46.1] — 2026-12-03
 

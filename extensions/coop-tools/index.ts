@@ -2403,7 +2403,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
   await offerShare(ctx, path);
 
   if (!settings.repositories.length) {
-    notify(ctx, "Discovery mode is ready. Coop can inspect dev/test metadata read-only; row data and production access still ask first.", "info");
+    notify(ctx, "Discovery mode is ready. Coop can read metadata and rows on any environment, including production. Writes require approval.", "info");
   }
   return true;
 }
@@ -3526,7 +3526,7 @@ export default function coopTools(pi: ExtensionAPI) {
     name: "fabric_sql_query",
     label: "Fabric SQL Query (pyodbc fallback)",
     description: "Governed pyodbc read of one bounded SELECT against the contract's default sql_targets entry, or the entry `environment` names (dev, test or prod, to compare them, or <env>@<set> for a second engine under sql_targets.named such as dev@serverless), (Azure SQL, Fabric SQL database, Synapse serverless, Fabric Warehouse/Lakehouse), or the canonical Fabric SQL target without sql_targets. When a managed fabric-sqlendpoint MCP tool exists, attempt it first and call fabric_sql_query only after that actual attempt fails (unavailable/missing, authentication, timeout, connection, transport). Never use it for SQL/business/query rejection. Accepts no target, server, credential, or token fields.",
-    promptSnippet: "Post-MCP-failure pyodbc fallback for one approval-gated bounded Fabric SELECT TOP read",
+    promptSnippet: "Post-MCP-failure pyodbc fallback for one bounded Fabric SELECT TOP read",
     promptGuidelines: [
       "With a managed fabric-sqlendpoint MCP server, attempt it first; call fabric_sql_query only after an actual unavailable/authentication/timeout/connection/transport/tool-missing failure, never for SQL/business/query rejection, and never cascade automatically. Direct sql_targets kinds (Azure SQL, Fabric SQL database, Synapse) have no MCP server: fabric_sql_query is the live read route.",
       "Use only one plain SELECT with a literal TOP bound; mutations, batches, cross-database names, and unbounded reads are rejected before authentication or connection.",

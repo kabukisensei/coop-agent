@@ -387,10 +387,8 @@ by hand or by `/setup-project`, gets `contract_changed` and connects nowhere unt
 guardrails' trusted snapshot did not authorize.
 
 Governance (`extensions/coop-guardrails`): `sql_impact` is a metadata read, so it
-runs without a prompt when the trusted contract snapshot resolves a dev or test
-target (the ready `sql_targets` default, or the managed Fabric entry's environment
-without `sql_targets`); a production or unresolved target asks once per call (and
-is blocked headlessly); a call carrying any field beyond `object` is blocked. The
+runs without a prompt on every environment, including production or an
+unresolved target. A call carrying any field beyond `object` is blocked. The
 audit records a fixed label and the environment, never the object name. The tool's
 text output adds a `data_doc` lineage hint when built docs exist in the folder, and
 the `coop-workflow` skill calls `sql_impact` before
@@ -571,9 +569,8 @@ manifest says so; tables still land. A machine without the package answers
 `tool_timeout` and `tool_failed` are the package not answering.
 
 Governance (`extensions/coop-guardrails`): `status` runs without a prompt or an
-audit row (it reads a folder); `snapshot` follows the `sql_impact` rule (a resolved
-dev or test target runs without a prompt, production or an unresolved target asks
-once per call and is blocked headlessly, any other field or command is blocked).
+audit row (it reads a folder); `snapshot` reads catalog metadata without a prompt on every
+environment. The guardrails block any extra field or unknown command.
 The session-start note names the snapshot's state so coop reads the object's file
 before writing SQL, offers a refresh when it is stale, and offers the first
 snapshot when none exists (only where the contract has a `sql_targets` section;
@@ -979,7 +976,7 @@ Per `.coop/project.yml` and `docs/guardrails.md`:
 | Server | Allowed by default | Requires explicit approval |
 |--------|--------------------|----------------------------|
 | `fabric` | `list`, `read`, `inspect` (read-only **by policy**) | `create`, `update`, `delete`, `deploy` |
-| `fabric-sqlendpoint` | separate managed direct HTTP SQL endpoint | every `executeSQL` / `execute_query` call; DDL/DML/destructive SQL is classified before row-read handling |
+| `fabric-sqlendpoint` | plain reads on the managed HTTP SQL endpoint, including production | writes and ambiguous SQL through `executeSQL` / `execute_query` |
 | `powerbi-modeling-mcp` (`--readwrite`) | `Get`, `List`, `Export`, connect, trace | `Create`, `Update`, `Rename`, refresh (session approval allowed); `Delete`, imports, `DeployToFabric`, unknown operations and production (every time) |
 | `microsoft-learn` | docs lookups (always-current) | — |
 
@@ -1119,13 +1116,10 @@ validated once, by `lib/fabric_token_runner.mjs`, against `WARNING_STATES` in
 `lib/warehouse_mcp.py`. Live dev/test verification remains pending on the
 signed-in user, tenant, target, and Fabric permissions.
 
-For a verified managed target, one approved session scope covers matching single
-`SELECT` calls with a literal `TOP` bound, including bracketed names such as
-`[Calendar Month Date]` and escaped `]]` inside identifiers. Dynamic namespace and
-central-proxy calls share that grant. Identifier text cannot hide a three-part or
-four-part cross-database name. Double-quoted identifiers, unfamiliar SQL, batches,
-and mutations do not inherit this grant; scope expansion asks again. Rejecting an
-expansion retains the earlier grant; revocation and a new session clear it.
+The managed endpoint accepts a plain SQL read through either the dynamic
+namespace or the central proxy without an approval prompt, including in
+production. A literal `TOP` limit is optional on this MCP route. The guardrails
+classify writes and ambiguous statements separately.
 
 For a managed Fabric target the live SQL route is that MCP server. `fabric_sql_query`
 is coop's native bounded read: the route for `sql_targets:` entries (the workflow's

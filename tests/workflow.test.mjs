@@ -175,3 +175,24 @@ assert.match(readFileSync(join(ROOT, "skills/coop-workflow/SKILL.md"), "utf8"), 
 assert.match(readFileSync(join(ROOT, "skills/git-helper/SKILL.md"), "utf8"), /PASS,\s+FAIL\s+or\s+NOT\s+RUN[\s\S]*Decisions\s+&\s+assumptions/, "git-helper PR template carries the verification and decisions sections");
 
 console.log("✓ workflow slice tests passed");
+
+// Reader-facing policy reaches agents through skills, tool descriptions and tips too.
+const policyPaths = [
+  ...readdirSync(join(ROOT, "skills")).map((name) => `skills/${name}/SKILL.md`).filter((path) => existsSync(join(ROOT, path))),
+  ...readdirSync(join(ROOT, "prompts")).filter((name) => name.endsWith(".md")).map((name) => `prompts/${name}`),
+  "extensions/coop-tools/index.ts", "extensions/coop-tools/README.md",
+  "docs/guardrails-reference.md", "docs/tool-contract.md", "docs/architecture.md",
+  "vibes/professional.txt", "vibes/tips.txt",
+];
+const stalePolicy = [
+  /production reads? (?:still )?(?:asks?|requires? approval)|production(?: or (?:an? )?unresolved)? (?:target|access) (?:still )?asks?\b/i,
+  /approval-gated bounded Fabric SELECT|production-read (?:and edit approvals|session)|production-read-session-granted/i,
+  /production: one question per session|before a live query to see what this session is already allowed to read/i,
+  /test reads keep the `TOP|approved session scope covers matching single `SELECT`|fabric-sqlendpoint \(SQL asks\)/i,
+  /\*\*(?:Scan|Build)\.\*\* Run `coop-data-doc|— `scan` to refresh `graph.json`, then read|to run `data_doc \(build\)` if the docs look stale/,
+];
+const stalePaths = policyPaths.filter((path) => {
+  const content = readFileSync(join(ROOT, path), "utf8").replace(/\s+/g, " ");
+  return stalePolicy.some((pattern) => pattern.test(content));
+});
+assert.deepEqual(stalePaths, [], "policy text must agree with the live-read and requested-lineage rules");
