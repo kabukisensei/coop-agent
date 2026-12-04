@@ -69,7 +69,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   from the document's text, so that commit asks. Successive relative directory
   changes and a relative `git -C` now use the preceding directory. The check
   also recognizes here-documents attached to a directory change and numeric
-  or quoted delimiters.
+  or quoted delimiters. Quoted text, comments and arithmetic shifts containing
+  `<<` allow the following directory change to be resolved normally.
 - **`--help` and a mistyped flag no longer run `coop install`, `coop update`,
   `coop sync` or `coop uninstall`.** `coop install --help` and `coop update
   --help` warned "ignoring unknown flag" and ran the full install or update,

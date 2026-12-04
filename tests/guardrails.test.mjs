@@ -4158,6 +4158,12 @@ await t("a cd on its own line moves the commit check: one command per line, quot
   assert.deepEqual(cg.leadingCd('echo "x\ncd /q" &&'), { dir: null, unverifiable: null });
   assert.deepEqual(cg.leadingCd('echo "x; cd /q" &&'), { dir: null, unverifiable: null });
   assert.equal(gitRepoDir("echo 'one\ncd /q\ntwo' && git commit -m x", "/cwd"), "/cwd");
+  for (const prefix of ['grep "<<" README.md', "grep '<<' f", "echo $((1 << 2))",
+    'python -c "print(1<<8)"', 'git log --format="<<%s>>"', "echo ok # ignored <<EOF\n",
+    "echo ok # ignored ; cat <<EOF\n", "echo $(((1 | 2) << 3))"]) {
+    const cmd = `${prefix}${prefix.endsWith("\n") ? "" : " && "}cd docs && git commit`;
+    assert.deepEqual(cg.leadingCd(cmd), { dir: "docs", unverifiable: null }, prefix);
+  }
   // A here-document's lines are its text: a cd among them is not trusted, the commit check asks.
   for (const delimiter of ["EOF", "1EOF", "0", "''EOF", "'---'"]) {
     assert.match(cg.leadingCd(`cd /a <<${delimiter}\n`).unverifiable, /here-document/, delimiter);

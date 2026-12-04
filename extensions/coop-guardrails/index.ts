@@ -1134,6 +1134,34 @@ export function leadingCdDir(before: string): string | null {
   return leadingCd(before).dir;
 }
 
+/** Find the first here-document operator. Scan the whole prefix because comments
+ *  and arithmetic can span separators that splitShellSegments returns. */
+function firstHereDocOffset(text: string): number {
+  let quote = "";
+  let arithmeticDepth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\" && quote !== "'") { i++; continue; }
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (arithmeticDepth) {
+      if (ch === "(") arithmeticDepth++;
+      if (ch === ")") arithmeticDepth--;
+    } else if (text.startsWith("$((", i)) {
+      arithmeticDepth = 2;
+      i += 2;
+    } else if (ch === "#" && (i === 0 || (/[\s;&|()<>]/.test(text[i - 1]) && !isEscapedAt(text, i - 1)))) {
+      while (i + 1 < text.length && !/[\r\n]/.test(text[i + 1])) i++;
+    } else if (ch === "<" && text[i - 1] !== "<" && /^<<(?!<)-?[^\S\r\n]*[^\s;|&()<>]/.test(text.slice(i))) {
+      // Inspect the delimiter in the original text: it can itself start with a quote.
+      return i;
+    }
+  }
+  return Infinity;
+}
+
 /** The last `cd`/`pushd` of a command prefix: its directory when the text names
  *  one, or why it cannot be resolved (#2): no operand (`cd` goes home), `-`
  *  (the previous directory), `--`, or a value the shell expands (`$REPO`, `~`,
@@ -1142,18 +1170,17 @@ export function leadingCdDir(before: string): string | null {
 export function leadingCd(before: string): { dir: string | null; unverifiable: string | null } {
   let dir: string | null = null;
   let unverifiable: string | null = null;
-  let hereDoc = false;
+  const hereDoc = firstHereDocOffset(before);
   // One command per line too (`echo hi\ncd /other\ngit commit`): the same
   // quote-aware splitter that finds the git segment, so a separator or a line
   // break inside quotes is text.
-  for (const { segment: seg } of splitShellSegments(before)) {
+  for (const { segment: seg, start } of splitShellSegments(before)) {
     const toks = tokenizeArgs(seg.trim());
     while (toks.length && /^[({]+$/.test(toks[0])) toks.shift(); // `{ cd x && …; }`
     const word = (toks[0] || "").replace(/^[({]+/, "");
-    if (/(?<!<)<<(?!<)-?\s*[^\s;|&()<>]/.test(seg)) hereDoc = true;
     if (word !== "cd" && word !== "pushd") continue;
     const operand = toks[1];
-    if (hereDoc) {
+    if (hereDoc < start + seg.length) {
       // The lines of a here-document are its text: a `cd` among them may never run.
       dir = null;
       unverifiable = `${word} follows a here-document, whose lines the guardrail cannot tell from commands`;
