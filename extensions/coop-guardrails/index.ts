@@ -43,6 +43,7 @@ import { projectYamlHas, projectYamlKeys, projectYamlList, projectYamlMapping, p
 import { appendFileSync, existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
+import { expandHomePath } from "../../lib/data-doc-setup.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
 import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache, liveDefinitionTexts, UNNAMED_LIVE_TARGET, DEFAULT_SCOPE, configuredHistoryScope, inHistoryScope, scopeTarget, scopeText, invalidScopeText } from "../../lib/action-history.mjs";
 import { captureTargets, captureDefinitions, captureSeconds, definitionReader, plainName, undoPlan, undoScript, undoBatches, scriptKey, MAX_CAPTURE_OBJECTS, MAX_UNDO_SCRIPT_CHARS } from "../../lib/live-definitions.mjs";
@@ -3914,7 +3915,7 @@ class Session {
       const contract = this.governance(ctx).sqlContract;
       const managed = managedSqlEnvironment(this.liveReadDeps);
       const liveTarget = Boolean(contract?.configured) || managed === "dev" || managed === "test";
-      return editGateDecision(ctx.cwd, isAbsolute(path) ? path : resolve(ctx.cwd, path), content, { liveTarget });
+      return editGateDecision(ctx.cwd, resolve(ctx.cwd, expandHomePath(path)), content, { liveTarget });
     } catch {
       return { action: "allow" };
     }

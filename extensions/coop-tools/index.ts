@@ -1927,7 +1927,7 @@ export function dailyLogOptOut(prompt: string): boolean {
 /** Classify successful tool calls for the quiet end-of-task logging verifier. */
 export function dailyLogToolEffect(toolName: string, input: Record<string, unknown>, cwd: string, logPath: string): DailyLogToolEffect {
   if (toolName === "edit" || toolName === "write") {
-    const rawPath = typeof input.path === "string" ? input.path : "";
+    const rawPath = typeof input.path === "string" ? input.path.replace(/^@/, "") : "";
     if (!rawPath) return "none";
     const target = isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
     return samePath(target, logPath) ? "log" : "meaningful";
@@ -4152,7 +4152,7 @@ export default function coopTools(pi: ExtensionAPI) {
     // Pi's edit and write drop one leading `@` (resolveToCwd): look up the file Pi opens.
     const rawPath = String(event?.input?.path ?? "").replace(/^@/, "");
     if (!/\.sql$/i.test(rawPath)) return;
-    const filePath = resolve(ctx.cwd, rawPath);
+    const filePath = resolve(ctx.cwd, expandHomePath(rawPath));
     const content = tool === "write" ? String(event.input?.content ?? "") : "";
     const prepared = prepareEditContext(ctx.cwd, filePath, content);
     if (!prepared) return;

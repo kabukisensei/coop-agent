@@ -42,7 +42,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   rule now drops the same `@` first and every check below it (production unlock,
   change history, client instructions, backups and drafts, secret files, the SQL
   edit lookup) uses that path; the lineage lookup coop-tools runs before a SQL
-  edit does the same.
+  edit does the same. Both SQL checks expand a leading `~`. Daily logging and
+  model routing also recognize a log edit spelled with a leading `@`.
 - **Fabric and Azure writes are recognised by their Windows program names.**
   `az.cmd rest --method post ...`, `"C:\...\az.cmd" rest ...`, a full path to
   `fab.exe` written with backslashes, `fab.cmd` / `fab.bat` and `rayfin.bat` were

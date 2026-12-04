@@ -4185,6 +4185,15 @@ await t("SQL edit gate (SQ8): an edit spelled with a leading @ waits for the sam
     const plain = { toolName: "edit", input: { path: "sql/changes/change-01.sql", oldText: "1", newText: "2" } };
     const at = { toolName: "edit", input: { path: "@sql/changes/change-01.sql", oldText: "1", newText: "2" } };
     assert.equal(blocked(await handle(plain, liveCtx)), true);
+    const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+    const priorHome = process.env[homeKey];
+    try {
+      process.env[homeKey] = LIVE_ROOT;
+      const homeEdit = { ...at, input: { ...at.input, path: "@~/sql/changes/change-01.sql" } };
+      assert.match((await handle(homeEdit, liveCtx))?.reason || "", /downstream of rpt\.vw_atspelled/);
+    } finally {
+      if (priorHome === undefined) delete process.env[homeKey]; else process.env[homeKey] = priorHome;
+    }
     const stop = await handle(at, liveCtx);
     assert.equal(blocked(stop), true, "@ is the same file");
     assert.match(stop.reason, /blocked edit of sql\/changes\/change-01\.sql: coop does not yet hold the downstream of rpt\.vw_atspelled/);

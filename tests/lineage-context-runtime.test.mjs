@@ -177,6 +177,17 @@ try {
     assert.deepEqual(execs, [{ bin: "coop-data-doc", args: ["lineage", "--", "dbo.orders"], cwd: repo }]);
     const result = await fire("tool_result", { ...edit, content: [{ type: "text", text: "Edited" }], isError: false }, ctx);
     assert.match(result.content[1].text, /^Downstream of dbo\.orders: rpt\.vw_SalesByRegion/);
+    const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+    const priorHome = process.env[homeKey];
+    try {
+      process.env[homeKey] = tmp;
+      const homeEdit = { ...edit, toolCallId: "home-edit", input: { ...edit.input, path: "@~/estate-at/sql/dbo/change-01.sql" } };
+      await fire("tool_call", homeEdit, ctx);
+      const homeResult = await fire("tool_result", { ...homeEdit, content: [], isError: false }, ctx);
+      assert.match(homeResult?.content?.at(-1)?.text || "", /Downstream of dbo\.orders:/);
+    } finally {
+      if (priorHome === undefined) delete process.env[homeKey]; else process.env[homeKey] = priorHome;
+    }
     await fire("session_shutdown", {}, ctx);
   });
 } finally {

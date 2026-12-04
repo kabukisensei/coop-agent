@@ -220,7 +220,7 @@ function editedPath(messages: readonly any[], result: any): string {
     const m = messages[i];
     if (m?.role !== "assistant" || !Array.isArray(m.content)) continue;
     const call = m.content.find((block: any) => block?.type === "toolCall" && block.id === result.toolCallId);
-    if (call) return String(call.arguments?.path ?? call.arguments?.file_path ?? "");
+    if (call) return String(call.arguments?.path ?? call.arguments?.file_path ?? "").replace(/^@/, "");
   }
   return "";
 }
