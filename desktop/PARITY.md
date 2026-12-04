@@ -356,3 +356,92 @@ terminal capability with its phone status:
 | `/scoped-models`, `/import`, `/share`, `/bug`, `/changelog`, `/memory-skills`, `/openai-settings`, `/pets`, `/llama`, tree label edits, session delete, saving the default thinking level | not on a phone | Terminal screens; the window opens them in a terminal on the VM too. `/share` and `/bug` upload a session, which the client-data rule keeps off client VMs anyway. |
 | `/quit`, `app.exit`, `app.suspend`, `coop -p` | not on a phone | Closing the window ends the phone's access with no way back from the phone; suspend and print mode are not sessions. |
 | Keyboard-only actions (cursor, selection, scrolling keys) | not on a phone | Touch does them natively; the gaps above cover every action that has an effect. |
+
+## Daemon mode (experimental)
+
+The window's second backend, for the coop-next daemon (a local process the
+window reaches over loopback HTTP with a bearer token; its frames arrive as
+Server-Sent Events). It is off by default and unreachable: nothing in
+`desktop/main.mjs` creates one, and `coop desktop` still starts Pi. This
+section is the contract `desktop/lib/daemon-session.mjs` (`DaemonSession`) is
+built and tested to (`tests/desktop-daemon.test.mjs`, with the frames in
+`tests/fixtures/daemon/session-frames.json`).
+
+`DaemonSession` has the surface the window uses on `PiSession`: `start()`,
+`request(command, { timeoutMs })`, `openDialogs()`, `dialog(id)`,
+`answer(response)`, `stop()`, and the events `event` (Pi-shaped messages),
+`protocol-error` and `exit`, so the timeline and the dialog cards read it
+unchanged. `stop()` leaves the session; the daemon and its session keep
+running. It has two events of its own, each for a channel the window already
+has: `dialog-closed` (`{ id, outcome }`; the card closes, as
+`coop:dialog-closed` does for an answer from the phone) and `resync` (the
+conversation is reloaded from `get_messages`, as `coop:refresh` does).
+
+Each command maps to one of:
+
+- **daemon**: the adapter serves it from the daemon and answers in Pi's
+  response envelope (`{ id, type: "response", command, success, data }`).
+- **unsupported -> terminal**: the daemon has no call for it. The adapter
+  answers as a failed Pi command does (`success: false`, `error: "unsupported
+  in daemon mode"`), and the window's default rule applies: what the window
+  cannot do opens in the terminal on the same session.
+
+| Command | Maps to | In daemon mode |
+| --- | --- | --- |
+| `prompt` | daemon | `POST /v1/sessions/{id}/turns` with `{ requestId, text }`: one POST a prompt, a fresh `requestId` (a UUID) each time, so the daemon never takes two prompts for one. Images are refused (`unsupported in daemon mode: images`) instead of dropped; `streamingBehavior` is not sent, the daemon has no queue. |
+| `abort` | daemon | `POST /v1/sessions/{id}/abort`. A daemon without that route (404) answers `success: false` ("the coop daemon cannot stop a turn yet"); nothing throws. |
+| `get_state` | daemon | From the last snapshot and the deltas since: `sessionId`, `messageCount`, and under `daemon` the protocol version, whether the stream is connected, `seq`, `clientId`, the workflow phase and how many approvals and questions wait. `isStreaming` is always false (see the gaps below); there is no `model`, `thinkingLevel` or `sessionFile`. |
+| `get_messages` | daemon | The last snapshot's messages plus the deltas since, as Pi messages. |
+| `get_commands` | daemon | An empty list: the daemon has no slash commands, so completion offers the window's own only. |
+| `steer` | unsupported -> terminal | The daemon has no queue to steer. |
+| `follow_up` | unsupported -> terminal | Same. |
+| `clear_queue` | unsupported -> terminal | Same. |
+| `new_session` | unsupported -> terminal | The daemon has no call that creates a session. |
+| `switch_session` | unsupported -> terminal | One adapter is one daemon session. |
+| `fork` | unsupported -> terminal | No session tree in the daemon. |
+| `clone` | unsupported -> terminal | Same. |
+| `get_tree` | unsupported -> terminal | Same. |
+| `get_fork_messages` | unsupported -> terminal | Same. |
+| `get_available_models` | unsupported -> terminal | The daemon picks the model; it reports none. |
+| `set_model` | unsupported -> terminal | Same. |
+| `cycle_model` | unsupported -> terminal | Same. |
+| `get_available_thinking_levels` | unsupported -> terminal | Same. |
+| `set_thinking_level` | unsupported -> terminal | Same. |
+| `cycle_thinking_level` | unsupported -> terminal | Same. |
+| `get_session_stats` | unsupported -> terminal | No token, cost or context figures in the daemon's frames. |
+| `get_last_assistant_text` | unsupported -> terminal | The window copies from its own timeline. |
+| `compact` | unsupported -> terminal | No compaction call. |
+| `set_auto_compaction` | unsupported -> terminal | Same. |
+| `set_auto_retry` | unsupported -> terminal | No retry setting. |
+| `abort_retry` | unsupported -> terminal | Same. |
+| `set_steering_mode` | unsupported -> terminal | No queue. |
+| `set_follow_up_mode` | unsupported -> terminal | Same. |
+| `bash` | unsupported -> terminal | The daemon runs tools under its policy only; it has no `!command`. |
+| `abort_bash` | unsupported -> terminal | Same. |
+| `set_session_name` | unsupported -> terminal | The daemon's sessions have no name. |
+| `export_html` | unsupported -> terminal | No export call. |
+
+The daemon's frames, and the events the window gets for each. The stream is
+`GET /v1/sessions/{id}/stream`; a dropped stream is tried again with a bounded
+wait (doubling to a cap, then the session ends as a Pi that died does), and a
+401, 403 or 404 ends it at once with the reason.
+
+| Daemon frame | Maps to | In the window |
+| --- | --- | --- |
+| `hello` | (none) | `protocolVersion` must be 1 and the session the one asked for; anything else, or a stream that starts with another frame, is a `protocol-error` and the session ends. |
+| `snapshot` | `message_start` + `message_end`, `extension_ui_request` | The daemon's whole state. The first builds the conversation, then the approvals and questions that wait. One after a reconnect is the truth: only messages the window has not been shown are sent, a dialog the daemon no longer waits on closes (`dialog-closed`), a new one opens, one still open is not asked again. A conversation that is not the one shown plus more cannot be repaired with message events: `resync`. |
+| `delta message_added` | `message_start` + `message_end` | A user or an assistant message as Pi's; a system message as a `custom` message (`customType` `coop-daemon-system`), the entry the timeline already draws. A delta the snapshot already holds (its `seq`, or its message id) is not applied twice. |
+| `delta workflow_updated` | `extension_ui_request` (`setStatus`) | The status bar, key `coop-workflow`: Discovering, Planning, Waiting for your approval, Making changes, Verifying, Handing off. A lost stream shows there too (key `coop-daemon`, "Reconnecting to coop..."). |
+| `delta approval_requested` | `extension_ui_request` (`confirm`) | The approval card: the tool, the policy's reason and targets, the arguments as the code block, "Run it?". Yes posts `{ "approved": true }` to `/v1/sessions/{id}/approvals/{approvalId}`; No or Esc posts `{ "approved": false }`. An approval that needs a production go-ahead says PRODUCTION (so the phone keeps it at the desk) and cannot be approved here: Yes sends nothing, says why and leaves the card open to decline. That go-ahead is a person's, given outside this session; the adapter builds no request that carries one. An approval of a kind the window does not know is decline-only too. |
+| `delta approval_resolved` | `dialog-closed` | The card closes when the approval was settled somewhere else; one answered here is closed already. |
+| `delta question_requested` | `extension_ui_request` (`select` or `input`) | Options show as the numbered question card ("1. Label — tradeoff", the recommended one marked, "Type something." last when free text is allowed) and post `{ "selectedOptionId" }` to `/v1/sessions/{id}/questions/{questionId}`; "Type something." or a question with no options is an input card that posts `{ "freeText" }`. Esc leaves the question open (the daemon cannot withdraw one) and says so. |
+| `delta question_resolved` | `dialog-closed` | As for an approval. |
+
+An answer the daemon did not get opens its dialog again with a notice; one the
+daemon refuses (the question is no longer open) closes it with a notice.
+
+Gaps the daemon's frames leave, each a row for the daemon rather than the
+window: no frame for a turn starting or ending (so no working state, no Stop
+that knows it applies, no finished-turn notification), no streamed text,
+thinking or tool calls, no token or cost figures, no way to withdraw a
+question, and no images in a turn.
