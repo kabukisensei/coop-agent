@@ -91,7 +91,7 @@ show all of it. Task logs stay in the repository.
      plus a subordinate, pinned official Microsoft skills catalog refreshed by
      `coop sync` and resolved locally at launch.
    - **Prompt templates** — `prompts/` (per task skill: `discovery`,
-     `semantic-model-review`, `fabric-architecture-review`; plus workflow prompts
+     `fabric-architecture-review`; plus workflow prompts
      `spec-first`, `annotate`, `handoff`, and `pr-description`; the Start menu's
      task guides `new-fact`, `new-dimension`, `clean-model`, `dax-measure`,
      `new-load`, `model-table` and `clean-unused`; the native

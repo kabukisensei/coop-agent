@@ -22,7 +22,7 @@ Ask coop to prove a measure change across slicers, not just one filter context.
 Ask coop which standards it applied to a SQL or DAX change, and any it deviated from.
 Ask coop to run sql_impact before editing a live SQL object, so you see what depends on it.
 Ask coop to self-check its SQL or DAX diff against the active standards before you accept it.
-Try /semantic-model-review quarterly to keep relationships and grain honest.
+Try /clean-model quarterly to keep relationships, measures and naming honest.
 Try /fabric-architecture-review before adding workspaces or deployment stages.
 Use /discovery when onboarding to an unfamiliar client estate.
 Ask coop to inspect Fabric through its read-only-by-policy tools first.

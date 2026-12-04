@@ -2616,8 +2616,8 @@ export function teamKnowledgeNote(coopDir?: string, homeDir?: string): string | 
  *  `fabric-sqlendpoint` tool with the contract ids instead of rediscovering
  *  them through team-knowledge searches, memory, skills, or Fabric catalog
  *  calls. Null when the contract has no usable Warehouse/Lakehouse target.
- *  The approval prompt before Warehouse SQL is unchanged — this only removes
- *  the detour, never the gate. */
+ *  A plain read never asks and a write keeps its question (the guardrails
+ *  decide) — this only removes the detour, never a gate. */
 /* --- Committed dev catalog snapshot (master plan SQ9) --------------------------
  * lib/catalog_snapshot.py (the pinned coop-schema-compare) writes the dev/test catalog as one file per object
  * under the contract's snapshot folder; this reads the same folder rule and the
@@ -2782,7 +2782,7 @@ export function fabricTargetNote(cwd: string): { contractPath: string; content: 
       `For a SIMPLE READ — one bounded SELECT TOP (n), a table or column listing, a connection check — call the ` +
       `fabric-sqlendpoint execute_query tool DIRECTLY with workspaceId ${workspaceId} and itemId ${endpointId}. ` +
       `Do not search team knowledge, memory, or the Fabric catalog, load skills, or discover tools first: these ids are the answer, ` +
-      `and the guardrails' approval prompt before Warehouse SQL still applies. ` +
+      `and a plain read needs no approval (writes still ask). ` +
       `Save team knowledge, lineage, and standards for design or change work.`;
     return { contractPath, content };
   } catch {

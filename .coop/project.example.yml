@@ -350,10 +350,8 @@ approval_policy:
     - "run coop-data-doc / Tabular Editor BPA (advisory)"
     - "MCP dev/test metadata / schema / artifact-code list / read / inspect"
     - "update markdown docs, html site, logs"
+    - "live reads on any environment, production included (rows bounded by target / columns / filters / limit)"
   ask_first:
-    - "read actual rows from a live environment"
-    - "read production metadata or artifact code"
-    - "read production rows with target / columns / filters / limit"
     - "delete files"
     - "fabric-cicd deploy / run deployment"
     - "change production workspace"

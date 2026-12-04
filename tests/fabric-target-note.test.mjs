@@ -52,7 +52,8 @@ try {
     assert.ok(note.content.includes(`workspaceId ${WS} and itemId ${WH}`));
     assert.match(note.content, /fabric-sqlendpoint execute_query tool DIRECTLY/);
     assert.match(note.content, /Do not search team knowledge, memory, or the Fabric catalog/);
-    assert.match(note.content, /approval prompt before Warehouse SQL still applies/);
+    assert.doesNotMatch(note.content, /approval prompt before Warehouse SQL still applies/, "a plain read never asks (docs/guardrails.md)");
+    assert.match(note.content, /a plain read needs no approval \(writes still ask\)/);
     assert.ok(!note.content.includes("SQL endpoint "), "a Warehouse has no separate endpoint id");
   });
 
@@ -159,6 +160,9 @@ try {
     assert.match(note.content, /dev@serverless: Synapse serverless SQL pool Lake/);
     assert.doesNotMatch(note.content, /test@serverless/, "a placeholder entry is not listed");
     assert.match(note.content, /environment="<name>"/);
+    // docs/guardrails.md: reads need no approval on any environment, production included; only writes ask.
+    assert.doesNotMatch(note.content, /ask before reading/, "the note must not say a production read asks");
+    assert.match(note.content, /Reads never ask, production included; only writes ask\.$/);
     const one = join(tmp, "one-target");
     contract(one, ["sql_targets:", "  dev:", "    kind: azure_sql", "    server: a.database.windows.net", "    database: DW", ""].join("\n"));
     assert.equal(sqlTargetsNote(one), null, "one target: nothing to choose");

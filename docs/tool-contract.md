@@ -338,8 +338,8 @@ nearest `.coop/project.yml` pins a Warehouse/Lakehouse target
 agent-visible, `display: false` note (`customType: "coop-fabric-target"`) carrying
 the workspace and item ids and telling coop to call `fabric-sqlendpoint` with them
 directly for a one-row query, listing, or connection check — no team-knowledge,
-memory, skill, or catalog detour. The approval prompt before Warehouse SQL is
-unchanged. Silent when the contract has no usable target.
+memory, skill, or catalog detour. The guardrails are unchanged: a plain read
+never asks, a Warehouse SQL write does. Silent when the contract has no usable target.
 
 There is deliberately no data-doc `session_start` hook: missing or unbuilt docs
 stay silent, and users opt into setup later with `/setup-docs`, `/start`, or

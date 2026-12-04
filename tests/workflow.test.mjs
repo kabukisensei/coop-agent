@@ -1,7 +1,7 @@
 // Tests that the vertical-slice workflow and live-data test hook are wired into
 // the skill, prompt, and project contract templates.
 import { strict as assert } from "node:assert";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -92,9 +92,19 @@ for (const [path, content] of agentDocs) {
 }
 assert.ok(agentDocs[0][1].replace(/\s+/g, " ").includes("resolved standards task authority"), "root AGENTS establishes the resolved standards authority abstraction with explicit override precedence");
 
+// /semantic-model-review was retired (suite review 2026-12-03): /clean-model
+// covers it and coop-workflow carries the steps it restated.
+assert.ok(!existsSync(join(ROOT, "prompts/semantic-model-review.md")), "prompts/semantic-model-review.md is retired; /clean-model reviews a semantic model");
+for (const path of ["README.md", "docs/architecture.md", "vibes/fabric.txt", "vibes/tips.txt", "vibes/professional.txt", "vibes/data-doc.txt"]) {
+  assert.ok(!readFileSync(join(ROOT, path), "utf8").includes("semantic-model-review"), `${path} does not name the retired /semantic-model-review`);
+}
+// A prompt never tells coop to scan or build lineage docs on its own: the data_doc
+// tool, docs/guardrails.md and the lineage note all say "never scan or build unasked".
+for (const name of readdirSync(join(ROOT, "prompts")).filter((f) => f.endsWith(".md"))) {
+  assert.doesNotMatch(readFileSync(join(ROOT, "prompts", name), "utf8"), /coop-data-doc (scan|build)\b|data_doc[^\n]*\b(scan|build)\b/, `prompts/${name} does not tell coop to scan or build lineage docs unasked`);
+}
 const authoritySurfaces = [
   "prompts/spec-first.md",
-  "prompts/semantic-model-review.md",
   "prompts/fabric-architecture-review.md",
   "prompts/discovery.md",
   "docs/guardrails-reference.md",

@@ -288,7 +288,7 @@ const WEBSITE_SLASH_COMMANDS = [
   "/openai-usage",
   "/discovery",
   "/impact",
-  "/semantic-model-review",
+  "/clean-model",
   "/fabric-architecture-review",
   "/spec-first",
   "/slice-next",

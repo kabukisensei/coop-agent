@@ -5,6 +5,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **`/semantic-model-review` is retired; use `/clean-model`.** Both reviewed a
+  Power BI semantic model against the standards. `/clean-model` covers the same
+  checks in more detail (model and measure metadata, relationships, DAX, BPA when
+  configured, the reports a fix could break) and then fixes only what you pick;
+  the remaining steps of the old prompt (project file, plan and approval, backup,
+  docs and daily log, never commit source) come from the `coop-workflow` skill
+  both use. The two tips that named the old command now name `/clean-model`.
+
 ### Fixed
 - **A file path spelled with a leading `@` is judged as the file it opens.** Pi's
   `read`, `edit` and `write` drop one leading `@` from a path before they open it,
@@ -42,6 +51,25 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   know, before any tool is started or any file is written. Every flag they
   accepted before still works, including `--pi-latest` (deprecated, still warns)
   and the ones coop passes itself (`--prereqs auto`, `--unattended`).
+- **coop no longer tells the model that a production read asks.** With two or
+  more SQL targets in the project file, every session was handed "Production
+  entries still ask before reading, as always", while the guardrails (and
+  `docs/guardrails.md`) let a plain read run without a question on every
+  environment, production included; only writes ask. The note now says so. The
+  same stale claim is corrected where it was repeated: the Fabric target note
+  ("the guardrails' approval prompt before Warehouse SQL still applies"), the
+  team-knowledge skill, the Microsoft skills README, `docs/tool-contract.md`,
+  and the `approval_policy` lists in this repository's `.coop/project.yml`, the
+  example project file and the project file `/setup-project` writes (three
+  "read ... rows / production metadata" lines moved out of `ask_first`).
+- **`/discovery` and `/fabric-architecture-review` no longer tell coop to scan or
+  build lineage docs on its own.** `/discovery` step 3 said to run `coop-data-doc
+  scan` and then `build` when no manifest exists, and `/fabric-architecture-review`
+  said to run `scan`, while the `data_doc` tool, `docs/guardrails.md` and the
+  lineage note all say never to scan or build unasked. `/discovery` loses the
+  step; `/fabric-architecture-review` reads the existing docs and lineage. Their
+  `git status` and `git pull` step stays: the workflow and the approval policy
+  allow it.
 
 ## [0.46.1] — 2026-12-03
 
