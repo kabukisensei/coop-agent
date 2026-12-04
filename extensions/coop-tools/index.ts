@@ -4149,7 +4149,8 @@ export default function coopTools(pi: ExtensionAPI) {
   async function holdLineageForEdit(event: any, ctx: ExtensionContext): Promise<void> {
     const tool = event?.toolName;
     if (tool !== "edit" && tool !== "write") return;
-    const rawPath = String(event?.input?.path ?? "");
+    // Pi's edit and write drop one leading `@` (resolveToCwd): look up the file Pi opens.
+    const rawPath = String(event?.input?.path ?? "").replace(/^@/, "");
     if (!/\.sql$/i.test(rawPath)) return;
     const filePath = resolve(ctx.cwd, rawPath);
     const content = tool === "write" ? String(event.input?.content ?? "") : "";

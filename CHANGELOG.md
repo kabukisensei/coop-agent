@@ -5,6 +5,34 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **A file path spelled with a leading `@` is judged as the file it opens.** Pi's
+  `read`, `edit` and `write` drop one leading `@` from a path before they open it,
+  and the guardrails' file rule read the path as written, so `read("@.env")` did
+  not ask, `write("@prod-unlock.json")` and a write of
+  `@.coop/rules/corrections.md` were not blocked, an edit of `@.coop/rules/AGENTS.md`
+  did not ask, and an edit of `@changes/x.sql` could skip the lineage lookup. The
+  rule now drops the same `@` first and every check below it (production unlock,
+  change history, client instructions, backups and drafts, secret files, the SQL
+  edit lookup) uses that path; the lineage lookup coop-tools runs before a SQL
+  edit does the same.
+- **Fabric and Azure writes are recognised by their Windows program names.**
+  `az.cmd rest --method post ...`, `"C:\...\az.cmd" rest ...`, a full path to
+  `fab.exe` written with backslashes, `fab.cmd` / `fab.bat` and `rayfin.bat` were
+  not read as `az` / `fab` / `rayfin`, so the write did not ask. One reader now
+  drops the folder on either separator and the `.exe`, `.cmd`, `.bat` or `.ps1`
+  suffix; the same reader names `az` for the sign-in and token check
+  (`az.cmd account get-access-token`, `az.cmd login`) and the delete check
+  (`az.cmd group delete`), `sqlsc` for the SQL source control check, and the
+  Power BI Desktop reload check.
+- **A `cd` on its own line moves the commit check to that folder.** The check
+  that finds the repository of a `git commit` split the command on `&&`, `||`,
+  `;`, `&` and `|` only, so `echo hi`, `cd /other`, `git commit` on three lines
+  was judged against the session folder. It now reads one command per line with
+  the same quote-aware splitter that finds the git command (a `;` or a line break
+  inside quotes is text). A `cd` line that follows a here-document cannot be told
+  from the document's text, so that commit asks.
+
 ## [0.46.1] — 2026-12-03
 
 ### Fixed
