@@ -91,5 +91,5 @@ Lakehouse item targets use `sqlEndpointProperties.id` for the SQL endpoint item 
 Coop does not place bearer tokens in MCP config or argv. `coop doctor` performs
 bounded metadata/tool discovery and reports `registered`, `auth_required`,
 `unavailable`, `tool_missing`, or `target_invalid`; it never executes SQL or starts
-an interactive login. Every Warehouse SQL tool call remains approval-gated by the
-guardrails.
+an interactive login. A plain Warehouse SQL read runs without a question, on
+production too; writes and SQL the guardrails cannot classify remain approval-gated.

@@ -43,6 +43,7 @@ import { projectYamlHas, projectYamlKeys, projectYamlList, projectYamlMapping, p
 import { appendFileSync, existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
+import { expandHomePath } from "../../lib/data-doc-setup.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
 import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache, liveDefinitionTexts, UNNAMED_LIVE_TARGET, DEFAULT_SCOPE, configuredHistoryScope, inHistoryScope, scopeTarget, scopeText, invalidScopeText } from "../../lib/action-history.mjs";
 import { captureTargets, captureDefinitions, captureSeconds, definitionReader, plainName, undoPlan, undoScript, undoBatches, scriptKey, MAX_CAPTURE_OBJECTS, MAX_UNDO_SCRIPT_CHARS } from "../../lib/live-definitions.mjs";
@@ -702,6 +703,15 @@ export function programName(word: string): string {
   return base.replace(/\.exe$/, "");
 }
 
+/** The CLI a command word names, for matching one known tool (`az`, `fab`,
+ *  `rayfin`): the directory dropped on either separator, lower case, and the
+ *  Windows launcher suffix dropped (`az.cmd`, `C:\tools\fab.exe`, `rayfin.bat`,
+ *  `x.ps1`). programName keeps `.cmd`/`.bat`/`.ps1`, so a script named `test.ps1`
+ *  is never read as bash's own `test`. */
+export function cliName(word: string): string {
+  return (word || "").replace(/^(['"])(.*)\1$/s, "$2").split(/[\\/]/).pop()?.toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, "") || "";
+}
+
 /** Wrappers that run their last argument as the command: their flags that take
  *  a separate value, and whether a positional operand precedes the command
  *  (`timeout DURATION cmd`). `sudo`, `nice` and the rest are transparent to Git
@@ -1124,6 +1134,45 @@ export function leadingCdDir(before: string): string | null {
   return leadingCd(before).dir;
 }
 
+/** Find the first here-document operator. Scan the whole prefix because comments
+ *  and arithmetic can span separators that splitShellSegments returns. */
+function firstHereDocOffset(text: string): number {
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\" && quote !== "'") { i++; continue; }
+    if (quote) {
+      if (ch === quote || (quote === "$'" && ch === "'")) quote = "";
+    } else if (text.startsWith("$'", i)) {
+      quote = "$'";
+      i++;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (text.startsWith("$((", i)) {
+      // Skip shifts only after proving the whole expansion is plain arithmetic.
+      // A lone closing ')' can end a subshell inside a command substitution.
+      let nested = 0;
+      for (let end = i + 3; end < text.length; end++) {
+        const token = text[end];
+        if (text.startsWith("$(", end) || /[`;&|\r\n'"\\]/.test(token)) break;
+        if (token === "(") nested++;
+        if (token !== ")") continue;
+        if (nested === 0) {
+          if (text[end + 1] === ")") i = end + 1;
+          break;
+        }
+        nested--;
+      }
+    } else if (ch === "#" && (i === 0 || (/[\s;&|()<>]/.test(text[i - 1]) && !isEscapedAt(text, i - 1)))) {
+      while (i + 1 < text.length && !/[\r\n]/.test(text[i + 1])) i++;
+    } else if (ch === "<" && text[i - 1] !== "<" && /^<<(?!<)-?[^\S\r\n]*[^\s;|&()<>]/.test(text.slice(i))) {
+      // Inspect the delimiter in the original text: it can itself start with a quote.
+      return i;
+    }
+  }
+  return Infinity;
+}
+
 /** The last `cd`/`pushd` of a command prefix: its directory when the text names
  *  one, or why it cannot be resolved (#2): no operand (`cd` goes home), `-`
  *  (the previous directory), `--`, or a value the shell expands (`$REPO`, `~`,
@@ -1132,21 +1181,32 @@ export function leadingCdDir(before: string): string | null {
 export function leadingCd(before: string): { dir: string | null; unverifiable: string | null } {
   let dir: string | null = null;
   let unverifiable: string | null = null;
-  for (const seg of before.split(/&&|\|\||[;&|]/)) {
+  const hereDoc = firstHereDocOffset(before);
+  // One command per line too (`echo hi\ncd /other\ngit commit`): the same
+  // quote-aware splitter that finds the git segment, so a separator or a line
+  // break inside quotes is text.
+  for (const { segment: seg, start } of splitShellSegments(before)) {
     const toks = tokenizeArgs(seg.trim());
     while (toks.length && /^[({]+$/.test(toks[0])) toks.shift(); // `{ cd x && …; }`
     const word = (toks[0] || "").replace(/^[({]+/, "");
     if (word !== "cd" && word !== "pushd") continue;
     const operand = toks[1];
-    if (operand === undefined || operand === "-" || operand === "--" || operand.startsWith("-")) {
+    if (hereDoc < start + seg.length) {
+      // The lines of a here-document are its text: a `cd` among them may never run.
+      dir = null;
+      unverifiable = `${word} follows a here-document, whose lines the guardrail cannot tell from commands`;
+    } else if (operand === undefined || operand === "-" || operand === "--" || operand.startsWith("-")) {
       dir = null;
       unverifiable = `${word} ${operand === undefined ? "with no directory" : operand} resolves a directory the guardrail cannot read`;
     } else if (SHELL_EXPANDS_OPERAND.test(operand)) {
       dir = null;
       unverifiable = `${word} names a directory the shell expands`;
-    } else {
+    } else if (isAbsoluteOrWinAbsolute(operand)) {
       dir = operand;
       unverifiable = null;
+    } else if (!unverifiable) {
+      // Keep a relative chain relative until gitRepoDir supplies the caller's cwd.
+      dir = dir === null ? operand : isAbsoluteOrWinAbsolute(dir) ? resolveDir(operand, dir) : join(dir, operand);
     }
   }
   return { dir, unverifiable };
@@ -1166,12 +1226,10 @@ function resolveDir(dir: string, cwd: string): string {
  *  else the caller's cwd. Uses the quote-aware parser so sibling commands and quoted
  *  paths are handled correctly. */
 export function gitRepoDir(cmd: string, cwd: string, parsed: ParsedGitCommand | null = parseGitCommand(cmd)): string {
-  if (parsed?.cwdOverride) return resolveDir(parsed.cwdOverride, cwd);
-  if (parsed?.subcommand) {
-    const cd = leadingCdDir(cmd.slice(0, parsed.segmentStart));
-    if (cd) return resolveDir(cd, cwd);
-  }
-  return cwd;
+  if (!parsed) return cwd;
+  const cd = leadingCdDir(cmd.slice(0, parsed.segmentStart));
+  const base = cd ? resolveDir(cd, cwd) : cwd;
+  return parsed.cwdOverride ? resolveDir(parsed.cwdOverride, base) : base;
 }
 
 /** True when a `cd`/`pushd` precedes the `git commit` segment (`cd /other && git commit`
@@ -2934,7 +2992,7 @@ function dangerLabel(cmd: string): string | null {
       if (toks.includes("-delete")) return "find -delete";
       if (toks.some((t, i) => /^-(exec|execdir|ok|okdir)$/.test(t) && programName(toks[i + 1] || "") === "rm")) return "find -exec rm";
     }
-    if (word.name === "az") {
+    if (cliName(word.name) === "az") { // `az.cmd` on Windows
       // The verb is positional (`az sql db delete --name x`): read the words before the first option.
       const verbs: string[] = [];
       for (const t of toks.slice(1)) { if (t.startsWith("-")) break; verbs.push(t.toLowerCase()); }
@@ -2989,7 +3047,7 @@ const SQLSC_GLOBAL_VALUE_FLAGS = new Set(["--config", "-t", "--target"]);
 export function sqlscShellRisk(cmd: string): SqlscShellRisk | null {
   for (const { segment } of splitShellSegments(cmd)) {
     const word = resolveCommandWord(segment);
-    if (!word || !SQLSC_PROGRAMS.has(word.name)) continue;
+    if (!word || !SQLSC_PROGRAMS.has(cliName(word.name))) continue;
     const toks = tokenizeArgs(segment.slice(word.charOffset)).map((t) => t.replace(/^['"]|['"]$/g, "")).slice(1);
     let i = 0;
     while (i < toks.length && toks[i].startsWith("-")) i += SQLSC_GLOBAL_VALUE_FLAGS.has(toks[i]) ? 2 : 1;
@@ -3121,7 +3179,7 @@ function rayfinWriteLabel(toks: string[], i: number): string | null {
 /** Index of the Rayfin program in `toks` (after `npx [-y]`, `npm exec [--]`,
  *  `pnpm [exec|dlx]`, `yarn [dlx]`, `bunx`), or -1. */
 function rayfinProgramIndex(toks: string[], i: number): number {
-  const base = (t: string) => (t || "").split(/[\\/]/).pop()?.toLowerCase().replace(/\.(cmd|exe|ps1)$/, "") || "";
+  const base = cliName;
   let j = i;
   const launcher = base(toks[j]);
   if (launcher === "npx" || launcher === "bunx") j++;
@@ -3184,7 +3242,8 @@ export function fabricWriteLabel(cmd: string): string | null {
     // Skip env assignments and `sudo`/`command` prefixes to reach the program name.
     let i = 0;
     while (i < toks.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i]) || toks[i] === "sudo" || toks[i] === "command")) i++;
-    const prog = (toks[i] || "").split("/").pop()?.toLowerCase() || "";
+    // On Windows the program is `az.cmd` / `fab.exe`, often by its full path.
+    const prog = cliName(toks[i] || "");
     const sub = (toks[i + 1] || "").toLowerCase();
     const rest = toks.slice(i + 2);
     if (prog === "az" && sub === "rest") {
@@ -3197,7 +3256,7 @@ export function fabricWriteLabel(cmd: string): string | null {
       if (method === null && normalised.some((t) => t === "--body" || t === "-b" || /^(--body|-b)=/.test(t))) return "az rest (body without --method)";
       const verb = (method || "get").toLowerCase();
       if (!HTTP_READ_METHODS.has(verb)) return `az rest ${verb.toUpperCase()}`;
-    } else if (prog === "fab" || prog === "fab.exe") {
+    } else if (prog === "fab") {
       if (sub === "api") {
         const method = (optionValue(rest, ["-X", "--method"]) || "get").toLowerCase();
         if (!HTTP_READ_METHODS.has(method)) return `fab api ${method.toUpperCase()}`;
@@ -3278,17 +3337,17 @@ export function fabricCicdRun(cmd: string, cwd: string): FabricCicdRun | null {
     const word = resolveCommandWord(segment);
     if (!word) continue;
     const toks = tokenizeArgs(segment.slice(word.charOffset));
-    let name = word.name;
-    if (/^(cd|pushd|chdir|set-location|sl)$/.test(name)) {
+    if (/^(cd|pushd|chdir|set-location|sl)$/.test(word.name)) {
       const target = toks.slice(1).find((t) => !t.startsWith("-"));
       if (target && !/[$~`%]/.test(target)) dir = resolve(dir, target);
       continue;
     }
     let i = 0;
+    let name = cliName(word.name);
     if (PYTHON_RUNNERS.has(name) && (toks[1] || "").toLowerCase() === "run") {
       i = 2;
       while (i < toks.length && toks[i].startsWith("-")) i++;
-      name = programName(toks[i] || "");
+      name = cliName(programName(toks[i] || ""));
     }
     const direct = /\.py$/i.test(toks[i] || "");
     if (!direct && !PYTHON_PROGRAM.test(name)) continue;
@@ -3379,8 +3438,8 @@ export function desktopReloadTarget(cmd: string): DesktopReloadTarget | null {
   for (const { segment } of splitShellSegments(cmd)) {
     const toks = tokenizeArgs(segment.trim()).map((t) => t.replace(/^['"]|['"]$/g, ""));
     let i = 0;
-    while (i < toks.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i]) || toks[i] === "sudo" || toks[i] === "command" || toks[i] === "npx" || (toks[i - 1] === "npx" && /^(-y|--yes)$/.test(toks[i])))) i++;
-    const prog = (toks[i] || "").split(/[\\/]/).pop()?.toLowerCase().replace(/\.(cmd|exe|ps1)$/, "") || "";
+    while (i < toks.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i]) || toks[i] === "sudo" || toks[i] === "command" || cliName(toks[i]) === "npx" || (cliName(toks[i - 1] || "") === "npx" && /^(-y|--yes)$/.test(toks[i])))) i++;
+    const prog = cliName(toks[i] || "");
     const sub = (toks[i + 1] || "").toLowerCase();
     const rest = toks.slice(i + 2);
     if (prog === "powerbi-desktop" && sub === "reload") {
@@ -3654,7 +3713,7 @@ export function envDumpLabel(cmd: string): string | null {
 export function azSignInLabel(cmd: string): string | null {
   for (const { segment } of splitShellSegments(cmd)) {
     const word = resolveCommandWord(segment);
-    if (!word || word.name !== "az") continue;
+    if (!word || cliName(word.name) !== "az") continue; // `az.cmd` on Windows
     const toks = tokenizeArgs(segment.slice(word.charOffset)).map((t) => stripGluedQuotes(t).replace(/^['"]|['"]$/g, ""));
     const verbs: string[] = [];
     for (const t of toks.slice(1)) { if (t.startsWith("-")) break; verbs.push(t.toLowerCase()); }
@@ -3894,7 +3953,7 @@ class Session {
       const contract = this.governance(ctx).sqlContract;
       const managed = managedSqlEnvironment(this.liveReadDeps);
       const liveTarget = Boolean(contract?.configured) || managed === "dev" || managed === "test";
-      return editGateDecision(ctx.cwd, isAbsolute(path) ? path : resolve(ctx.cwd, path), content, { liveTarget });
+      return editGateDecision(ctx.cwd, resolve(ctx.cwd, expandHomePath(path)), content, { liveTarget });
     } catch {
       return { action: "allow" };
     }
@@ -4021,7 +4080,10 @@ const fileRule: Rule = {
   id: "files",
   applies: isFileTool,
   check: async ({ event, ctx, tool }, session) => {
-    const path = String(event?.input?.path ?? "");
+    // Pi's read, edit and write drop one leading `@` before they resolve the path
+    // (resolveToCwd, stripAtPrefix), so `@.env` opens `.env`. Every check below
+    // judges the file Pi opens, never the spelling.
+    const path = String(event?.input?.path ?? "").replace(/^@/, "");
     const writes = tool === "edit" || tool === "write";
     // G1: the production unlock is a person's grant; a session never writes it.
     // #371: through any link, junction or hard link too, and no confirmation overrides it.

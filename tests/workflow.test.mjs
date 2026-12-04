@@ -1,7 +1,7 @@
 // Tests that the vertical-slice workflow and live-data test hook are wired into
 // the skill, prompt, and project contract templates.
 import { strict as assert } from "node:assert";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -92,9 +92,19 @@ for (const [path, content] of agentDocs) {
 }
 assert.ok(agentDocs[0][1].replace(/\s+/g, " ").includes("resolved standards task authority"), "root AGENTS establishes the resolved standards authority abstraction with explicit override precedence");
 
+// /semantic-model-review was retired (suite review 2026-12-03): /clean-model
+// covers it and coop-workflow carries the steps it restated.
+assert.ok(!existsSync(join(ROOT, "prompts/semantic-model-review.md")), "prompts/semantic-model-review.md is retired; /clean-model reviews a semantic model");
+for (const path of ["README.md", "docs/architecture.md", "vibes/fabric.txt", "vibes/tips.txt", "vibes/professional.txt", "vibes/data-doc.txt"]) {
+  assert.ok(!readFileSync(join(ROOT, path), "utf8").includes("semantic-model-review"), `${path} does not name the retired /semantic-model-review`);
+}
+// A prompt never tells coop to scan or build lineage docs on its own: the data_doc
+// tool, docs/guardrails.md and the lineage note all say "never scan or build unasked".
+for (const name of readdirSync(join(ROOT, "prompts")).filter((f) => f.endsWith(".md"))) {
+  assert.doesNotMatch(readFileSync(join(ROOT, "prompts", name), "utf8"), /coop-data-doc (scan|build)\b|data_doc[^\n]*\b(scan|build)\b/, `prompts/${name} does not tell coop to scan or build lineage docs unasked`);
+}
 const authoritySurfaces = [
   "prompts/spec-first.md",
-  "prompts/semantic-model-review.md",
   "prompts/fabric-architecture-review.md",
   "prompts/discovery.md",
   "docs/guardrails-reference.md",
@@ -163,5 +173,26 @@ assert.match(readFileSync(join(ROOT, "prompts/devil.md"), "utf8"), /do not send\
 assert.match(readFileSync(join(ROOT, "prompts/devil.md"), "utf8"), /Run no SQL and no live\s+query/, "/devil reads local lineage only and leaves live checks to the person");
 assert.match(readFileSync(join(ROOT, "skills/coop-workflow/SKILL.md"), "utf8"), /keep\s+the\s+person's\s+judgment\s+in\s+the\s+loop/, "coop-workflow keeps the person, not the agent, as the judge of what ships");
 assert.match(readFileSync(join(ROOT, "skills/git-helper/SKILL.md"), "utf8"), /PASS,\s+FAIL\s+or\s+NOT\s+RUN[\s\S]*Decisions\s+&\s+assumptions/, "git-helper PR template carries the verification and decisions sections");
+
+// Reader-facing policy reaches agents through skills, tool descriptions and tips too.
+const policyPaths = [
+  ...readdirSync(join(ROOT, "skills")).map((name) => `skills/${name}/SKILL.md`).filter((path) => existsSync(join(ROOT, path))),
+  ...readdirSync(join(ROOT, "prompts")).filter((name) => name.endsWith(".md")).map((name) => `prompts/${name}`),
+  "extensions/coop-tools/index.ts", "extensions/coop-tools/README.md",
+  "docs/guardrails-reference.md", "docs/tool-contract.md", "docs/architecture.md",
+  "vibes/professional.txt", "vibes/tips.txt",
+];
+const stalePolicy = [
+  /production reads? (?:still )?(?:asks?|requires? approval)|production(?: or (?:an? )?unresolved)? (?:target|access) (?:still )?asks?\b/i,
+  /approval-gated bounded Fabric SELECT|production-read (?:and edit approvals|session)|production-read-session-granted/i,
+  /production: one question per session|before a live query to see what this session is already allowed to read/i,
+  /test reads keep the `TOP|approved session scope covers matching single `SELECT`|fabric-sqlendpoint \(SQL asks\)/i,
+  /\*\*(?:Scan|Build)\.\*\* Run `coop-data-doc|— `scan` to refresh `graph.json`, then read|to run `data_doc \(build\)` if the docs look stale/,
+];
+const stalePaths = policyPaths.filter((path) => {
+  const content = readFileSync(join(ROOT, path), "utf8").replace(/\s+/g, " ");
+  return stalePolicy.some((pattern) => pattern.test(content));
+});
+assert.deepEqual(stalePaths, [], "policy text must agree with the live-read and requested-lineage rules");
 
 console.log("✓ workflow slice tests passed");

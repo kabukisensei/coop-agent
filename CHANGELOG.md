@@ -5,6 +5,106 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **`/semantic-model-review` is retired; use `/clean-model`.** Both reviewed a
+  Power BI semantic model against the standards. `/clean-model` covers the same
+  checks in more detail (model and measure metadata, relationships, DAX, BPA when
+  configured, the reports a fix could break) and then fixes only what you pick;
+  the remaining steps of the old prompt (project file, plan and approval, backup,
+  docs and daily log, never commit source) come from the `coop-workflow` skill
+  both use. The two tips that named the old command now name `/clean-model`.
+- **The tips coop shows by default are the client-safe ones.** With no vibe set
+  picked, the terminal's working line and the window's splash rotated through
+  every file in `vibes/`, including `coop-internal.txt` (crew in-jokes, two lines
+  with swearing), on screens clients see. This reverses 0.23.0's "the default
+  rotation also includes `coop-internal`". The default rotation is now the
+  `professional` and `tips` sets only; `/coop-vibe all` is every set except
+  `coop-internal`; `/coop-vibe coop-internal` (by name) is the only way to see
+  the crew's set, and `/coop-vibe <set>` works as before. The terminal
+  (`extensions/coop-powerline`) and the window (`desktop/lib/vibes.mjs`) follow
+  the same rule; a custom `COOP_VIBES_DIR` without those two sets shows its own
+  sets.
+
+### Fixed
+- **A mistyped command now offers `coop -p <word>` to send the word as a
+  message with coop's guardrails.** The raw Pi command remains available.
+- **The window uses the selected project's tenant and resource for SQL sign-in.**
+  Opening a folder that relies on a remembered or neighboring project file
+  previously allowed an inherited project file to direct the token request.
+- **Manual setup and the automatic tool update take turns on a machine install.**
+  `coop update`, `coop install` and `coop doctor --fix` report when this
+  account's tools are already updating. A launch during manual setup leaves
+  the account's pipx environments to the command that is running. When a worker
+  holds the lock at window setup, the window reports the update in progress
+  and retries setup on the next launch.
+- **A file path spelled with a leading `@` is judged as the file it opens.** Pi's
+  `read`, `edit` and `write` drop one leading `@` from a path before they open it,
+  and the guardrails' file rule read the path as written, so `read("@.env")` did
+  not ask, `write("@prod-unlock.json")` and a write of
+  `@.coop/rules/corrections.md` were not blocked, an edit of `@.coop/rules/AGENTS.md`
+  did not ask, and an edit of `@changes/x.sql` could skip the lineage lookup. The
+  rule now drops the same `@` first and every check below it (production unlock,
+  change history, client instructions, backups and drafts, secret files, the SQL
+  edit lookup) uses that path; the lineage lookup coop-tools runs before a SQL
+  edit does the same. Both SQL checks expand a leading `~`. Daily logging and
+  model routing also recognize a log edit spelled with a leading `@`. The daily
+  log check expands home-relative paths such as `@~/repo/docs/agent/logs/...`.
+- **Fabric and Azure writes are recognised by their Windows program names.**
+  `az.cmd rest --method post ...`, `"C:\...\az.cmd" rest ...`, a full path to
+  `fab.exe` written with backslashes, `fab.cmd` / `fab.bat` and `rayfin.bat` were
+  not read as `az` / `fab` / `rayfin`, so the write did not ask. One reader now
+  drops the folder on either separator and the `.exe`, `.cmd`, `.bat` or `.ps1`
+  suffix; the same reader names `az` for the sign-in and token check
+  (`az.cmd account get-access-token`, `az.cmd login`) and the delete check
+  (`az.cmd group delete`), `sqlsc` for the SQL source control check, and the
+  Power BI Desktop reload check. Desktop reloads through a Windows `npx`
+  launcher and fabric-cicd scripts run by Windows Python or Conda launchers
+  receive the same checks as their plain command names, including when only
+  part of the program name is quoted.
+- **A `cd` on its own line moves the commit check to that folder.** The check
+  that finds the repository of a `git commit` split the command on `&&`, `||`,
+  `;`, `&` and `|` only, so `echo hi`, `cd /other`, `git commit` on three lines
+  was judged against the session folder. It now reads one command per line with
+  the same quote-aware splitter that finds the git command (a `;` or a line break
+  inside quotes is text). A `cd` line that follows a here-document cannot be told
+  from the document's text, so that commit asks. Successive relative directory
+  changes and a relative `git -C` now use the preceding directory. The check
+  also recognizes here-documents attached to a directory change and numeric
+  or quoted delimiters. Quoted text, comments and arithmetic shifts containing
+  `<<` allow the following directory change to be resolved normally.
+- **`--help` and a mistyped flag no longer run `coop install`, `coop update`,
+  `coop sync` or `coop uninstall`.** `coop install --help` and `coop update
+  --help` warned "ignoring unknown flag" and ran the full install or update,
+  `coop sync` ignored everything on its line, a mistyped `coop update --chek` ran
+  the real update, and `coop uninstall --keep-tool --yes` removed the tools. Each
+  of the four now prints its usage and exits 0 for `-h`, `--help` or `-?` (given
+  anywhere on the line, including `coop sync --bogus --help`), and prints the usage and exits 2 for a flag it does not
+  know. A missing or invalid `coop install --prereqs` or `--platform` value also
+  prints usage and exits 2 before installation starts. Every flag they
+  accepted before still works, including `--pi-latest` (deprecated, still warns)
+  and the ones coop passes itself (`--prereqs auto`, `--unattended`).
+- **coop no longer tells the model that a production read asks.** With two or
+  more SQL targets in the project file, every session was handed "Production
+  entries still ask before reading, as always", while the guardrails (and
+  `docs/guardrails.md`) let a plain read run without a question on every
+  environment, production included; only writes ask. The note now says so. The
+  same stale claim is corrected where it was repeated: the Fabric target note
+  ("the guardrails' approval prompt before Warehouse SQL still applies"), the
+  team-knowledge skill, the Microsoft skills README, `docs/tool-contract.md`,
+  and the `approval_policy` lists in this repository's `.coop/project.yml`, the
+  example project file and the project file `/setup-project` writes (three
+  "read ... rows / production metadata" lines moved out of `ask_first`).
+- **`/discovery` and `/fabric-architecture-review` no longer tell coop to scan or
+  build lineage docs on its own.** `/discovery` step 3 said to run `coop-data-doc
+  scan` and then `build` when no manifest exists, and `/fabric-architecture-review`
+  said to run `scan`, while the `data_doc` tool, `docs/guardrails.md` and the
+  lineage note all say never to scan or build unasked. `/discovery` loses the
+  step; `/fabric-architecture-review` reads the existing docs and lineage. Their
+  `git status` and `git pull` step stays: the workflow and the approval policy
+  allow it. The impact-analysis and data-doc skills also use existing docs
+  unless the user requests a scan or build. The setup wizard, tool description,
+  default tips and reference docs now describe the same live-read policy.
+
 ## [0.46.1] — 2026-12-03
 
 ### Fixed

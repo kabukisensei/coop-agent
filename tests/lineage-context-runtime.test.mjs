@@ -160,6 +160,36 @@ try {
     const out = await fire("tool_result", { ...write, content: [{ type: "text", text: "Wrote" }], isError: false }, ctx);
     assert.equal(out.content[1].text, "Downstream of dbo.usp_new: none found (no lineage source); an empty result is not proof of zero impact.");
   });
+  await t("an edit spelled with Pi's leading @ fills the context for the file Pi opens", async () => {
+    const repo = join(tmp, "estate-at");
+    contract(repo);
+    snapshot(join(repo, ".coop", "catalog", "dev"));
+    docs(repo);
+    mkdirSync(join(repo, "sql", "dbo"), { recursive: true });
+    // The file's name does not say the object: only its text does.
+    writeFileSync(join(repo, "sql", "dbo", "change-01.sql"), "CREATE TABLE dbo.Orders ([OrderId] int NOT NULL, [Region] nvarchar(50) NULL)");
+    const { execs, fire } = boot(() => ({ code: 0, stdout: JSON.stringify(SLICE), stderr: "" }));
+    const ctx = ctxFor(repo);
+    await fire("session_start", { reason: "new" }, ctx);
+    // Pi's edit and write drop one leading @ (resolveToCwd): `@sql/dbo/change-01.sql` is sql/dbo/change-01.sql.
+    const edit = { toolName: "edit", toolCallId: "a1", input: { path: "@sql/dbo/change-01.sql", oldText: "a", newText: "b" } };
+    assert.equal(await fire("tool_call", edit, ctx), undefined);
+    assert.deepEqual(execs, [{ bin: "coop-data-doc", args: ["lineage", "--", "dbo.orders"], cwd: repo }]);
+    const result = await fire("tool_result", { ...edit, content: [{ type: "text", text: "Edited" }], isError: false }, ctx);
+    assert.match(result.content[1].text, /^Downstream of dbo\.orders: rpt\.vw_SalesByRegion/);
+    const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+    const priorHome = process.env[homeKey];
+    try {
+      process.env[homeKey] = tmp;
+      const homeEdit = { ...edit, toolCallId: "home-edit", input: { ...edit.input, path: "@~/estate-at/sql/dbo/change-01.sql" } };
+      await fire("tool_call", homeEdit, ctx);
+      const homeResult = await fire("tool_result", { ...homeEdit, content: [], isError: false }, ctx);
+      assert.match(homeResult?.content?.at(-1)?.text || "", /Downstream of dbo\.orders:/);
+    } finally {
+      if (priorHome === undefined) delete process.env[homeKey]; else process.env[homeKey] = priorHome;
+    }
+    await fire("session_shutdown", {}, ctx);
+  });
 } finally {
   rmSync(tmp, { recursive: true, force: true });
   rmSync(standardsFixture, { recursive: true, force: true });

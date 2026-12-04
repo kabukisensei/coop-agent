@@ -1407,7 +1407,10 @@ function Invoke-CoopDesktop {
     Set-CoopSetupPhase 0 8 "Setting up coop $($script:CoopVersion) for this account" 'starting the setup'
     $setupRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\install.ps1') @('--prereqs', 'auto', '--unattended')
     Reset-CoopLaunchPiVersion
-    if ($setupRc -ne 0) {
+    if ($setupRc -eq 3) {
+      $setupNote = Get-CoopToolsFollowBusyLine
+      Coop-Info $setupNote
+    } elseif ($setupRc -ne 0) {
       # Not the end of the launch (the dev VM, 2026-10-20: three tool installs
       # failed and the window never opened, with the reason in a console that
       # closed at once). When Pi and Node are there the window opens anyway,
@@ -1431,6 +1434,7 @@ function Invoke-CoopDesktop {
 
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   if ($setupNote) { [void]$script:CoopWarnSink.Add($setupNote) }
+  [void](Set-CoopProjectYmlEnv)
   $token = ''
   if (-not $printSpec) {
     Initialize-CoopLaunch -Window
@@ -1439,7 +1443,6 @@ function Invoke-CoopDesktop {
     $token = Get-CoopFabricMcpToken
     Write-CoopLaunchTiming 'Warehouse token' $tokenWatch
   }
-  [void](Set-CoopProjectYmlEnv)
   [void](Set-CoopClientFolderEnv)
   $piArgs = Build-CoopPiArgs
   $envMap = Get-CoopLaunchEnvMap
@@ -2071,7 +2074,7 @@ switch -CaseSensitive ($cmd) {
     # (flags, files, a quoted message) goes straight to pi as before.
     $near = ''
     if ($argList.Count -eq 1) { $near = Get-CoopNearCommand $cmd }
-    if ($near) { Coop-Die ("unknown command '{0}'. Did you mean: coop {1}   (coop help lists the commands; to send the word to coop as a message: coop pi {0})" -f $cmd, $near) }
+    if ($near) { Coop-Die ("unknown command '{0}'. Did you mean: coop {1}   (coop help lists the commands; to send the word to coop as a message: coop -p {0})" -f $cmd, $near) }
     Invoke-LaunchPi -PassArgs $argList
     break
   }

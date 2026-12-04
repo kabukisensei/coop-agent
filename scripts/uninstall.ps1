@@ -20,6 +20,8 @@
 #     --keep-tools   Keep pi + the pipx tools installed (fast re-install later;
 #                    right for shared machines) — remove only coop's own footprint
 #     --yes, -y      Assume yes for the confirmation
+#     --help, -h, -? Print the usage and exit 0; a flag this script does not know
+#                    prints it and exits 2. Neither removes anything.
 #
 $ErrorActionPreference = 'Continue'
 
@@ -27,18 +29,21 @@ $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot '../lib/common.ps1')
 
 $KEEP_TOOLS = $false
+function Show-CoopUninstallUsage {
+  Coop-Say 'Usage: coop uninstall [--keep-tools] [--yes]'
+  Coop-Say "  --keep-tools  keep pi + the pipx tools (remove only coop's own footprint)"
+  Coop-Say '  --yes, -y     assume yes for the confirmation'
+}
+# Help anywhere on the line prints the usage and stops before anything is removed.
+foreach ($a in $args) { if ($a -cin @('-h', '--help', '-?')) { Show-CoopUninstallUsage; exit 0 } }
 foreach ($a in $args) {
   switch -CaseSensitive ($a) {
     '--keep-tools' { $KEEP_TOOLS = $true }
     '--yes'        { $env:COOP_ASSUME_YES = '1' }
     '-y'           { $env:COOP_ASSUME_YES = '1' }
-    { $_ -ceq '-h' -or $_ -ceq '--help' } {
-      Coop-Say 'Usage: coop uninstall [--keep-tools] [--yes]'
-      Coop-Say "  --keep-tools  keep pi + the pipx tools (remove only coop's own footprint)"
-      Coop-Say '  --yes, -y     assume yes for the confirmation'
-      exit 0
-    }
-    default { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Warn "uninstall: ignoring unknown flag '$a'" } }
+    # A flag this script does not know stops the uninstall (exit 2): a mistyped
+    # --keep-tools must never remove the tools (a blank argument is no flag).
+    default { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Err "uninstall: unknown flag '$a'"; Show-CoopUninstallUsage; exit 2 } }
   }
 }
 

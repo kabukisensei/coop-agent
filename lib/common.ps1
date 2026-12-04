@@ -914,6 +914,11 @@ function Unlock-CoopToolsFollow($Mutex) {
   try { $Mutex.ReleaseMutex() } catch { }
   $Mutex.Dispose()
 }
+# The mutex can already be held before the worker has written its running record.
+function Get-CoopToolsFollowBusyLine($State = (Get-CoopToolsFollowState)) {
+  $since = if ($State -and $State.result -eq 'running' -and $State.started) { " (started $(Format-CoopToolsFollowClock $State.started))" } else { '' }
+  return "coop is updating this account's tools right now${since}; check again in a few minutes"
+}
 # Once Pi or the window is started: when the launch decided 'due', claim the run
 # under the profile's mutex, deciding again from the record as it is now (a
 # launch that decided 'due' at the same moment finds this claim, a fresh
@@ -1158,7 +1163,7 @@ function Get-CoopToolsFollowNote {
     $plan = Get-CoopToolsFollowLaunchPlan
     switch ($plan.Action) {
       'due' { return 'on this machine''s install coop updates this account''s tools by itself at the next coop launch' }
-      'running' { return "coop is updating this account's tools right now (started $(Format-CoopToolsFollowClock $plan.State.started)); check again in a few minutes" }
+      'running' { return (Get-CoopToolsFollowBusyLine $plan.State) }
       'wait' {
         $since = ConvertTo-CoopToolsFollowTime $plan.State.finished
         if ($null -eq $since) { $since = ConvertTo-CoopToolsFollowTime $plan.State.started }

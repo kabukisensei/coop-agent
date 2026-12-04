@@ -24,8 +24,8 @@ a table, column, or workspace listing, or a connection test. Those need no
 pattern — they need the target, and `.coop/project.yml` already pins it
 (`fabric.default_workspace_id` and `fabric.default_sql_endpoint`; coop hands
 those ids to the agent at session start). Go straight to the
-`fabric-sqlendpoint` tool with the contract ids; the guardrails' approval
-prompt before Warehouse SQL still applies. Searching knowledge, memory, or the
+`fabric-sqlendpoint` tool with the contract ids; a plain read needs no
+approval (the guardrails ask before a write). Searching knowledge, memory, or the
 Fabric catalog first only delays the read.
 
 ## How to search

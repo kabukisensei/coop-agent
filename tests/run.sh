@@ -311,7 +311,7 @@ echo "→ Coop terminal-title branding tests"
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/powerline.test.mjs"
 
 echo "→ vibes & feature-discovery tips contract tests"
-node "$ROOT/tests/vibes.test.mjs"
+COOP_TEST_DIST="$TMP" node "$ROOT/tests/vibes.test.mjs"
 
 echo "→ release gate: CI verdict reader, origin parser, tree check, bump and tag in disposable repositories (scripts/release.sh)"
 bash "$ROOT/tests/release-gate.test.sh"

@@ -25,6 +25,16 @@ $ErrorActionPreference = 'Continue'
 $NO_FABRIC = $false
 $CHECK = $false       # --check: dry-run — report current/expected, change nothing
 $EDGE = $false        # --edge: head of main + latest upstream instead of the release tag and manifest
+function Show-CoopUpdateUsage {
+  Coop-Say 'Usage: coop update [--check] [--edge] [--no-fabric] [--yes]'
+  Coop-Say '  --check      dry run: report the current and expected versions, change nothing'
+  Coop-Say '  --edge       head of main and upstream latest instead of the release tag and manifest (developer clones)'
+  Coop-Say '  --no-fabric  skip the Microsoft Fabric CLI (ms-fabric-cli)'
+  Coop-Say '  --yes, -y    assume yes for prompts'
+}
+# Help anywhere on the line prints the usage and stops before anything is
+# fetched, installed or written.
+foreach ($a in $args) { if ($a -cin @('-h', '--help', '-?')) { Show-CoopUpdateUsage; exit 0 } }
 foreach ($a in $args) {
   switch -CaseSensitive ($a) {
     '--no-fabric' { $NO_FABRIC = $true }
@@ -33,7 +43,9 @@ foreach ($a in $args) {
     '--check'     { $CHECK = $true }
     '--pi-latest' { Coop-Warn '--pi-latest is deprecated - use --edge (normal update always pins to the release manifest)'; $EDGE = $true }
     '--edge'      { $EDGE = $true }
-    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Warn "update: ignoring unknown flag '$a'" } }
+    # A flag this script does not know stops the update (exit 2): a mistyped
+    # --check must never run the real update (a blank argument is no flag).
+    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Err "update: unknown flag '$a'"; Show-CoopUpdateUsage; exit 2 } }
   }
 }
 
@@ -100,28 +112,39 @@ if (Test-CoopMachineInstall) {
   # more: the marker records that a setup finished, not that its tools stayed, and
   # doctor sends a missing or wrong-version tool here. Else the extensions and
   # settings only (suite review pick 3).
-  $drifted = @()
-  if (-not (Test-CoopBundledToolsPending)) { $drifted = @(Get-CoopDriftedPythonTools -NoFabric:$NO_FABRIC) }
-  # --no-fabric reaches the child too (#495): the account setup leaves the Fabric CLI
-  # out of its plan, and the sync skips the Fabric runtime repair.
-  $setupArgs = @('--prereqs', 'auto', '--unattended')
-  if ($NO_FABRIC) { $setupArgs += '--no-fabric' }
-  if (Test-CoopBundledToolsPending) {
-    Coop-Info "Bringing this account's tools to this package's pins (version $($script:CoopVersion))"
-    $accountRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\install.ps1') $setupArgs
-  } elseif ($drifted.Count -gt 0) {
-    $names = @($drifted | ForEach-Object { "$($_.Name) ($($_.Reason), pin $($_.Pin))" }) -join ', '
-    Coop-Info "Bringing this account's tools back to this package's pins: $names (version $($script:CoopVersion))"
-    $accountRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\install.ps1') $setupArgs
-  } else {
-    Coop-Info "This package's tool pins are already installed for this account; refreshing extensions and settings (version $($script:CoopVersion))"
-    $priorSkipFabricSync = $env:COOP_SKIP_FABRIC_SYNC
-    if ($NO_FABRIC) { $env:COOP_SKIP_FABRIC_SYNC = '1' }
-    $accountRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\sync.ps1')
-    if ($null -eq $priorSkipFabricSync) { Remove-Item Env:COOP_SKIP_FABRIC_SYNC -ErrorAction SilentlyContinue } else { $env:COOP_SKIP_FABRIC_SYNC = $priorSkipFabricSync }
-  }
-  if ($accountRc -eq 0) { Set-CoopBundledSetupDone }
-  else { Coop-Warn "this account's setup did not finish (the lines above say which tool); run: coop doctor" }
+  $mutex = Lock-CoopToolsFollow
+  if (-not $mutex) { Coop-Info (Get-CoopToolsFollowBusyLine); exit 0 }
+  try {
+    $pending = Test-CoopBundledToolsPending
+    $drifted = @()
+    if (-not $pending) { $drifted = @(Get-CoopDriftedPythonTools -NoFabric:$NO_FABRIC) }
+    if ($pending -or $drifted.Count -gt 0) {
+      if ($pending) {
+        Coop-Info "Bringing this account's tools to this package's pins (version $($script:CoopVersion))"
+      } else {
+        $names = @($drifted | ForEach-Object { "$($_.Name) ($($_.Reason), pin $($_.Pin))" }) -join ', '
+        Coop-Info "Bringing this account's tools back to this package's pins: $names (version $($script:CoopVersion))"
+      }
+      $setupArgs = @('--prereqs', 'auto', '--unattended')
+      if ($NO_FABRIC) { $setupArgs += '--no-fabric' }
+      # The waiting parent owns the mutex. Only its synchronous install child
+      # receives this handoff, and consumes it before it starts any children.
+      $env:COOP_TOOLS_INSTALL_MUTEX = Get-CoopToolsFollowMutexName
+      try { $accountRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\install.ps1') $setupArgs }
+      finally { Remove-Item Env:COOP_TOOLS_INSTALL_MUTEX -ErrorAction SilentlyContinue }
+    } else {
+      Coop-Info "This package's tool pins are already installed for this account; refreshing extensions and settings (version $($script:CoopVersion))"
+      $priorSkipFabricSync = $env:COOP_SKIP_FABRIC_SYNC
+      if ($NO_FABRIC) { $env:COOP_SKIP_FABRIC_SYNC = '1' }
+      $accountRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\sync.ps1')
+      if ($null -eq $priorSkipFabricSync) { Remove-Item Env:COOP_SKIP_FABRIC_SYNC -ErrorAction SilentlyContinue } else { $env:COOP_SKIP_FABRIC_SYNC = $priorSkipFabricSync }
+    }
+    if ($accountRc -eq 0) { Set-CoopBundledSetupDone }
+    else { Coop-Warn "this account's setup did not finish (the lines above say which tool); run: coop doctor" }
+  } catch {
+    Coop-Err "this account's setup did not finish; run: coop doctor"
+    exit 1
+  } finally { Unlock-CoopToolsFollow $mutex }
   exit $accountRc
 }
 

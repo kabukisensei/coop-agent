@@ -1927,9 +1927,9 @@ export function dailyLogOptOut(prompt: string): boolean {
 /** Classify successful tool calls for the quiet end-of-task logging verifier. */
 export function dailyLogToolEffect(toolName: string, input: Record<string, unknown>, cwd: string, logPath: string): DailyLogToolEffect {
   if (toolName === "edit" || toolName === "write") {
-    const rawPath = typeof input.path === "string" ? input.path : "";
+    const rawPath = typeof input.path === "string" ? input.path.replace(/^@/, "") : "";
     if (!rawPath) return "none";
-    const target = isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
+    const target = resolve(cwd, expandHomePath(rawPath));
     return samePath(target, logPath) ? "log" : "meaningful";
   }
   if (toolName === "bpa_review") return "meaningful";
@@ -2403,7 +2403,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
   await offerShare(ctx, path);
 
   if (!settings.repositories.length) {
-    notify(ctx, "Discovery mode is ready. Coop can inspect dev/test metadata read-only; row data and production access still ask first.", "info");
+    notify(ctx, "Discovery mode is ready. Coop can read metadata and rows on any environment, including production. Writes require approval.", "info");
   }
   return true;
 }
@@ -2616,8 +2616,8 @@ export function teamKnowledgeNote(coopDir?: string, homeDir?: string): string | 
  *  `fabric-sqlendpoint` tool with the contract ids instead of rediscovering
  *  them through team-knowledge searches, memory, skills, or Fabric catalog
  *  calls. Null when the contract has no usable Warehouse/Lakehouse target.
- *  The approval prompt before Warehouse SQL is unchanged — this only removes
- *  the detour, never the gate. */
+ *  A plain read never asks and a write keeps its question (the guardrails
+ *  decide) — this only removes the detour, never a gate. */
 /* --- Committed dev catalog snapshot (master plan SQ9) --------------------------
  * lib/catalog_snapshot.py (the pinned coop-schema-compare) writes the dev/test catalog as one file per object
  * under the contract's snapshot folder; this reads the same folder rule and the
@@ -2782,7 +2782,7 @@ export function fabricTargetNote(cwd: string): { contractPath: string; content: 
       `For a SIMPLE READ — one bounded SELECT TOP (n), a table or column listing, a connection check — call the ` +
       `fabric-sqlendpoint execute_query tool DIRECTLY with workspaceId ${workspaceId} and itemId ${endpointId}. ` +
       `Do not search team knowledge, memory, or the Fabric catalog, load skills, or discover tools first: these ids are the answer, ` +
-      `and the guardrails' approval prompt before Warehouse SQL still applies. ` +
+      `and a plain read needs no approval (writes still ask). ` +
       `Save team knowledge, lineage, and standards for design or change work.`;
     return { contractPath, content };
   } catch {
@@ -3526,7 +3526,7 @@ export default function coopTools(pi: ExtensionAPI) {
     name: "fabric_sql_query",
     label: "Fabric SQL Query (pyodbc fallback)",
     description: "Governed pyodbc read of one bounded SELECT against the contract's default sql_targets entry, or the entry `environment` names (dev, test or prod, to compare them, or <env>@<set> for a second engine under sql_targets.named such as dev@serverless), (Azure SQL, Fabric SQL database, Synapse serverless, Fabric Warehouse/Lakehouse), or the canonical Fabric SQL target without sql_targets. When a managed fabric-sqlendpoint MCP tool exists, attempt it first and call fabric_sql_query only after that actual attempt fails (unavailable/missing, authentication, timeout, connection, transport). Never use it for SQL/business/query rejection. Accepts no target, server, credential, or token fields.",
-    promptSnippet: "Post-MCP-failure pyodbc fallback for one approval-gated bounded Fabric SELECT TOP read",
+    promptSnippet: "Post-MCP-failure pyodbc fallback for one bounded Fabric SELECT TOP read",
     promptGuidelines: [
       "With a managed fabric-sqlendpoint MCP server, attempt it first; call fabric_sql_query only after an actual unavailable/authentication/timeout/connection/transport/tool-missing failure, never for SQL/business/query rejection, and never cascade automatically. Direct sql_targets kinds (Azure SQL, Fabric SQL database, Synapse) have no MCP server: fabric_sql_query is the live read route.",
       "Use only one plain SELECT with a literal TOP bound; mutations, batches, cross-database names, and unbounded reads are rejected before authentication or connection.",
@@ -4149,9 +4149,10 @@ export default function coopTools(pi: ExtensionAPI) {
   async function holdLineageForEdit(event: any, ctx: ExtensionContext): Promise<void> {
     const tool = event?.toolName;
     if (tool !== "edit" && tool !== "write") return;
-    const rawPath = String(event?.input?.path ?? "");
+    // Pi's edit and write drop one leading `@` (resolveToCwd): look up the file Pi opens.
+    const rawPath = String(event?.input?.path ?? "").replace(/^@/, "");
     if (!/\.sql$/i.test(rawPath)) return;
-    const filePath = resolve(ctx.cwd, rawPath);
+    const filePath = resolve(ctx.cwd, expandHomePath(rawPath));
     const content = tool === "write" ? String(event.input?.content ?? "") : "";
     const prepared = prepareEditContext(ctx.cwd, filePath, content);
     if (!prepared) return;

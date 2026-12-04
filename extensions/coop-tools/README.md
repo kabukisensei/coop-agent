@@ -226,8 +226,8 @@ the human** (`customType: "coop-lineage"`, `display: false`), so it grounds the
 model without cluttering the transcript. It carries the markdown output dir
 (relative to cwd) and instructs the agent to look up up/downstream impact via the
 `data_doc` tool (`command="lineage"`, `object="<name>"`) and read that object's
-doc (located via `manifest.json`) plus its immediate neighbors — and to run
-`data_doc (build)` if the docs look stale.
+doc (located via `manifest.json`) plus its immediate neighbors. A stale graph can be rebuilt when the user
+requests a refresh.
 
 "Built" means the markdown output dir (from `coop-data-doc.yml`'s `output.dir`,
 defaulting to `./data-docs`) contains a built `graph.json`. The

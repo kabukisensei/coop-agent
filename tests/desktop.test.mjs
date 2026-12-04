@@ -380,6 +380,9 @@ await check("welcome: update, startup and default-profile notices are quiet note
   assert.deepEqual(setupItems({ loginPresent: true, notices }).map((item) => item.id), ["azure"]);
   assert.deepEqual(noticeNotes(notices).map((note) => note.id), ["updated", "update-ready", "startup", "profile-default"]);
   assert.equal(noticeNotes(notices)[0].text, updated);
+  const busy = "coop is updating this account's tools right now; check again in a few minutes";
+  assert.deepEqual(noticeNotes([busy]), [{ id: "tools-updating", text: busy }]);
+  assert.deepEqual(setupItems({ notices: [busy] }), []);
   assert.deepEqual(setupItems({ loginPresent: true, notices: [updated] }), [], "an update alone shows no set-up card");
   assert.deepEqual(noticeNotes(["Standards wiki offline; using the bundled copy", "  "]), []);
 });
