@@ -25,6 +25,16 @@ $ErrorActionPreference = 'Continue'
 $NO_FABRIC = $false
 $CHECK = $false       # --check: dry-run — report current/expected, change nothing
 $EDGE = $false        # --edge: head of main + latest upstream instead of the release tag and manifest
+function Show-CoopUpdateUsage {
+  Coop-Say 'Usage: coop update [--check] [--edge] [--no-fabric] [--yes]'
+  Coop-Say '  --check      dry run: report the current and expected versions, change nothing'
+  Coop-Say '  --edge       head of main and upstream latest instead of the release tag and manifest (developer clones)'
+  Coop-Say '  --no-fabric  skip the Microsoft Fabric CLI (ms-fabric-cli)'
+  Coop-Say '  --yes, -y    assume yes for prompts'
+}
+# Help anywhere on the line prints the usage and stops before anything is
+# fetched, installed or written.
+foreach ($a in $args) { if ($a -cin @('-h', '--help', '-?')) { Show-CoopUpdateUsage; exit 0 } }
 foreach ($a in $args) {
   switch -CaseSensitive ($a) {
     '--no-fabric' { $NO_FABRIC = $true }
@@ -33,7 +43,9 @@ foreach ($a in $args) {
     '--check'     { $CHECK = $true }
     '--pi-latest' { Coop-Warn '--pi-latest is deprecated - use --edge (normal update always pins to the release manifest)'; $EDGE = $true }
     '--edge'      { $EDGE = $true }
-    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Warn "update: ignoring unknown flag '$a'" } }
+    # A flag this script does not know stops the update (exit 2): a mistyped
+    # --check must never run the real update (a blank argument is no flag).
+    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Err "update: unknown flag '$a'"; Show-CoopUpdateUsage; exit 2 } }
   }
 }
 

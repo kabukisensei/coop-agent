@@ -13,6 +13,8 @@
 #     --prereqs auto Install missing prerequisites visibly (winget), then stop
 #                    and ask for a new terminal
 #     --yes, -y      Assume yes for prompts
+#     --help, -h, -? Print the usage and exit 0; a flag this script does not know
+#                    prints it and exits 2. Neither installs anything.
 #
 $ErrorActionPreference = 'Continue'
 
@@ -72,6 +74,20 @@ function Set-CoopInstallPlatform([string]$Value) {
   if ($Value -cin @('fabric', 'azure_sql', 'both')) { $env:COOP_CLIENT_PLATFORM = $Value }
   else { Coop-Warn "install: --platform takes one value: fabric, azure_sql or both (got '$Value')" }
 }
+function Show-CoopInstallUsage {
+  Coop-Say 'Usage: coop install [--force] [--edge] [--no-fabric] [--no-prereqs] [--prereqs auto] [--platform <fabric|azure_sql|both>] [--yes]'
+  Coop-Say '  --force        reinstall Pi and the pipx / npm tools even when they are at their pins'
+  Coop-Say '  --edge         upstream latest for Pi and the tools (extensions stay pinned)'
+  Coop-Say '  --no-fabric    skip the Microsoft Fabric CLI (ms-fabric-cli)'
+  Coop-Say '  --no-prereqs   report missing prerequisites but continue anyway'
+  Coop-Say '  --prereqs auto install missing prerequisites visibly (winget), then stop and ask for a new terminal'
+  Coop-Say '  --platform <fabric|azure_sql|both>  answer the client platform question without a prompt'
+  Coop-Say '  --yes, -y      assume yes for prompts'
+  Coop-Say '  coop install <source> adds a Pi extension instead (the same as: coop add <source>)'
+}
+# Help anywhere on the line (even where a value was expected) prints the usage
+# and stops before anything is read, installed or written.
+foreach ($a in $args) { if ($a -cin @('-h', '--help', '-?')) { Show-CoopInstallUsage; exit 0 } }
 for ($ai = 0; $ai -lt $args.Count; $ai++) {
   $a = $args[$ai]
   if ($a -is [string] -and $a.StartsWith('--platform=')) { Set-CoopInstallPlatform $a.Substring(11); continue }
@@ -88,7 +104,9 @@ for ($ai = 0; $ai -lt $args.Count; $ai++) {
     '--edge'       { $EDGE = $true }
     '--yes'        { $env:COOP_ASSUME_YES = '1' }
     '-y'          { $env:COOP_ASSUME_YES = '1' }
-    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Warn "install: ignoring unknown flag '$a'" } }
+    # A flag this script does not know stops the install (exit 2): a mistyped
+    # flag must never run it without the flag (a blank argument is no flag).
+    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Err "install: unknown flag '$a'"; Show-CoopInstallUsage; exit 2 } }
   }
 }
 
