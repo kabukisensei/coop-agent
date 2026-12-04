@@ -127,10 +127,22 @@ class FakeDaemon {
 }
 
 const DIALOGS = new Set(["select", "confirm", "input", "editor"]);
-/** Events as compared: a status or notice id is a fresh UUID each time, so it is checked and dropped. */
+// A dialog id is the session's own: "dialog:<a UUID of the session>:<n>", n counting
+// every showing of a dialog from 1. No id the daemon sent is in it.
+const DIALOG_ID = /^dialog:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:([1-9][0-9]*)$/;
+/** A dialog id as compared: "#n" for the session's nth showing. */
+function showing(id) {
+  const match = DIALOG_ID.exec(id);
+  assert.ok(match, `not a dialog id of the session's own: ${id}`);
+  return `#${match[1]}`;
+}
+/** The id of this session's nth showing (its first dialog gives the session's part of the id). */
+const dialogId = (seen, n) => seen.events.find((event) => DIALOGS.has(event.method)).id.replace(/[0-9]+$/, String(n));
+/** Events as compared: a status or notice id is a fresh UUID each time, so it is checked and dropped; a dialog's is its showing. */
 function plain(events) {
   return events.map((event) => {
-    if (event.type !== "extension_ui_request" || DIALOGS.has(event.method)) return event;
+    if (event.type !== "extension_ui_request") return event;
+    if (DIALOGS.has(event.method)) return { ...event, id: showing(event.id) };
     assert.match(event.id, UUID);
     const { id, ...rest } = event;
     return rest;
@@ -199,7 +211,7 @@ const M5 = assistant("Here is the plan.\n\n1. Reformat the view.", "2026-12-04T0
 const M6 = assistant("The view is reformatted.", "2026-12-04T09:00:30.000Z");
 
 const PLAIN_APPROVAL = {
-  type: "extension_ui_request", id: "approval:apr_plain01", method: "confirm", title: "coop guardrails",
+  type: "extension_ui_request", id: "#1", method: "confirm", title: "coop guardrails",
   message: [
     "coop wants to run edit_file (write local).",
     "Edits a tracked SQL file.",
@@ -212,12 +224,12 @@ const PLAIN_APPROVAL = {
   ].join("\n"),
 };
 const LAYOUT_QUESTION = {
-  type: "extension_ui_request", id: "question:q_layout01", method: "select",
+  type: "extension_ui_request", id: "#2", method: "select",
   title: "Which layout should vSales.sql use?\n\nThe team standard is one column per line.",
   options: ["1. Cooptimize style (recommended) — Upper-case keywords, one column per line", "2. Keep as is — Fix the spacing only", "3. Type something."],
 };
 const PRODUCTION_APPROVAL = {
-  type: "extension_ui_request", id: "approval:apr_prod01", method: "confirm", title: "coop guardrails",
+  type: "extension_ui_request", id: "#3", method: "confirm", title: "coop guardrails",
   message: [
     "PRODUCTION: coop wants to run sql_execute.",
     "Changes a production object.",
@@ -230,9 +242,9 @@ const PRODUCTION_APPROVAL = {
     "This needs a separate production go-ahead, which a person gives outside this session. The coop window cannot approve it; you can decline it here.",
   ].join("\n"),
 };
-const NOTE_QUESTION = { type: "extension_ui_request", id: "question:q_note01", method: "input", title: "What should the change note say?" };
+const NOTE_QUESTION = { type: "extension_ui_request", id: "#4", method: "input", title: "What should the change note say?" };
 
-// hello, the snapshot and every delta of the fixture, in order.
+// hello, the snapshot and every delta of the fixture, in order (the four dialogs are the session's showings 1 to 4).
 const BUILT = [
   ...said(M1), ...said(M2), status("coop-workflow", "Discovering"),
   ...said(M3), status("coop-workflow", "Planning"),
@@ -315,8 +327,8 @@ await check("a snapshot then deltas become the Pi events the window's timeline a
   ]);
 
   // The same surface PiSession gives the window for open dialogs.
-  assert.deepEqual(seen.session.openDialogs(), [PLAIN_APPROVAL, LAYOUT_QUESTION, PRODUCTION_APPROVAL, NOTE_QUESTION]);
-  assert.deepEqual(seen.session.dialog("question:q_note01"), NOTE_QUESTION);
+  assert.deepEqual(plain(seen.session.openDialogs()), [PLAIN_APPROVAL, LAYOUT_QUESTION, PRODUCTION_APPROVAL, NOTE_QUESTION]);
+  assert.deepEqual(plain([seen.session.dialog(dialogId(seen, 4))]), [NOTE_QUESTION]);
   assert.equal(seen.session.dialog("nope"), undefined);
 
   // Commands answered from the snapshot and its deltas, in Pi's response envelope.
@@ -370,9 +382,9 @@ await check("a dropped stream reconnects and the next snapshot is the truth: no 
   // The timeline the window builds from everything it was sent: each message once.
   assert.deepEqual(shown(timelineOf(seen.events)), [...CONVERSATION, ["assistant", "The view is reformatted.", false], ["assistant", "Anything else?", false]]);
   // What the daemon no longer waits on is closed; what it still waits on is not asked twice.
-  assert.deepEqual(seen.closed, [{ id: "approval:apr_plain01", outcome: "gone" }, { id: "question:q_layout01", outcome: "gone" }]);
-  assert.deepEqual(seen.session.openDialogs(), [PRODUCTION_APPROVAL, NOTE_QUESTION]);
-  assert.equal(seen.events.filter((event) => event.id === "approval:apr_prod01").length, 1);
+  assert.deepEqual(seen.closed, [{ id: dialogId(seen, 1), outcome: "gone" }, { id: dialogId(seen, 2), outcome: "gone" }]);
+  assert.deepEqual(plain(seen.session.openDialogs()), [PRODUCTION_APPROVAL, NOTE_QUESTION]);
+  assert.equal(seen.events.filter((event) => event.id === dialogId(seen, 3)).length, 1);
   assert.equal(daemon.streams.length, 2);
   assert.deepEqual([seen.errors, seen.exits, seen.resyncs], [[], [], []]);
 
@@ -531,20 +543,20 @@ await check("an approval is answered with a POST of { approved }; one that needs
 
   // The plain approval: Yes posts { approved: true } and nothing else.
   // An answer that says neither yes nor no is not one: the card stays, nothing is sent.
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01" }), false);
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01", confirmed: "true" }), false);
-  assert.deepEqual(seen.session.dialog("approval:apr_plain01"), PLAIN_APPROVAL);
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01", confirmed: true }), true);
-  assert.equal(seen.session.dialog("approval:apr_plain01"), undefined);
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01", confirmed: true }), false, "one dialog took two answers");
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 1) }), false);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 1), confirmed: "true" }), false);
+  assert.deepEqual(plain([seen.session.dialog(dialogId(seen, 1))]), [PLAIN_APPROVAL]);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 1), confirmed: true }), true);
+  assert.equal(seen.session.dialog(dialogId(seen, 1)), undefined);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 1), confirmed: true }), false, "one dialog took two answers");
   await until("the approval's POST", () => daemon.posts("approvals/apr_plain01").length);
   assert.deepEqual(daemon.posts().map((post) => [post.tail, post.raw, post.auth]), [["approvals/apr_plain01", "{\"approved\":true}", `Bearer ${TOKEN}`]]);
   // The daemon's own frame settles it; the window's card is already closed.
   stream.send(FIXTURE.resolved.approval);
 
   // The production approval is a card the window reads as risky, with no verb to approve by.
-  const card = seen.session.dialog("approval:apr_prod01");
-  assert.deepEqual(card, PRODUCTION_APPROVAL);
+  const card = seen.session.dialog(dialogId(seen, 3));
+  assert.deepEqual(plain([card]), [PRODUCTION_APPROVAL]);
   assert.equal(parseConfirm(card.message).question, "");
   // The phone's classifier keeps it at the desk (decline only), as with Pi's PRODUCTION confirms.
   assert.deepEqual([classifyQuestion(card, "i".repeat(22)).phone, classifyQuestion(card, "i".repeat(22)).reason], ["desktop", "production"]);
@@ -552,20 +564,20 @@ await check("an approval is answered with a POST of { approved }; one that needs
   // Approving it sends nothing at all.
   const posted = daemon.posts().length;
   const called = seen.calls.length;
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_prod01", confirmed: true }), false);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 3), confirmed: true }), false);
   assert.equal(seen.calls.length, called, "approving a production action called the daemon");
   // A real round trip after it: had anything been sent, it would be on the daemon's list before this.
   await seen.session.request({ type: "abort" });
   assert.deepEqual(daemon.posts().slice(posted).map((post) => post.tail), ["abort"]);
   assert.deepEqual(seen.calls.slice(called).map((call) => call.url.split("/").pop()), ["abort"]);
-  // The person is told why, and the approval is still open (under a new dialog id) to decline.
+  // The person is told why, and the approval is still open (under a new dialog id, the session's fifth showing) to decline.
   assert.deepEqual(notices(seen.events), [["warning", "This needs a separate production go-ahead, which a person gives outside this session. The coop window cannot approve it; you can decline it here."]]);
-  const again = { ...PRODUCTION_APPROVAL, id: "approval:apr_prod01#2" };
-  assert.deepEqual(seen.events.at(-1), again);
-  assert.deepEqual(seen.session.openDialogs().map((dialog) => dialog.id), ["question:q_layout01", "question:q_note01", "approval:apr_prod01#2"]);
+  const again = { ...PRODUCTION_APPROVAL, id: "#5" };
+  assert.deepEqual(plain([seen.events.at(-1)]), [again]);
+  assert.deepEqual(seen.session.openDialogs().map((dialog) => showing(dialog.id)), ["#2", "#4", "#5"]);
 
   // No (or Esc) declines it: { approved: false }, and still nothing more.
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_prod01#2", cancelled: true }), true);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 5), cancelled: true }), true);
   await until("the decline's POST", () => daemon.posts("approvals/apr_prod01").length);
   assert.deepEqual(daemon.posts("approvals/apr_prod01").map((post) => post.raw), ["{\"approved\":false}"]);
   stream.send({ type: "delta", seq: 13, op: { kind: "approval_resolved", approvalId: "apr_prod01", approved: false } });
@@ -576,16 +588,16 @@ await check("an approval is answered with a POST of { approved }; one that needs
   Object.assign(odd.op.approval, { approvalId: "apr_odd01" });
   odd.op.approval.decision.action = "require_two_people";
   stream.send(odd);
-  await until("the unknown approval", () => seen.session.dialog("approval:apr_odd01"));
-  assert.match(seen.session.dialog("approval:apr_odd01").message, /does not know this kind of approval, so it cannot approve it; you can decline it here\.$/);
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_odd01", confirmed: true }), false);
+  await until("the unknown approval", () => seen.session.dialog(dialogId(seen, 6)));
+  assert.match(seen.session.dialog(dialogId(seen, 6)).message, /does not know this kind of approval, so it cannot approve it; you can decline it here\.$/);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 6), confirmed: true }), false);
   assert.equal(daemon.posts("approvals/apr_odd01").length, 0);
   assert.deepEqual(notices(seen.events).at(-1), ["warning", "The coop window does not know this kind of approval, so it cannot approve it; you can decline it here."]);
 
   // An approval settled somewhere else (another client, the desk) closes its card here.
   stream.send({ type: "delta", seq: 15, op: { kind: "approval_resolved", approvalId: "apr_odd01", approved: true } });
   await until("the card to close", () => seen.closed.length);
-  assert.deepEqual(seen.closed, [{ id: "approval:apr_odd01#2", outcome: "approved" }]);
+  assert.deepEqual(seen.closed, [{ id: dialogId(seen, 7), outcome: "approved" }]);
   assert.equal(daemon.posts("approvals/apr_odd01").length, 0);
 });
 
@@ -595,24 +607,24 @@ await check("questions: an option posts its id, typed text posts freeText, a res
   await until("the dialogs", () => seen.session.openDialogs().length === 4);
 
   // Only what was offered is an answer.
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_layout01", value: "4. Delete the view" }), false);
-  assert.deepEqual(seen.session.dialog("question:q_layout01"), LAYOUT_QUESTION);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 2), value: "4. Delete the view" }), false);
+  assert.deepEqual(plain([seen.session.dialog(dialogId(seen, 2))]), [LAYOUT_QUESTION]);
   // "Type something." asks for the text in an input card on the same question.
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_layout01", value: "3. Type something." }), true);
-  const typed = { type: "extension_ui_request", id: "question:q_layout01#2", method: "input", title: LAYOUT_QUESTION.title, placeholder: "Type your answer" };
-  assert.deepEqual(seen.events.at(-1), typed);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 2), value: "3. Type something." }), true);
+  const typed = { type: "extension_ui_request", id: "#5", method: "input", title: LAYOUT_QUESTION.title, placeholder: "Type your answer" };
+  assert.deepEqual(plain([seen.events.at(-1)]), [typed]);
   assert.equal(daemon.posts().length, 0);
   // Esc there goes back to the options.
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_layout01#2", cancelled: true }), true);
-  assert.deepEqual(seen.events.at(-1), { ...LAYOUT_QUESTION, id: "question:q_layout01#3" });
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 5), cancelled: true }), true);
+  assert.deepEqual(plain([seen.events.at(-1)]), [{ ...LAYOUT_QUESTION, id: "#6" }]);
   // An option is answered by its id.
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_layout01#3", value: "2. Keep as is — Fix the spacing only" }), true);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 6), value: "2. Keep as is — Fix the spacing only" }), true);
   await until("the answer's POST", () => daemon.posts("questions/q_layout01").length);
   assert.deepEqual(daemon.posts().map((post) => [post.tail, post.raw]), [["questions/q_layout01", "{\"selectedOptionId\":\"opt_keep\"}"]]);
   stream.send(FIXTURE.resolved.question);
 
   // A question with no options is an input card; its text is the answer.
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_note01", value: "Reformatted vSales" }), true);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 4), value: "Reformatted vSales" }), true);
   await until("the typed answer's POST", () => daemon.posts("questions/q_note01").length);
   assert.deepEqual(daemon.posts("questions/q_note01").map((post) => post.raw), ["{\"freeText\":\"Reformatted vSales\"}"]);
 
@@ -622,19 +634,19 @@ await check("questions: an option posts its id, typed text posts freeText, a res
   Object.assign(asked.op.question, { questionId: "q_other01" });
   stream.send(asked, { type: "delta", seq: 21, op: { kind: "question_resolved", response: { questionId: "q_other01", freeText: "from the terminal", answeredAt: "2026-12-04T09:01:00.000Z" } } });
   await until("the card to close", () => seen.closed.length);
-  assert.deepEqual(seen.closed, [{ id: "question:q_other01", outcome: "answered" }]);
-  assert.equal(seen.session.dialog("question:q_other01"), undefined);
+  assert.deepEqual(seen.closed, [{ id: dialogId(seen, 7), outcome: "answered" }]);
+  assert.equal(seen.session.dialog(dialogId(seen, 7)), undefined);
 
   // The daemon cannot withdraw a question: Esc leaves it open and says so.
   const second = structuredClone(asked);
   Object.assign(second, { seq: 22 });
   Object.assign(second.op.question, { questionId: "q_other02" });
   stream.send(second);
-  await until("the next question", () => seen.session.dialog("question:q_other02"));
+  await until("the next question", () => seen.session.dialog(dialogId(seen, 8)));
   const posts = daemon.posts().length;
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "question:q_other02", cancelled: true }), true);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 8), cancelled: true }), true);
   assert.deepEqual(notices(seen.events), [["warning", "coop is still waiting for an answer to that question."]]);
-  assert.deepEqual(seen.session.openDialogs().map((dialog) => dialog.id), ["approval:apr_plain01", "approval:apr_prod01", "question:q_other02#2"]);
+  assert.deepEqual(seen.session.openDialogs().map((dialog) => showing(dialog.id)), ["#1", "#3", "#9"]);
   assert.equal(daemon.posts().length, posts);
 });
 
@@ -643,16 +655,16 @@ await check("an answer the daemon did not get opens the dialog again; one it ref
   await connect(seen);
   await until("the dialogs", () => seen.session.openDialogs().length === 4);
   daemon.respond = () => [500, { error: "boom" }];
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01", confirmed: true }), true);
-  await until("the approval to open again", () => seen.session.dialog("approval:apr_plain01#2"));
-  assert.deepEqual(seen.events.at(-1), { ...PLAIN_APPROVAL, id: "approval:apr_plain01#2" });
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 1), confirmed: true }), true);
+  await until("the approval to open again", () => seen.session.dialog(dialogId(seen, 5)));
+  assert.deepEqual(plain([seen.events.at(-1)]), [{ ...PLAIN_APPROVAL, id: "#5" }]);
   assert.deepEqual(notices(seen.events), [["error", "coop did not get your answer, so the question is open again."]]);
   // The daemon's 403 is "no such approval" (settled elsewhere, or not this window's to settle).
   daemon.respond = () => [403, { ok: false, error: "Unknown approvalId: apr_plain01" }];
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01#2", confirmed: false }), true);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 5), confirmed: false }), true);
   await until("the notice", () => notices(seen.events).length === 2);
   assert.deepEqual(notices(seen.events)[1], ["warning", "That question is no longer open; coop did not use your answer."]);
-  assert.equal(seen.session.openDialogs().some((dialog) => dialog.id.startsWith("approval:apr_plain01")), false);
+  assert.deepEqual(seen.session.openDialogs().map((dialog) => showing(dialog.id)), ["#2", "#3", "#4"]);
   assert.deepEqual(daemon.posts().map((post) => post.raw), ["{\"approved\":true}", "{\"approved\":false}"]);
 });
 
@@ -683,12 +695,70 @@ await check("stop() closes the stream and emits exit once; waiting requests are 
   assert.deepEqual(seen.exits, [{ code: 0, reason: "", stderr: "" }]);
   assert.equal(seen.session.exited, true);
   assert.deepEqual(seen.session.openDialogs(), []);
-  assert.equal(seen.session.answer({ type: "extension_ui_response", id: "approval:apr_plain01", confirmed: true }), false);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialogId(seen, 1), confirmed: true }), false);
   await assert.rejects(seen.session.request({ type: "get_state" }), /The coop daemon session is not running/);
   assert.equal(daemon.streams.length, 1);
   assert.equal(seen.session.retryTimer, null);
   assert.equal(daemon.posts("approvals/apr_plain01").length, 0);
   assert.throws(() => seen.session.start(), /already started/);
+});
+
+await check("dialog ids are the session's own: approvals \"x\" and \"x#2\" never share one, and each answer goes to its own approval", async ({ daemon, open, connect }) => {
+  const seen = open();
+  const stream = await connect(seen, 0);
+  // Two approvals wait at once. The daemon chose their ids: "x" (a statement on the warehouse) and "x#2" (a local edit).
+  const asked = (seq, approvalId, toolName) => {
+    const frame = structuredClone(FIXTURE.deltas[5]);
+    Object.assign(frame, { seq });
+    Object.assign(frame.op.approval, { approvalId, toolName });
+    return frame;
+  };
+  stream.send(asked(3, "x", "sql_execute"), asked(4, "x#2", "edit_file"));
+  await until("both cards", () => seen.session.openDialogs().length === 2);
+  const [first, second] = seen.session.openDialogs();
+  assert.match(first.message, /^coop wants to run sql_execute /);
+  assert.match(second.message, /^coop wants to run edit_file /);
+  assert.deepEqual([showing(first.id), showing(second.id)], ["#1", "#2"]);
+
+  // No to the first does not reach the daemon (503), so it is shown again, under a third id.
+  let down = true;
+  daemon.respond = () => (down ? [503, { error: "not now" }] : undefined);
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: first.id, confirmed: false }), true);
+  await until("the first card again", () => seen.session.openDialogs().length === 2);
+  down = false;
+  const again = seen.session.openDialogs()[1];
+  assert.equal(again.message, first.message);
+  assert.equal(new Set([first.id, second.id, again.id]).size, 3, "a dialog shown again took the id of another approval's dialog");
+  assert.equal(showing(again.id), "#3");
+  // The second approval's card is still its own: the id the window and the phone hold for it shows the edit.
+  assert.deepEqual(seen.session.dialog(second.id), second);
+  assert.equal(seen.session.dialog(first.id), undefined);
+  assert.equal(seen.events.filter((event) => event.id === second.id).length, 1);
+
+  // Yes on the edit's card approves the edit, never the statement.
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: second.id, confirmed: true }), true);
+  await until("the edit's POST", () => daemon.posts().length === 2);
+  // No on the statement's card, shown again, declines the statement.
+  assert.equal(seen.session.answer({ type: "extension_ui_response", id: again.id, confirmed: false }), true);
+  await until("the statement's POST", () => daemon.posts().length === 3);
+  assert.deepEqual(daemon.posts().map((post) => [post.tail, post.raw]), [
+    ["approvals/x", "{\"approved\":false}"], // the one the daemon did not take
+    ["approvals/x%232", "{\"approved\":true}"],
+    ["approvals/x", "{\"approved\":false}"],
+  ]);
+  // An id that was answered is spent, whoever still holds it.
+  for (const id of [first.id, second.id, again.id]) assert.equal(seen.session.answer({ type: "extension_ui_response", id, confirmed: true }), false);
+  assert.equal(daemon.posts().length, 3);
+
+  // Another session's ids are its own too: an id held for one session opens nothing in another.
+  const other = open();
+  (await connect(other, 0)).send(asked(3, "x", "sql_execute"));
+  await until("the other session's card", () => other.session.openDialogs().length === 1);
+  assert.equal(showing(other.session.openDialogs()[0].id), "#1");
+  assert.notEqual(other.session.openDialogs()[0].id, first.id);
+  assert.equal(other.session.dialog(first.id), undefined);
+  assert.equal(other.session.answer({ type: "extension_ui_response", id: first.id, confirmed: true }), false);
+  assert.equal(daemon.posts().length, 3);
 });
 
 await check("PARITY.md, Daemon mode: each daemon command and every other window command has a row that says what the adapter does", async ({ open, connect }) => {

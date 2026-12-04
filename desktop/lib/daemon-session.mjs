@@ -220,6 +220,9 @@ export class DaemonSession extends EventEmitter {
     this.dialogs = new Map(); // dialog id -> the extension_ui_request the window shows
     this.asks = new Map(); // "approval:<id>" | "question:<id>" -> what the daemon waits on
     this.owners = new Map(); // dialog id -> its ask
+    // A dialog id is this session's own, one for each showing: no id the daemon sends is part of it.
+    this.dialogPrefix = `dialog:${randomUUID()}:`;
+    this.showings = 0;
     this.messages = []; // { id, message } in the daemon's order; message is Pi-shaped
     this.messageIds = new Set();
     this.statuses = new Map();
@@ -462,7 +465,7 @@ export class DaemonSession extends EventEmitter {
     const key = `approval:${approval.approvalId}`;
     if (!this.asks.has(key)) {
       const { approvable, refusal, fields } = approvalDialog(approval);
-      this.#show({ key, kind: "approval", remoteId: approval.approvalId, approvable, refusal, fields, shown: 0, dialogId: null });
+      this.#show({ key, kind: "approval", remoteId: approval.approvalId, approvable, refusal, fields, dialogId: null });
     }
     return key;
   }
@@ -472,7 +475,7 @@ export class DaemonSession extends EventEmitter {
     const key = `question:${question.questionId}`;
     if (!this.asks.has(key)) {
       const { optionIds, typeIndex, fields } = questionDialog(question);
-      this.#show({ key, kind: "question", remoteId: question.questionId, optionIds, typeIndex, fields, shown: 0, dialogId: null });
+      this.#show({ key, kind: "question", remoteId: question.questionId, optionIds, typeIndex, fields, dialogId: null });
     }
     return key;
   }
@@ -481,11 +484,13 @@ export class DaemonSession extends EventEmitter {
    * Put an ask in front of the window as an open dialog. Each showing has its
    * own dialog id, because the window answers a dialog id once: an answer
    * that could not be taken or delivered leaves the ask open under a new one.
+   * The id is the next number of this session's own count, so it can never be
+   * the id of another ask's dialog, whatever ids the daemon gives its asks.
    */
   #show(ask, { fields = ask.fields, emit = true } = {}) {
     this.asks.set(ask.key, ask);
-    ask.shown += 1;
-    ask.dialogId = ask.shown === 1 ? ask.key : `${ask.key}#${ask.shown}`;
+    this.showings += 1;
+    ask.dialogId = `${this.dialogPrefix}${this.showings}`;
     const request = { type: "extension_ui_request", id: ask.dialogId, ...fields };
     this.dialogs.set(ask.dialogId, request);
     this.owners.set(ask.dialogId, ask);
