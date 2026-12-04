@@ -88,7 +88,21 @@ for ($ai = 0; $ai -lt $args.Count; $ai++) {
     '--edge'       { $EDGE = $true }
     '--yes'        { $env:COOP_ASSUME_YES = '1' }
     '-y'          { $env:COOP_ASSUME_YES = '1' }
-    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Warn "install: ignoring unknown flag '$a'" } }
+    # Help prints and stops, and an unknown flag stops before anything installs:
+    # both used to fall through to a full install (minutes, with network calls).
+    { $_ -ceq '-h' -or $_ -ceq '--help' } {
+      Coop-Say 'Usage: coop install [--force] [--edge] [--no-fabric] [--no-prereqs | --prereqs auto] [--platform fabric|azure_sql|both] [--unattended] [--yes]'
+      Coop-Say '  --force          reinstall Pi, pipx and npm tools even when already at their pins'
+      Coop-Say '  --edge           upstream latest for Pi and the tools (extensions stay pinned)'
+      Coop-Say '  --no-fabric      skip the Microsoft Fabric CLI (ms-fabric-cli)'
+      Coop-Say '  --no-prereqs     report missing prerequisites but continue anyway'
+      Coop-Say '  --prereqs auto   install missing prerequisites (winget), then ask for a new terminal'
+      Coop-Say '  --platform X     answer the client platform question: fabric, azure_sql or both'
+      Coop-Say '  --unattended     end a clean run without the doctor report'
+      Coop-Say '  --yes, -y        assume yes for prompts'
+      exit 0
+    }
+    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Die "install: unknown flag '$a' (nothing was installed). See: coop install --help" } }
   }
 }
 

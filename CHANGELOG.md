@@ -5,6 +5,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **`coop install --help` and `coop update --help` print their flags and stop.**
+  Both used to warn "ignoring unknown flag" and run a full install or update.
+  An unknown flag (a typo like `--chek`) now stops with the help hint before
+  anything changes.
+
 ## [0.46.1] — 2026-12-03
 
 ### Fixed
