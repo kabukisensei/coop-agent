@@ -614,21 +614,27 @@ print("resume verdict contract OK")
   # --help prints usage and stops, and an unknown flag stops before the update
   # starts: both used to fall through to a full update.
   Head 'coop update --help and unknown flags stop before any work'
+  # Usage and the unknown-flag error go through Coop-Emit, which writes to
+  # [Console]::Error, so capture the child's stderr here under Continue, as the
+  # --pi-latest test above does.
+  $oldErrorAction = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
   $helpOut = & $psExe -NoProfile -Command @"
 `$env:PATH = '$stubPath'
-& '$coop' update --help 2>&1
+& '$coop' update --help
 exit `$LASTEXITCODE
-"@ 6>$null | Out-String
+"@ 2>&1 6>$null | Out-String
   $helpRc = $LASTEXITCODE
   if ($helpRc -eq 0 -and ($helpOut -like '*Usage: coop update*') -and ($helpOut -notlike '*status *')) {
     Ok 'coop update --help prints usage and changes nothing'
   } else { Ko "coop update --help did not stop at the usage (rc=$helpRc): $helpOut" }
   $badOut = & $psExe -NoProfile -Command @"
 `$env:PATH = '$stubPath'
-& '$coop' update --chek 2>&1
+& '$coop' update --chek
 exit `$LASTEXITCODE
-"@ 6>$null | Out-String
+"@ 2>&1 6>$null | Out-String
   $badRc = $LASTEXITCODE
+  $ErrorActionPreference = $oldErrorAction
   if ($badRc -ne 0 -and ($badOut -like "*unknown flag '--chek'*") -and ($badOut -notlike '*status *')) {
     Ok 'coop update stops on an unknown flag before any work'
   } else { Ko "coop update did not stop on an unknown flag (rc=$badRc): $badOut" }
