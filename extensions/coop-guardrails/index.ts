@@ -1164,9 +1164,12 @@ export function leadingCd(before: string): { dir: string | null; unverifiable: s
     } else if (SHELL_EXPANDS_OPERAND.test(operand)) {
       dir = null;
       unverifiable = `${word} names a directory the shell expands`;
-    } else {
+    } else if (isAbsoluteOrWinAbsolute(operand)) {
       dir = operand;
       unverifiable = null;
+    } else if (!unverifiable) {
+      // Keep a relative chain relative until gitRepoDir supplies the caller's cwd.
+      dir = dir === null ? operand : isAbsoluteOrWinAbsolute(dir) ? resolveDir(operand, dir) : join(dir, operand);
     }
   }
   return { dir, unverifiable };
@@ -1186,12 +1189,10 @@ function resolveDir(dir: string, cwd: string): string {
  *  else the caller's cwd. Uses the quote-aware parser so sibling commands and quoted
  *  paths are handled correctly. */
 export function gitRepoDir(cmd: string, cwd: string, parsed: ParsedGitCommand | null = parseGitCommand(cmd)): string {
-  if (parsed?.cwdOverride) return resolveDir(parsed.cwdOverride, cwd);
-  if (parsed?.subcommand) {
-    const cd = leadingCdDir(cmd.slice(0, parsed.segmentStart));
-    if (cd) return resolveDir(cd, cwd);
-  }
-  return cwd;
+  if (!parsed) return cwd;
+  const cd = leadingCdDir(cmd.slice(0, parsed.segmentStart));
+  const base = cd ? resolveDir(cd, cwd) : cwd;
+  return parsed.cwdOverride ? resolveDir(parsed.cwdOverride, base) : base;
 }
 
 /** True when a `cd`/`pushd` precedes the `git commit` segment (`cd /other && git commit`

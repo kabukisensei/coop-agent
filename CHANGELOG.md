@@ -58,7 +58,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   was judged against the session folder. It now reads one command per line with
   the same quote-aware splitter that finds the git command (a `;` or a line break
   inside quotes is text). A `cd` line that follows a here-document cannot be told
-  from the document's text, so that commit asks.
+  from the document's text, so that commit asks. Successive relative directory
+  changes and a relative `git -C` now use the preceding directory.
 - **`--help` and a mistyped flag no longer run `coop install`, `coop update`,
   `coop sync` or `coop uninstall`.** `coop install --help` and `coop update
   --help` warned "ignoring unknown flag" and ran the full install or update,
