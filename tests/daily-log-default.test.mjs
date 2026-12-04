@@ -1,7 +1,7 @@
 // Tests for contract-driven default daily logging and its quiet completion check.
 import { strict as assert } from "node:assert";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -91,6 +91,8 @@ await t("tool classifier ignores reads and recognizes work plus the log write", 
   assert.equal(dailyLogToolEffect("bpa_review", {}, root, log), "meaningful");
   assert.equal(dailyLogToolEffect("edit", { path: "src/app.ts" }, root, log), "meaningful");
   assert.equal(dailyLogToolEffect("write", { path: "@docs/agent/logs/daily/2026-01-01.md" }, root, log), "log");
+  const homeLog = "repo/docs/agent/logs/daily/2026-01-01.md";
+  assert.equal(dailyLogToolEffect("write", { path: `@~/${homeLog}` }, root, join(homedir(), homeLog)), "log");
   assert.equal(dailyLogToolEffect("write", { path: log }, root, log), "log");
   assert.equal(dailyLogToolEffect("bash", { command: "npm test" }, root, log), "meaningful");
   assert.equal(dailyLogToolEffect("bash", { command: `sed -n '1,20p' ${log}` }, root, log), "none");

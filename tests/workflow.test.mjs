@@ -174,8 +174,6 @@ assert.match(readFileSync(join(ROOT, "prompts/devil.md"), "utf8"), /Run no SQL a
 assert.match(readFileSync(join(ROOT, "skills/coop-workflow/SKILL.md"), "utf8"), /keep\s+the\s+person's\s+judgment\s+in\s+the\s+loop/, "coop-workflow keeps the person, not the agent, as the judge of what ships");
 assert.match(readFileSync(join(ROOT, "skills/git-helper/SKILL.md"), "utf8"), /PASS,\s+FAIL\s+or\s+NOT\s+RUN[\s\S]*Decisions\s+&\s+assumptions/, "git-helper PR template carries the verification and decisions sections");
 
-console.log("✓ workflow slice tests passed");
-
 // Reader-facing policy reaches agents through skills, tool descriptions and tips too.
 const policyPaths = [
   ...readdirSync(join(ROOT, "skills")).map((name) => `skills/${name}/SKILL.md`).filter((path) => existsSync(join(ROOT, path))),
@@ -196,3 +194,5 @@ const stalePaths = policyPaths.filter((path) => {
   return stalePolicy.some((pattern) => pattern.test(content));
 });
 assert.deepEqual(stalePaths, [], "policy text must agree with the live-read and requested-lineage rules");
+
+console.log("✓ workflow slice tests passed");

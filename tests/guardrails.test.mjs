@@ -4148,7 +4148,7 @@ await t("a cd on its own line moves the commit check: one command per line, quot
   assert.equal(gitRepoDir("echo hi\ncd /other\ngit commit -m x", "/cwd"), "/other");
   assert.equal(gitRepoDir("echo hi\r\npushd /other\r\ngit commit -m x", "/cwd"), "/other");
   assert.equal(gitRepoDir("cd /a\ncd sub\ngit commit -m x", "/cwd"), resolve("/a", "sub"));
-  assert.equal(gitRepoDir("cd /a && cd .. && git status", "/cwd"), resolve("/a", ".."));
+  assert.equal(gitRepoDir("cd /a && cd .. && git status", "/workspace/repo"), resolve("/a", ".."));
   assert.equal(gitRepoDir("cd parent && cd sub && git -C child status", "/cwd"), resolve("/cwd", "parent", "sub", "child"));
   assert.match(cg.leadingCd("cd - && cd sub").unverifiable, /directory/);
   assert.equal(cg.commitHasLeadingCd("echo hi\ncd /other\ngit commit -m x"), true);

@@ -1929,7 +1929,7 @@ export function dailyLogToolEffect(toolName: string, input: Record<string, unkno
   if (toolName === "edit" || toolName === "write") {
     const rawPath = typeof input.path === "string" ? input.path.replace(/^@/, "") : "";
     if (!rawPath) return "none";
-    const target = isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
+    const target = resolve(cwd, expandHomePath(rawPath));
     return samePath(target, logPath) ? "log" : "meaningful";
   }
   if (toolName === "bpa_review") return "meaningful";

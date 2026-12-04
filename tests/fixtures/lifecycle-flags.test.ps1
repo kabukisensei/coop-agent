@@ -44,7 +44,9 @@ try {
 
   # PowerShell writes its own first-start files into a new profile (its startup
   # and module caches): start it once here, and leave its folders out of the listing.
-  $null = & $psExe -NoLogo -NoProfile -NonInteractive -Command 'exit 0' 2>&1
+  $null = Invoke-Native {
+    & $psExe -NoLogo -NoProfile -NonInteractive -Command 'exit 0' 2>&1
+  }
   function Get-SandboxListing {
     $rows = @(Get-ChildItem -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue |
       Where-Object { $_.FullName -ne $calls -and $_.FullName -notmatch '(?i)[\\/]powershell([\\/]|$)' } | ForEach-Object { $_.FullName } | Sort-Object)
@@ -110,10 +112,10 @@ try {
   foreach ($pair in @(@($install, $usage.install), @($update, $usage.update), @($sync, $usage.sync), @($uninstall, $usage.uninstall))) {
     # Windows PowerShell 5.1 turns a native command's stderr lines into error records, which
     # throw under 'Stop' (the usage text goes to stderr): read them under 'Continue'.
-    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $text = (& $psExe -NoLogo -NoProfile -NonInteractive -Command "`$f = @('-?'); & '$($pair[0])' @f; exit `$LASTEXITCODE" 2>&1 | Out-String)
+    $text = Invoke-Native {
+      & $psExe -NoLogo -NoProfile -NonInteractive -Command "`$f = @('-?'); & '$($pair[0])' @f; exit `$LASTEXITCODE" 2>&1
+    } | Out-String
     $helpRc = $LASTEXITCODE
-    $ErrorActionPreference = $eap
     if ($helpRc -eq 0 -and $text.Contains($pair[1])) { Ok "$(Split-Path -Leaf $pair[0]) reads -? as help when it is handed the flag" }
     else { Ko "$(Split-Path -Leaf $pair[0]) must read -? as help (exit $helpRc)" $text }
   }
