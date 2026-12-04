@@ -26,6 +26,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   sets.
 
 ### Fixed
+- **A mistyped command now offers `coop -p <word>` to send the word as a
+  message with coop's guardrails.** The raw Pi command remains available.
 - **The window uses the selected project's tenant and resource for SQL sign-in.**
   Opening a folder that relies on a remembered or neighboring project file
   previously allowed an inherited project file to direct the token request.

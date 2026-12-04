@@ -2074,7 +2074,7 @@ switch -CaseSensitive ($cmd) {
     # (flags, files, a quoted message) goes straight to pi as before.
     $near = ''
     if ($argList.Count -eq 1) { $near = Get-CoopNearCommand $cmd }
-    if ($near) { Coop-Die ("unknown command '{0}'. Did you mean: coop {1}   (coop help lists the commands; to send the word to coop as a message: coop pi {0})" -f $cmd, $near) }
+    if ($near) { Coop-Die ("unknown command '{0}'. Did you mean: coop {1}   (coop help lists the commands; to send the word to coop as a message: coop -p {0})" -f $cmd, $near) }
     Invoke-LaunchPi -PassArgs $argList
     break
   }
