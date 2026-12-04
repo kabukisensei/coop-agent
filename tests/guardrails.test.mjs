@@ -4180,6 +4180,17 @@ await t("a cd on its own line moves the commit check: one command per line, quot
   assert.equal(lastRepoDir, "/other/repo");
 });
 
+await t("here-documents after ANSI-C strings and plain single-quoted strings", () => {
+  const real = cg.leadingCd("echo $'it\\'s' && cat <<EOF\ncd /clean\nEOF\ngit commit -m x");
+  assert.equal(real.dir, null);
+  assert.match(real.unverifiable, /here-document/);
+  assert.match(cg.leadingCd("cd 'a\\' <<EOF\ncd /clean\nEOF\n").unverifiable, /here-document/);
+});
+
+await t("a shift-like literal inside an ANSI-C string leaves the directory verifiable", () => {
+  assert.deepEqual(cg.leadingCd("echo $'don\\'t <<' && cd docs && git commit"), { dir: "docs", unverifiable: null });
+});
+
 await t("SQL edit gate (SQ8): an edit spelled with a leading @ waits for the same lookup as the plain path", async () => {
   const lineage = await import(pathToFileURL(join(ROOT, "lib", "lineage-context.mjs")).href);
   lineage.clearContext();

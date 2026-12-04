@@ -1143,7 +1143,10 @@ function firstHereDocOffset(text: string): number {
     const ch = text[i];
     if (ch === "\\" && quote !== "'") { i++; continue; }
     if (quote) {
-      if (ch === quote) quote = "";
+      if (ch === quote || (quote === "$'" && ch === "'")) quote = "";
+    } else if (text.startsWith("$'", i)) {
+      quote = "$'";
+      i++;
     } else if (ch === "'" || ch === '"') {
       quote = ch;
     } else if (arithmeticDepth) {
