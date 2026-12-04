@@ -123,6 +123,23 @@ try {
   Test-Stopped 'uninstall.ps1 --yes --help' (Invoke-Lifecycle $uninstall @('--yes', '--help')) 0 $usage.uninstall
 
   Write-Host '-> an unknown flag prints the usage and exits 2; nothing is started, nothing is written'
+  foreach ($case in @(
+    @{ Argv = @('--prereqs'); Message = 'missing value for --prereqs' }
+    @{ Argv = @('--prereqs', '--force'); Message = 'missing value for --prereqs' }
+    @{ Argv = @('--prereqs', 'bogus'); Message = "--prereqs takes one value: auto (got 'bogus')" }
+    @{ Argv = @('--prereqs', 'AUTO'); Message = "--prereqs takes one value: auto (got 'AUTO')" }
+    @{ Argv = @('--prereqs=bogus'); Message = "--prereqs takes one value: auto (got 'bogus')" }
+    @{ Argv = @('--platform'); Message = 'missing value for --platform' }
+    @{ Argv = @('--platform', '--yes'); Message = 'missing value for --platform' }
+    @{ Argv = @('--platform='); Message = 'missing value for --platform' }
+    @{ Argv = @('--platform', 'bogus'); Message = "--platform takes one value: fabric, azure_sql or both (got 'bogus')" }
+    @{ Argv = @('--platform=FABRIC'); Message = "--platform takes one value: fabric, azure_sql or both (got 'FABRIC')" }
+  )) {
+    $label = "install.ps1 $($case.Argv -join ' ')"
+    $r = Invoke-Lifecycle $install $case.Argv
+    Test-Stopped $label $r 2 $usage.install
+    if ($r.Out.Contains($case.Message)) { Ok "$label explains the value error" } else { Ko "$label must say '$($case.Message)'" $r.Out }
+  }
   $r = Invoke-Lifecycle $install @('--frce')
   Test-Stopped 'install.ps1 --frce' $r 2 $usage.install
   if ($r.Out.Contains("unknown flag '--frce'")) { Ok 'install.ps1 names the flag it does not know' } else { Ko 'install.ps1 must name the unknown flag' $r.Out }
@@ -156,6 +173,7 @@ try {
   $ranIt = '(?m)^(pipx|winget|git|pi|az|fab|node|python|python3|py|npx|gh|curl) |^npm (?!prefix -g)'
   Test-Stopped 'coop install --help' (Invoke-Lifecycle $coop @('install', '--help')) 0 $usage.install $ranIt
   Test-Stopped 'coop install -h' (Invoke-Lifecycle $coop @('install', '-h')) 0 $usage.install $ranIt
+  Test-Stopped 'coop install --platform --yes' (Invoke-Lifecycle $coop @('install', '--platform', '--yes')) 2 $usage.install $ranIt
   Test-Stopped 'coop install --frce' (Invoke-Lifecycle $coop @('install', '--frce')) 2 $usage.install $ranIt
   Test-Stopped 'coop update --help' (Invoke-Lifecycle $coop @('update', '--help')) 0 $usage.update $ranIt
   Test-Stopped 'coop update --chek' (Invoke-Lifecycle $coop @('update', '--chek')) 2 $usage.update $ranIt
