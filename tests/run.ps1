@@ -607,9 +607,31 @@ print("resume verdict contract OK")
   if (($wrappedCheckOut -like '*expected 1.7.0*') -and ($wrappedCheckOut -like '*status *')) {
     Ok 'coop wrapper forwards --check intact to the read-only path'
   } else { Ko "coop wrapper did not reach the --check dry-run: $wrappedCheckOut" }
-  if ($wrappedCheckOut -notlike '*ignoring unknown flag*') {
+  if ($wrappedCheckOut -notlike '*unknown flag*') {
     Ok 'coop wrapper does not split --check into unknown flags'
   } else { Ko 'coop wrapper split --check into unknown flags' }
+
+  # --help prints usage and stops, and an unknown flag stops before the update
+  # starts: both used to fall through to a full update.
+  Head 'coop update --help and unknown flags stop before any work'
+  $helpOut = & $psExe -NoProfile -Command @"
+`$env:PATH = '$stubPath'
+& '$coop' update --help 2>&1
+exit `$LASTEXITCODE
+"@ 6>$null | Out-String
+  $helpRc = $LASTEXITCODE
+  if ($helpRc -eq 0 -and ($helpOut -like '*Usage: coop update*') -and ($helpOut -notlike '*status *')) {
+    Ok 'coop update --help prints usage and changes nothing'
+  } else { Ko "coop update --help did not stop at the usage (rc=$helpRc): $helpOut" }
+  $badOut = & $psExe -NoProfile -Command @"
+`$env:PATH = '$stubPath'
+& '$coop' update --chek 2>&1
+exit `$LASTEXITCODE
+"@ 6>$null | Out-String
+  $badRc = $LASTEXITCODE
+  if ($badRc -ne 0 -and ($badOut -like "*unknown flag '--chek'*") -and ($badOut -notlike '*status *')) {
+    Ok 'coop update stops on an unknown flag before any work'
+  } else { Ko "coop update did not stop on an unknown flag (rc=$badRc): $badOut" }
 
   # --- 7c. Microsoft skills catalog deterministic fixture -------------------
   Head 'Microsoft skills catalog fixture'

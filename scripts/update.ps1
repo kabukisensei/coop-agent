@@ -33,7 +33,17 @@ foreach ($a in $args) {
     '--check'     { $CHECK = $true }
     '--pi-latest' { Coop-Warn '--pi-latest is deprecated - use --edge (normal update always pins to the release manifest)'; $EDGE = $true }
     '--edge'      { $EDGE = $true }
-    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Warn "update: ignoring unknown flag '$a'" } }
+    # Help prints and stops, and an unknown flag stops before anything changes:
+    # both used to fall through to a full update (minutes, with network calls).
+    { $_ -ceq '-h' -or $_ -ceq '--help' } {
+      Coop-Say 'Usage: coop update [--check] [--edge] [--no-fabric] [--yes]'
+      Coop-Say '  --check       report current and expected versions; change nothing'
+      Coop-Say '  --edge        head of main and upstream latest instead of the release tag and manifest'
+      Coop-Say '  --no-fabric   leave the Microsoft Fabric CLI out'
+      Coop-Say '  --yes, -y     assume yes for prompts'
+      exit 0
+    }
+    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Die "update: unknown flag '$a' (nothing was changed). See: coop update --help" } }
   }
 }
 
