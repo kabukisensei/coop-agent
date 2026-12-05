@@ -881,6 +881,8 @@ await check("stop() from inside an event listener: nothing more is emitted and n
   assert.deepEqual(replay.events, [{ type: "message_start", message: M1 }]);
   assert.deepEqual(replay.session.openDialogs(), []);
   assert.deepEqual([replay.exits, replay.errors, replay.closed], [STOPPED, [], []]);
+  // The snapshot it left in the middle of is not taken: not its seq, its client id or its workflow phase.
+  assert.deepEqual([replay.session.seq, replay.session.clientId, replay.session.workflowPhase, [...replay.session.statuses]], [0, "", "", []]);
 
   // On the workflow's status line, after the messages: the cards are not opened.
   const phase = stopsOn((event) => event.method === "setStatus");
@@ -890,6 +892,8 @@ await check("stop() from inside an event listener: nothing more is emitted and n
   assert.deepEqual(plain(phase.events), [...said(M1), ...said(M2), status("coop-workflow", "Discovering")]);
   assert.deepEqual(phase.session.openDialogs(), []);
   assert.deepEqual(phase.exits, STOPPED);
+  // It left before the snapshot's asks were read, so the snapshot does not count as read to the end.
+  assert.equal(phase.session.synced, false);
 
   // On the notice that a production approval cannot be approved here: the card is not put back.
   const notice = stopsOn((event) => event.method === "notify");
