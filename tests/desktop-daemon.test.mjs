@@ -917,6 +917,38 @@ await check("stop() from inside an event listener: nothing more is emitted and n
   assert.deepEqual(plain(card.events.slice(5)), [status("coop-daemon", "Reconnecting to coop..."), PLAIN_APPROVAL]);
   assert.deepEqual(card.session.openDialogs(), []);
   assert.deepEqual([card.exits, card.errors, card.closed], [STOPPED, [], []]);
+
+  // On the first card of a snapshot whose later asks have ids the window refuses ("..", "."):
+  // the session has ended, so nothing is said about them. No protocol-error comes after exit.
+  const refused = stopsOn((event) => event.method === "confirm");
+  const order = []; // what the window is told, in order
+  refused.session.on("protocol-error", (text) => order.push(`protocol-error: ${text}`));
+  refused.session.on("exit", () => order.push("exit"));
+  refused.session.start();
+  const plainApproval = FIXTURE.deltas[5].op.approval;
+  (await until("the sixth stream request", () => daemon.streams[5])).send(FIXTURE.hello, {
+    type: "snapshot",
+    snapshot: {
+      ...FIXTURE.snapshot.snapshot,
+      pendingApprovals: [plainApproval, { ...plainApproval, approvalId: ".." }, { ...plainApproval, approvalId: "apr_later01" }],
+      pendingQuestions: [{ ...FIXTURE.deltas[6].op.question, questionId: "." }, FIXTURE.deltas[6].op.question],
+    },
+  });
+  await until("the session to stop", () => refused.exits.length);
+  assert.deepEqual(order, ["exit"]);
+  assert.deepEqual(plain(refused.events), [...said(M1), ...said(M2), status("coop-workflow", "Discovering"), PLAIN_APPROVAL]);
+  assert.deepEqual(refused.session.openDialogs(), []);
+  assert.deepEqual([refused.exits, refused.errors, refused.closed], [STOPPED, [], []]);
+  // The same snapshot to a session that stays: the two refused ids are reported, so the silence above is the stop's doing.
+  const stays = open();
+  stays.session.start();
+  (await until("the seventh stream request", () => daemon.streams[6])).send(FIXTURE.hello, {
+    type: "snapshot",
+    snapshot: { ...FIXTURE.snapshot.snapshot, pendingApprovals: [plainApproval, { ...plainApproval, approvalId: ".." }], pendingQuestions: [{ ...FIXTURE.deltas[6].op.question, questionId: "." }] },
+  });
+  await until("the card", () => stays.session.openDialogs().length === 1);
+  assert.deepEqual(stays.errors, ["The coop daemon sent an approval with an id the window cannot answer to", "The coop daemon sent a question with an id the window cannot answer to"]);
+  assert.deepEqual(stays.exits, []);
 });
 
 await check("dialog ids are the session's own: approvals \"x\" and \"x#2\" never share one, and each answer goes to its own approval", async ({ daemon, open, connect }) => {

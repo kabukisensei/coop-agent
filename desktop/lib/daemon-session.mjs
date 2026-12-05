@@ -515,7 +515,10 @@ export class DaemonSession extends EventEmitter {
 
   // ---- approvals and questions ---------------------------------------------------
 
+  // Neither opens or reports anything on a session that has ended: a snapshot
+  // goes through its whole list, and a listener may have left on an earlier card.
   #openApproval(approval) {
+    if (this.exited) return "";
     if (!approval || typeof approval !== "object" || typeof approval.approvalId !== "string" || !approval.approvalId) return "";
     if (!isSegment(approval.approvalId)) { this.emit("protocol-error", "The coop daemon sent an approval with an id the window cannot answer to"); return ""; }
     const key = `approval:${approval.approvalId}`;
@@ -527,6 +530,7 @@ export class DaemonSession extends EventEmitter {
   }
 
   #openQuestion(question) {
+    if (this.exited) return "";
     if (!question || typeof question !== "object" || typeof question.questionId !== "string" || !question.questionId) return "";
     if (!isSegment(question.questionId)) { this.emit("protocol-error", "The coop daemon sent a question with an id the window cannot answer to"); return ""; }
     const key = `question:${question.questionId}`;
