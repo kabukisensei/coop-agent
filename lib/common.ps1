@@ -3709,14 +3709,135 @@ function Get-CoopDocsRefreshState {
   try { return ([System.IO.File]::ReadAllText($file) | ConvertFrom-Json) } catch { return $null }
 }
 
+# SHA-256 of a file's bytes, 'missing' when there is no file, $null when the
+# file is there but cannot be read (the caller then runs the generator).
+function Get-CoopFileSha256([string]$Path) {
+  if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return 'missing' }
+  $sha = $null
+  $stream = $null
+  try {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $hash = $sha.ComputeHash($stream)
+    return (-join ($hash | ForEach-Object { $_.ToString('x2') }))
+  } catch { return $null }
+  finally {
+    if ($stream) { $stream.Dispose() }
+    if ($sha) { $sha.Dispose() }
+  }
+}
+
+function Get-CoopSha256Text([string]$Text) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]$Text))
+    return (-join ($hash | ForEach-Object { $_.ToString('x2') }))
+  } finally { $sha.Dispose() }
+}
+
+# find_project_yml in lib/coop_paths.py: eight levels up from the launch folder,
+# then COOP_PROJECT_YML. '' when python would load no project. $null when the
+# folder cannot be resolved (do not trust a stamp).
+function Find-CoopMcpGeneratorProject([string]$Start) {
+  $d = [string]$Start
+  if ($d) {
+    try { $d = [System.IO.Path]::GetFullPath($d) } catch { return $null }
+    for ($i = 0; $i -lt 8; $i++) {
+      $cand = Join-Path (Join-Path $d '.coop') 'project.yml'
+      if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+      $parent = [System.IO.Path]::GetDirectoryName($d.TrimEnd('\', '/'))
+      if (-not $parent -or $parent -eq $d) { break }
+      $d = $parent
+    }
+  }
+  $launched = [string]$env:COOP_PROJECT_YML
+  if ($launched -and (Test-Path -LiteralPath $launched -PathType Leaf)) { return $launched }
+  return ''
+}
+
+# Every input of one lib/mcp_config.py run: the config, the project file python
+# will load, the cwd, the release manifest, the generator and the modules it
+# imports, the existing file it merges, a legacy mcp.json beside an adapter
+# config, COOP_PROJECT_YML, and the lib directory (its path is written into the
+# request-headers command). $null when an input cannot be read.
+function Get-CoopMcpConfigInputHash {
+  param(
+    [string]$OutputPath,
+    [string]$ProjectCwd,
+    [string]$ExistingPath,
+    [string]$AlsoOutputPath
+  )
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add('v1')
+  $lib = Join-Path $script:CoopRoot 'lib'
+  try { $lines.Add('libdir=' + [System.IO.Path]::GetFullPath($lib)) } catch { return $null }
+  $contract = Find-CoopLaunchContract $ProjectCwd
+  $resolved = ''
+  if ($contract) { $resolved = [string]$contract }
+  else {
+    $resolved = Find-CoopMcpGeneratorProject $ProjectCwd
+    if ($null -eq $resolved) { return $null }
+  }
+  $existingFile = if ($ExistingPath) { $ExistingPath } else { $OutputPath }
+  $legacy = ''
+  if (-not $ExistingPath -and ([System.IO.Path]::GetFileName($OutputPath) -eq 'mcp-adapter.json')) {
+    $dir = [System.IO.Path]::GetDirectoryName($OutputPath)
+    if ($dir) { $legacy = Join-Path $dir 'mcp.json' }
+  }
+  $hashFiles = New-Object System.Collections.Generic.List[object]
+  $hashFiles.Add(@{ Label = 'manifest'; Path = (Join-Path $script:CoopRoot 'config\release-manifest.json') })
+  $hashFiles.Add(@{ Label = 'config'; Path = (Get-CoopConfigFile) })
+  $hashFiles.Add(@{ Label = 'project'; Path = [string]$resolved })
+  $hashFiles.Add(@{ Label = 'existing'; Path = [string]$existingFile })
+  if ($legacy) { $hashFiles.Add(@{ Label = 'legacy'; Path = $legacy }) }
+  foreach ($row in $hashFiles) {
+    $digest = Get-CoopFileSha256 ([string]$row.Path)
+    if ($null -eq $digest) { return $null }
+    $lines.Add([string]$row.Label + '=' + [string]$row.Path)
+    $lines.Add('sha=' + $digest)
+  }
+  foreach ($name in @('mcp_config.py', 'warehouse_mcp.py', 'sql_targets.py', '_yaml.py', 'coop_paths.py')) {
+    $digest = Get-CoopFileSha256 (Join-Path $lib $name)
+    if ($null -eq $digest -or $digest -eq 'missing') { return $null }
+    $lines.Add('src=' + $name)
+    $lines.Add('sha=' + $digest)
+  }
+  $lines.Add('cwd=' + [string]$ProjectCwd)
+  $lines.Add('output=' + [string]$OutputPath)
+  $lines.Add('also=' + [string]$AlsoOutputPath)
+  $lines.Add('existing-arg=' + [string]$ExistingPath)
+  $lines.Add('project-arg=' + [string]$contract)
+  $lines.Add('env.COOP_PROJECT_YML=' + [string]$env:COOP_PROJECT_YML)
+  return (Get-CoopSha256Text (($lines.ToArray()) -join "`n"))
+}
+
+function Read-CoopMcpInputStamp([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+  try {
+    $obj = [System.IO.File]::ReadAllText($Path) | ConvertFrom-Json
+    if ($null -eq $obj -or [int]$obj.v -ne 1) { return $null }
+    return $obj
+  } catch { return $null }
+}
+
+function Write-CoopMcpInputStamp([string]$Path, [string]$Inputs, [string]$OutputHash, [string]$AlsoHash, [string]$Stderr) {
+  $dir = [System.IO.Path]::GetDirectoryName($Path)
+  if ($dir -and -not (Test-Path -LiteralPath $dir -PathType Container)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  $json = @{ v = 1; inputs = $Inputs; output = $OutputHash; also = $AlsoHash; stderr = $Stderr } | ConvertTo-Json -Compress
+  $tmp = $Path + '.' + $PID + '.tmp'
+  [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding $false))
+  Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
 # The managed MCP config (mcp-adapter.json in the agent dir Pi loads) carries the
 # Warehouse target of ONE project: the contract above the folder it was generated
 # in. `coop sync` writes it, and every launch rewrites it for the folder coop
-# starts in (same generator, ownership-aware, non-destructive), so a `coop update`
-# or the window's first launch run from the home folder never leaves the project
-# folder pointed at the global endpoint ("target_mismatch", no execute_query tool;
-# seen 2026-10-05). Returns 'ok', 'no_python' or 'failed'; -Quiet keeps the
-# generator's stderr off the console (the launch prints its own one-line warning).
+# starts in when an input changed (same generator, ownership-aware, non-destructive),
+# so a `coop update` or the window's first launch run from the home folder never
+# leaves the project folder pointed at the global endpoint ("target_mismatch", no
+# execute_query tool; seen 2026-10-05). Unchanged inputs reuse the bytes already
+# on disk. Returns 'ok', 'no_python' or 'failed'; -Quiet keeps the generator's
+# stderr off the console (the launch prints its own one-line warning).
 function Update-CoopManagedMcpConfig {
   param(
     [string]$OutputPath = (Join-Path (Get-CoopEffectiveAgentDir) 'mcp-adapter.json'),
@@ -3730,9 +3851,33 @@ function Update-CoopManagedMcpConfig {
   )
   $py = Get-CoopPython
   if (-not $py) { return 'no_python' }
+  $stampPath = $OutputPath + '.coop-inputs'
+  # Hash only when a stamp is already there. A first write (no stamp) just runs
+  # the generator and records the hash once afterwards.
+  $stamp = Read-CoopMcpInputStamp $stampPath
+  if ($stamp) {
+    $inputHash = Get-CoopMcpConfigInputHash -OutputPath $OutputPath -ProjectCwd $ProjectCwd -ExistingPath $ExistingPath -AlsoOutputPath $AlsoOutputPath
+    $outputHash = Get-CoopFileSha256 $OutputPath
+    $alsoHash = ''
+    $alsoOk = $true
+    if ($AlsoOutputPath) {
+      $alsoHash = Get-CoopFileSha256 $AlsoOutputPath
+      if ($null -eq $alsoHash -or $alsoHash -eq 'missing') { $alsoOk = $false }
+    }
+    if ($inputHash -and $outputHash -and $outputHash -ne 'missing' -and [string]$stamp.inputs -eq $inputHash -and [string]$stamp.output -eq $outputHash -and $alsoOk -and [string]$stamp.also -eq $alsoHash) {
+      if (-not $Quiet -and $stamp.stderr) {
+        foreach ($line in ([string]$stamp.stderr -split "`n")) {
+          $line = $line.TrimEnd("`r")
+          if ($line -ne '') { Write-Host $line }
+        }
+      }
+      return 'ok'
+    }
+  }
   $generator = Join-Path $script:CoopRoot 'lib\mcp_config.py'
   $previousEap = $ErrorActionPreference
   $rc = 1
+  $out = @()
   try {
     # Native stderr under Windows PowerShell 5.1 would otherwise become a
     # terminating error; capture it and decide below.
@@ -3758,7 +3903,18 @@ function Update-CoopManagedMcpConfig {
   # note worth reading (an invalid contract timeout running on the default,
   # 2026-10-20), on failure the reason.
   if (-not $Quiet) { foreach ($line in $out) { Write-Host ([string]$line) } }
-  if ($rc -eq 0) { return 'ok' }
+  if ($rc -eq 0) {
+    $after = Get-CoopMcpConfigInputHash -OutputPath $OutputPath -ProjectCwd $ProjectCwd -ExistingPath $ExistingPath -AlsoOutputPath $AlsoOutputPath
+    $written = Get-CoopFileSha256 $OutputPath
+    $alsoWritten = ''
+    if ($AlsoOutputPath) { $alsoWritten = Get-CoopFileSha256 $AlsoOutputPath }
+    $stderrText = ''
+    if ($out) { $stderrText = ((@($out) | ForEach-Object { [string]$_ }) -join "`n") }
+    if ($after -and $written -and $written -ne 'missing' -and (-not $AlsoOutputPath -or ($alsoWritten -and $alsoWritten -ne 'missing'))) {
+      try { Write-CoopMcpInputStamp $stampPath $after $written $alsoWritten $stderrText } catch { }
+    }
+    return 'ok'
+  }
   if ($AlsoOutputPath -and $rc -eq 3) { return 'partial' }
   return 'failed'
 }
@@ -4398,6 +4554,147 @@ function Get-CoopAzFailureText {
   return $text
 }
 
+# The launch-token helper's no-`az` answer, without starting node or python.
+# lib/warehouse_mcp.py `launch-token` reaches Azure only when a ready sql_targets
+# default or a registered managed Warehouse entry needs a token. With no `az` on
+# PATH that call's only Azure result is azure_cli_unavailable. Anything this
+# check cannot classify (a sql_targets section, an entry whose helper path is
+# another install's byte-identical copy) returns 'run' and the helper still starts.
+# 'silent': nothing to sign in for. 'config_invalid': the managed entry is present
+# and not registered. 'azure': the helper would warn that Azure CLI is missing.
+function Get-CoopFabricTokenAzSkip {
+  $project = Find-CoopContractAbove
+  if (-not $project -and $env:COOP_PROJECT_YML -and (Test-Path -LiteralPath $env:COOP_PROJECT_YML -PathType Leaf)) {
+    $project = [string]$env:COOP_PROJECT_YML
+  }
+  if (-not $project) {
+    $bundled = Join-Path $script:CoopRoot '.coop\project.yml'
+    if (Test-Path -LiteralPath $bundled -PathType Leaf) { $project = $bundled }
+  }
+  if ($project) {
+    try {
+      $text = [System.IO.File]::ReadAllText($project)
+    } catch { return 'run' }
+    if ([regex]::IsMatch($text, '(?m)^sql_targets[ \t]*:')) { return 'run' }
+  }
+  $config = Join-Path (Get-CoopEffectiveAgentDir) 'mcp-adapter.json'
+  if ($script:CoopMcpConfig -and (Test-Path -LiteralPath $script:CoopMcpConfig -PathType Leaf)) { $config = $script:CoopMcpConfig }
+  $doc = $null
+  if (Test-Path -LiteralPath $config -PathType Leaf) {
+    try { $doc = [System.IO.File]::ReadAllText($config) | ConvertFrom-Json } catch { $doc = $null }
+  }
+  $entry = Get-CoopManagedSqlEndpointEntry $doc
+  if ($null -eq $entry) { return 'silent' }
+  $status = Get-CoopSqlEndpointEntryStatus $entry
+  if ($status -eq 'registered') { return 'azure' }
+  if ($status -eq 'unsure') { return 'run' }
+  return 'config_invalid'
+}
+
+# Prints the warning Get-CoopFabricMcpToken prints for a short-circuit and returns
+# $true. 'run' (and anything else) prints nothing and returns $false.
+function Write-CoopFabricTokenAzSkip([string]$Skip) {
+  if ($Skip -eq 'silent') { return $true }
+  if ($Skip -eq 'azure') {
+    Coop-Warn 'live SQL sign-in unavailable: Azure CLI is not installed or not on PATH'
+    return $true
+  }
+  if ($Skip -eq 'config_invalid') {
+    Coop-Warn 'live SQL sign-in unavailable: managed configuration is invalid; run coop sync'
+    return $true
+  }
+  return $false
+}
+
+function Get-CoopPsProp($Obj, [string]$Name) {
+  if ($null -eq $Obj -or $Obj -isnot [System.Management.Automation.PSCustomObject]) { return $null }
+  foreach ($p in $Obj.PSObject.Properties) {
+    if ($p.Name -eq $Name) { return $p.Value }
+  }
+  return $null
+}
+
+function Get-CoopManagedSqlEndpointEntry($Doc) {
+  $meta = Get-CoopPsProp $Doc '_coop'
+  $managed = Get-CoopPsProp $meta 'managed_servers'
+  if ($null -eq $managed) { return $null }
+  $found = $false
+  foreach ($name in @($managed)) {
+    if ([string]$name -eq 'fabric-sqlendpoint') { $found = $true }
+  }
+  if (-not $found) { return $null }
+  $servers = Get-CoopPsProp $Doc 'mcpServers'
+  return (Get-CoopPsProp $servers 'fabric-sqlendpoint')
+}
+
+function Test-CoopWholeMillis($Value, [int64]$Min, [int64]$Max) {
+  if ($null -eq $Value -or $Value -is [bool]) { return $false }
+  $n = [int64]0
+  if ($Value -is [int] -or $Value -is [long]) { $n = [int64]$Value }
+  elseif ($Value -is [double] -or $Value -is [decimal] -or $Value -is [float]) {
+    $d = [double]$Value
+    if ([double]::IsNaN($d) -or [double]::IsInfinity($d) -or $d -ne [math]::Floor($d)) { return $false }
+    $n = [int64]$d
+  } else { return $false }
+  return ($n -ge $Min -and $n -le $Max)
+}
+
+# 'registered', 'unavailable', or 'unsure' (helper path is another coop install's
+# copy; warehouse_mcp.same_request_headers_helper may still accept it).
+function Get-CoopSqlEndpointEntryStatus($Entry) {
+  if ($null -eq $Entry -or $Entry -isnot [System.Management.Automation.PSCustomObject]) { return 'unavailable' }
+  $names = @($Entry.PSObject.Properties.Name | Sort-Object)
+  $want = @('_coop_target', 'auth', 'lifecycle', 'requestHeadersCommand', 'requestTimeoutMs', 'url')
+  if (($names -join '|') -ne ($want -join '|')) { return 'unavailable' }
+  $auth = Get-CoopPsProp $Entry 'auth'
+  if (-not ($auth -is [bool]) -or $auth) { return 'unavailable' }
+  if ([string](Get-CoopPsProp $Entry 'lifecycle') -ne 'lazy') { return 'unavailable' }
+  if (-not (Test-CoopWholeMillis (Get-CoopPsProp $Entry 'requestTimeoutMs') 1000 3600000)) { return 'unavailable' }
+  $url = Get-CoopPsProp $Entry 'url'
+  if ($url -isnot [string]) { return 'unavailable' }
+  $header = Get-CoopPsProp $Entry 'requestHeadersCommand'
+  if ($null -eq $header -or $header -isnot [System.Management.Automation.PSCustomObject]) { return 'unavailable' }
+  $headerNames = @($header.PSObject.Properties.Name | Sort-Object)
+  if (($headerNames -join '|') -ne 'args|command|timeoutMs') { return 'unavailable' }
+  if ([string](Get-CoopPsProp $header 'command') -ne 'node') { return 'unavailable' }
+  $headerArgs = @(Get-CoopPsProp $header 'args')
+  if ($headerArgs.Count -ne 2) { return 'unavailable' }
+  if ([string]$headerArgs[1] -ne $url) { return 'unavailable' }
+  $timeoutMs = Get-CoopPsProp $header 'timeoutMs'
+  if ($timeoutMs -is [bool] -or -not (Test-CoopWholeMillis $timeoutMs 10000 10000)) { return 'unavailable' }
+  $target = Get-CoopPsProp $Entry '_coop_target'
+  if ($null -eq $target -or $target -isnot [System.Management.Automation.PSCustomObject]) { return 'unavailable' }
+  $targetNames = @($target.PSObject.Properties.Name | Sort-Object)
+  $targetWant = @('client', 'environment', 'item_id', 'item_name', 'item_type', 'reason', 'scope', 'tenant_id', 'workspace_id')
+  if (($targetNames -join '|') -ne ($targetWant -join '|')) { return 'unavailable' }
+  foreach ($key in $targetWant) {
+    if ((Get-CoopPsProp $target $key) -isnot [string]) { return 'unavailable' }
+  }
+  $globalUrl = 'https://api.fabric.microsoft.com/v1/mcp/dataPlane/sqlEndpoint'
+  $shapeOk = $false
+  if ($url -eq $globalUrl) {
+    if ((Get-CoopPsProp $target 'scope') -eq 'global' -and (Get-CoopPsProp $target 'workspace_id') -eq '' -and (Get-CoopPsProp $target 'item_id') -eq '') { $shapeOk = $true }
+  } else {
+    $m = [regex]::Match($url, '^https://api\.fabric\.microsoft\.com/v1/mcp/dataPlane/workspaces/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/items/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/sqlEndpoint$')
+    if ($m.Success) {
+      $ws = $m.Groups[1].Value.ToLowerInvariant()
+      $id = $m.Groups[2].Value.ToLowerInvariant()
+      $tws = ([string](Get-CoopPsProp $target 'workspace_id')).Trim().ToLowerInvariant()
+      $tid = ([string](Get-CoopPsProp $target 'item_id')).Trim().ToLowerInvariant()
+      if ((Get-CoopPsProp $target 'scope') -eq 'item' -and $tws -eq $ws -and $tid -eq $id) { $shapeOk = $true }
+    }
+  }
+  if (-not $shapeOk) { return 'unavailable' }
+  $ours = [System.IO.Path]::GetFullPath((Join-Path $script:CoopRoot 'lib\fabric_request_headers.mjs'))
+  $theirs = [string]$headerArgs[0]
+  if ($theirs -eq $ours) { return 'registered' }
+  try {
+    if ([System.IO.Path]::IsPathRooted($theirs) -and ([System.IO.Path]::GetFullPath($theirs) -eq $ours)) { return 'registered' }
+  } catch { }
+  if ([System.IO.Path]::GetFileName($theirs) -eq 'fabric_request_headers.mjs' -and [System.IO.Path]::IsPathRooted($theirs)) { return 'unsure' }
+  return 'unavailable'
+}
+
 function Invoke-CoopAzPreflight {
   if ($env:COOP_SKIP_AZ -eq '1') { return }
   if (-not (Test-Have 'az')) { return }
@@ -4965,6 +5262,64 @@ function Get-CoopPiShimPackage {
 # early, which Windows PowerShell 5.1 reports as -1.
 # After a step that can move Pi (sync, the first-launch setup): ask again.
 function Reset-CoopLaunchPiVersion { $script:CoopLaunchPiVersion = $null }
+
+# Whole milliseconds from a JSON number, or $null when it is not a whole number.
+function ConvertTo-CoopWholeMillis($Value) {
+  if ($null -eq $Value -or $Value -is [bool]) { return $null }
+  if ($Value -is [int] -or $Value -is [long]) { return [int64]$Value }
+  if ($Value -is [double] -or $Value -is [decimal]) {
+    $d = [double]$Value
+    if ([double]::IsNaN($d) -or [double]::IsInfinity($d) -or $d -ne [math]::Floor($d)) { return $null }
+    if ($d -gt [int64]::MaxValue -or $d -lt [int64]::MinValue) { return $null }
+    return [int64]$d
+  }
+  return $null
+}
+
+# $true when `node lib/standards-cli.mjs refresh` would return skipped for the
+# reason lib/standards.mjs decides first: the state file's last successful check
+# is inside config/standards-registry.json canonical.freshness_seconds, the state
+# says ok, and it is not degraded or newer-than-the-check. A missing, unreadable,
+# or stale file returns $false and the launch spawns the refresh as it does today.
+# The node path also checks the cached checkout; this trusts the state file until
+# the window ends, which is the same horizon the clone already uses.
+function Test-CoopStandardsRefreshFresh {
+  try {
+    $registryPath = Join-Path $script:CoopRoot 'config\standards-registry.json'
+    $registry = [System.IO.File]::ReadAllText($registryPath) | ConvertFrom-Json
+    $fresh = ConvertTo-CoopWholeMillis (Get-CoopPsProp (Get-CoopPsProp $registry 'canonical') 'freshness_seconds')
+    if ($null -eq $fresh -or $fresh -lt 1) { return $false }
+    $statePath = if ($env:COOP_STANDARDS_STATE) { [string]$env:COOP_STANDARDS_STATE } else { Join-Path (Get-CoopStandardsRoot) 'status.json' }
+    if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) { return $false }
+    $state = [System.IO.File]::ReadAllText($statePath) | ConvertFrom-Json
+    if ($null -eq $state -or $state -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+    $ok = Get-CoopPsProp $state 'ok'
+    if (-not ($ok -is [bool]) -or -not $ok) { return $false }
+    $degraded = Get-CoopPsProp $state 'degraded'
+    if (($degraded -is [bool]) -and $degraded) { return $false }
+    $checked = ConvertTo-CoopWholeMillis (Get-CoopPsProp $state 'last_successful_check_ms')
+    if ($null -eq $checked -or $checked -eq 0) { return $false }
+    $attempt = [int64]0
+    $sawAttempt = $false
+    foreach ($prop in $state.PSObject.Properties) {
+      if ($prop.Name -eq 'last_attempt_ms') { $sawAttempt = $true }
+    }
+    if ($sawAttempt) {
+      $rawAttempt = Get-CoopPsProp $state 'last_attempt_ms'
+      if ($null -ne $rawAttempt) {
+        $parsedAttempt = ConvertTo-CoopWholeMillis $rawAttempt
+        if ($null -eq $parsedAttempt) { return $false }
+        $attempt = $parsedAttempt
+      }
+    }
+    if ($attempt -gt $checked) { return $false }
+    $epoch = New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
+    $now = [int64]([DateTime]::UtcNow.Subtract($epoch).TotalMilliseconds)
+    $age = $now - $checked
+    if ($age -lt ([int64]$fresh * [int64]1000)) { return $true }
+    return $false
+  } catch { return $false }
+}
 
 # The launch's standards refresh, started early so it runs beside the launch's
 # other checks instead of after them: the same command, bounded by its own
