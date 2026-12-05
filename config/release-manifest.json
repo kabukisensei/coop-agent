@@ -22,7 +22,7 @@
   },
   "python_tools": {
     "coop-data-doc": "1.6.6",
-    "coop-schema-compare": "0.1.18",
+    "coop-schema-compare": "0.1.19",
     "coop-sql-source-control": "1.0.21",
     "ms-fabric-cli": "1.9.0",
     "fabric-cicd": "1.4.0",
