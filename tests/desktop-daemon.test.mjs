@@ -1054,6 +1054,50 @@ await check("a redirect is never followed, a hello for another session ends the 
   }
 });
 
+await check("an id with half a surrogate pair in it is never an id in a daemon URL: refused when it arrives, so no answer can throw on it", async ({ daemon, open, connect }) => {
+  // JSON may carry half a pair ("\ud800" parses), and encodeURIComponent throws URIError on one.
+  const HIGH = String.fromCharCode(0xd800);
+  const LOW = String.fromCharCode(0xdc00);
+  const BEE = String.fromCodePoint(0x1f41d); // a whole pair: an id like any other
+  const NO_APPROVAL = "The coop daemon sent an approval with an id the window cannot answer to";
+  const NO_QUESTION = "The coop daemon sent a question with an id the window cannot answer to";
+  const approval = (approvalId) => ({ ...FIXTURE.deltas[5].op.approval, approvalId });
+  const question = (questionId) => ({ ...FIXTURE.deltas[8].op.question, questionId });
+  const seen = open();
+  const stream = await connect(seen, 0);
+  const before = seen.events.length;
+  stream.send(
+    { type: "delta", seq: 3, op: { kind: "approval_requested", approval: approval(`apr_${HIGH}`) } },
+    { type: "delta", seq: 4, op: { kind: "question_requested", question: question(`${LOW}q`) } },
+    { type: "delta", seq: 5, op: { kind: "approval_requested", approval: approval(`a${LOW}${HIGH}b`) } }, // the two halves the wrong way round
+    { type: "delta", seq: 6, op: { kind: "approval_requested", approval: approval(`apr_${BEE}`) } },
+    { type: "delta", seq: 7, op: { kind: "workflow_updated", workflow: { phase: "plan" } } }, // the marker that all of them were read
+  );
+  await until("the delta behind them", () => seen.events.some((event) => event.statusText === "Planning"));
+  // Whatever is open can be answered: no answer throws, and each one is taken.
+  const cards = seen.session.openDialogs();
+  for (const dialog of cards) assert.equal(seen.session.answer({ type: "extension_ui_response", id: dialog.id, confirmed: false }), true);
+  // Only the approval with the whole pair was opened; the others were refused as they arrived.
+  assert.deepEqual(seen.errors, [NO_APPROVAL, NO_QUESTION, NO_APPROVAL]);
+  assert.deepEqual(cards.map((dialog) => showing(dialog.id)), ["#1"]);
+  assert.equal(seen.events.slice(before).filter((event) => DIALOGS.has(event.method)).length, 1);
+  await until("the answer's POST", () => daemon.posts().length);
+  assert.deepEqual(daemon.posts().map((post) => [post.session, post.tail, post.raw]), [[FIXTURE.sessionId, "approvals/apr_%F0%9F%90%9D", "{\"approved\":false}"]]);
+  // The same in a snapshot: nothing is opened for them, and the stream goes on.
+  stream.send(
+    { type: "snapshot", snapshot: { ...FIXTURE.snapshot.snapshot, seq: 8, pendingApprovals: [approval(HIGH)], pendingQuestions: [question(`q_${LOW}`)] } },
+    { type: "delta", seq: 9, op: { kind: "workflow_updated", workflow: { phase: "verify" } } },
+  );
+  await until("the delta after the snapshot", () => seen.events.some((event) => event.statusText === "Verifying"));
+  assert.deepEqual(seen.errors.slice(3), [NO_APPROVAL, NO_QUESTION]);
+  assert.deepEqual(seen.session.openDialogs(), []);
+  assert.deepEqual([seen.exits, daemon.posts().length], [[], 1]);
+
+  // A session id with half a pair in it is not a session id: the session is not made, so none is left waiting on a stream it cannot ask for.
+  for (const sessionId of [`ses_${HIGH}`, `${LOW}ses`, HIGH]) assert.throws(() => new DaemonSession({ baseUrl: daemon.url, token: TOKEN, sessionId }), /needs a session id/);
+  assert.equal(new DaemonSession({ baseUrl: daemon.url, token: TOKEN, sessionId: `ses_${BEE}` }).sessionId, `ses_${BEE}`);
+});
+
 await check("PARITY.md, Daemon mode: each daemon command and every other window command has a row that says what the adapter does", async ({ open, connect }) => {
   const parity = readFileSync(join(ROOT, "desktop", "PARITY.md"), "utf8").replace(/\r\n/g, "\n");
   const start = parity.indexOf("\n## Daemon mode (experimental)\n");
