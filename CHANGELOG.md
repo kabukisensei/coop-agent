@@ -5,6 +5,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **New tool pin: coop-schema-compare 0.1.19.** A schema compare no longer reads a
+  repo it could not read as empty: a folder that could not be listed counts as
+  unread, and a damaged manifest or an unreadable `sqlsc.yml` gives a partial
+  snapshot instead of a clean compare that would write a `DROP VIEW`. An edited
+  `deploy.sql` is kept as its own bytes, also on Windows when the name for the kept
+  copy is taken by a folder. Each account's tools follow the new pin by themselves
+  the next time coop starts.
+
 ## [0.46.2] — 2026-12-04
 
 ### Changed
