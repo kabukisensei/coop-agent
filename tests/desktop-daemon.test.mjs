@@ -468,6 +468,18 @@ await check("seq: a delta or a snapshot without a whole-number seq is a protocol
   // The message of the delta sent behind the refused snapshot (seq 3) is not there.
   assert.deepEqual(plain(fresh.events), [...said(M1), ...said(M2), status("coop-workflow", "Discovering"), status("coop-workflow", "Planning")]);
   assert.deepEqual([fresh.errors, fresh.exits], [[SNAPSHOT], []]);
+
+  // A negative seq is a whole number and still no place in the sequence: it is reported as the others are, not dropped without a word.
+  const reported = seen.errors.length;
+  const shownBefore = seen.events.length;
+  stream.send({ type: "delta", seq: -1, op: { kind: "workflow_updated", workflow: { phase: "handoff" } } });
+  stream.send({ type: "delta", seq: -9007199254740991, op: message });
+  stream.send({ type: "delta", seq: 14, op: { kind: "workflow_updated", workflow: { phase: "plan" } } });
+  await until("the delta after the negative ones", () => seen.events.length > shownBefore);
+  assert.deepEqual(seen.errors.slice(reported), [DELTA, DELTA]);
+  assert.deepEqual(plain(seen.events.slice(shownBefore)), [status("coop-workflow", "Planning")]);
+  const after = (await seen.session.request({ type: "get_state" })).data;
+  assert.deepEqual([after.messageCount, after.daemon.seq, after.daemon.workflowPhase, seen.exits], [5, 14, "plan", []]);
 });
 
 await check("a frame split across chunks, CRLF and CR line ends, keepalive comments and multi-line data read the same", async ({ daemon, open }) => {

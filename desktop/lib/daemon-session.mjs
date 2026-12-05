@@ -446,7 +446,8 @@ export class DaemonSession extends EventEmitter {
 
   #onDelta(frame) {
     // A delta that does not say where it comes in the sequence is not applied: it may be one already held.
-    if (!Number.isSafeInteger(frame.seq)) {
+    // A negative seq says it no more than a missing one does (a snapshot's is refused the same way).
+    if (!Number.isSafeInteger(frame.seq) || frame.seq < 0) {
       this.emit("protocol-error", "The coop daemon sent a delta without a sequence number");
       return;
     }
