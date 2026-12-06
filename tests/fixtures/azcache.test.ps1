@@ -155,7 +155,7 @@ try {
 
   $repeat = Invoke-PreflightRedirected
   if ($repeat.Rc -ne 0 -or (Get-WarnCount $repeat.Out) -ne 1 -or -not $repeat.Out.Contains('not verified at the last check; not re-checked') -or -not $repeat.Out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'cached failure needs one warning with the tenant login command' $repeat.Out }
-  if ((Get-Probes) -ne 1 -or -not (Test-Path -LiteralPath $failMarker)) { Ko 'an unchanged failed check should start no az process' }
+  if ((Get-AzLines).Count -ne 1 -or -not (Test-Path -LiteralPath $failMarker)) { Ko 'an unchanged failed check should start no az process' }
   if (Test-Path -LiteralPath $failMarker) { [IO.File]::SetLastWriteTimeUtc($failMarker, [datetime]::UtcNow.AddMinutes(-11)) }
   $retry = Invoke-PreflightRedirected
   if ((Get-Probes) -ne 2 -or $retry.Out -ne $r.Out) { Ko 'a stale failure should re-probe and print the original hint' }
@@ -170,8 +170,8 @@ try {
   Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
   Set-Project $T2
   $null = Invoke-PreflightRedirected
-  & $psExe -NoProfile -File (Join-Path $root 'bin\coop.ps1') onboard --help *> $null
-  if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $failMarker)) { Ko 'explicit onboarding should clear the cached failure' }
+  $onboardRc = Invoke-Native { & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'bin\coop.ps1') onboard --help *> $null; $LASTEXITCODE }
+  if ($onboardRc -ne 0 -or (Test-Path -LiteralPath $failMarker)) { Ko 'explicit onboarding should clear the cached failure' }
   $null = Invoke-PreflightRedirected
   if ((Get-Probes) -ne 7) { Ko 'launch after onboarding must re-probe' }
 
@@ -205,6 +205,24 @@ try {
     if ($script:CoopWarnSink.Count -ne 1 -or -not $script:CoopWarnSink[0].Contains('not re-checked') -or -not $script:CoopWarnSink[0].Contains("az login --tenant $T2")) { Ko 'the cached failure must reach the desktop warning sink' }
   } finally { $script:CoopWarnSink = $null }
 
+  # The failed interactive attempt above was a probe and a login. A cache hit runs neither.
+  if ((Get-AzLines).Count -ne 2) { Ko 'an interactive cache hit started az' }
+  [IO.File]::SetLastWriteTimeUtc($failMarker, [datetime]::UtcNow.AddMinutes(-11))
+  Set-AzState 'login-rc' '0'
+  $out = Invoke-Preflight -AssumeYes
+  if ((Get-Logins) -ne 2 -or (Get-Probes) -ne 4 -or -not $out.Contains("Signed in to Azure for tenant $T2")) { Ko 'expiry should reopen login and verify both tokens' $out }
+  if ((Test-Path -LiteralPath $failMarker) -or -not (Test-Path -LiteralPath $marker)) { Ko 'verified in-process sign-in must replace .az-fail with .az-ok' }
+  Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+
+  Reset-Az
+  $null = Invoke-PreflightRedirected
+  [IO.File]::SetLastWriteTimeUtc($failMarker, [datetime]::UtcNow.AddMinutes(5))
+  $null = Invoke-PreflightRedirected
+  if ((Get-AzLines).Count -ne 2) { Ko 'a future-dated failure must re-probe' }
+  [IO.File]::WriteAllText($failMarker, 'invalid marker')
+  $null = Invoke-PreflightRedirected
+  if ((Get-AzLines).Count -ne 3) { Ko 'a corrupt failure must re-probe' }
+
   # 10. Timeout (exit code above 128 maps to 124): never a sign-in.
   #      Extended lane: the fake az ends itself (exit 143 or SIGTERM).
   if ($extendedLane) {
@@ -214,6 +232,8 @@ try {
     elseif (Test-Path -LiteralPath $marker) { Ko 'a timed-out check must not leave a marker' }
     elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains("timed out for tenant $T2 (network or VPN?)") -or -not $out.Contains("az account get-access-token --tenant $T2 --resource $Fabric")) { Ko 'timeout line mismatch' $out }
     else { Ok 'timed-out check: no sign-in, one line naming the token command' }
+    $null = Invoke-Preflight -AssumeYes
+    if ((Get-AzLines).Count -ne 1) { Ko 'reopening after a timeout should start no az process' }
   } else {
     Skipped '10 timed-out check (the fake az ends itself: exit 143 or SIGTERM)'
   }
@@ -225,6 +245,9 @@ try {
   elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains('(not an auth error)') -or $out.Contains('not signed in') -or $out.Contains('az login')) { Ko 'non-auth line mismatch' $out }
   elseif (-not $out.Contains('(not an auth error): HTTPSConnectionPool: connection reset by proxy')) { Ko "non-auth line does not carry az's reason" $out }
   else { Ok "non-auth failure: no sign-in, 'not an auth error' line with az's reason" }
+
+  $null = Invoke-Preflight -AssumeYes
+  if ((Get-AzLines).Count -ne 1) { Ko 'reopening after a non-authentication failure should start no az process' }
 
   # 11b. A tenant id that does not exist (AADSTS90002) says so and names the fix.
   Reset-Az; Set-AzState 'mode' 'badtenant'
