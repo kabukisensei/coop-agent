@@ -7,7 +7,9 @@ spec** and get my approval on it.
 
 **Brief first.** Use the conversation, project file and repository to identify the
 audience, scope and finish line. Include any approach I already proposed.
-Follow the workflow’s “When to ask” rule for gaps. Record obvious defaults in
+If audience, scope or finish line is still open after reading, ask once and
+never present a default as the user's decision. Follow the workflow’s “When to
+ask” rule for other gaps. Record obvious defaults in
 the spec and final summary.
 
 The spec covers:

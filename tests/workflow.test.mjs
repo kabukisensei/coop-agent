@@ -159,6 +159,7 @@ const specFirst = readFileSync(join(ROOT, "prompts/spec-first.md"), "utf8");
 const prDesc = readFileSync(join(ROOT, "prompts/pr-description.md"), "utf8");
 assert.ok(specFirst.includes("**Done when**"), "/spec-first fixes the finish line up front");
 assert.ok(specFirst.includes("**Brief first.**"), "/spec-first asks for the brief before it writes the spec");
+assert.match(specFirst.replace(/\s+/g, " "), /If audience, scope or finish line is still open after reading, ask once and never present a default as the user's decision/);
 assert.ok(handoff.includes("**Decisions & assumptions**"), "the handoff lists decisions and assumptions");
 assert.ok(handoff.includes("**What the checks did not prove**"), "the handoff says what the checks did not prove");
 assert.ok(prDesc.includes("Decisions & assumptions"), "the PR description lists decisions and assumptions");
