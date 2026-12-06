@@ -246,6 +246,7 @@ for (const rule of [
   "project file, repo and conversation before asking", "stated or obvious default",
   "record the assumption in the final summary", "conflict with the contract or guardrails",
   "ambiguity that changes behavior or safety", "owner decision about production, credentials, client data, a new tool or permission",
+  "When a required fact has no stated or obvious default, ask once, in one message",
   "Never ask “should I proceed?”", "Honor required plan, write and validation approvals",
 ]) assert.ok(ask.includes(rule), `When to ask covers ${rule}`);
 

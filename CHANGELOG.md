@@ -15,7 +15,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   wider scope or unexpected result returns to the full checklist.
 - Workflow prompts use answers already in the conversation, project or repo.
   Coop records obvious defaults in its summary and asks about conflicts,
-  material ambiguity and decisions that need the owner.
+  material ambiguity and decisions that need the owner. When required facts
+  have no stated or obvious default, coop asks for them together in one message.
 - The README explains which dev operations qualify and when the full checklist applies.
 
 - Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.

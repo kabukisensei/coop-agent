@@ -101,7 +101,8 @@ change for each table.
 ## When to ask
 
 Read the project file, repo and conversation before asking. Proceed on a stated
-or obvious default and record the assumption in the final summary. Ask only for
+or obvious default and record the assumption in the final summary. When a required
+fact has no stated or obvious default, ask once, in one message. Also ask for
 a conflict with the contract or guardrails, an ambiguity that changes behavior
 or safety, or an owner decision about production, credentials, client data, a
 new tool or permission. Never ask “should I proceed?” after the user names the
