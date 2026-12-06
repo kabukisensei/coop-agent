@@ -670,8 +670,8 @@ or move up to three named tables between dev databases in one operation. These
 live-only runs skip the PLAN approval turn and the rule-by-rule self-check. They
 edit no file, so there is no `standards_check` request to skip. Authored SQL, DAX
 and model changes take the quick lane when eligible or the full sequence.
-Coop reads targets first, protects secrets,
-honors write approvals and reports counts for data moves. Production, test,
+Coop reads targets first, protects secrets and reports counts for data moves.
+Write approvals are unchanged, including a session approval already given. Production, test,
 unlabelled targets, a drop, rename or truncate, an unspecified delete, a
 client-facing or semantic-model change, wider scope or an unexpected result
 takes the operation through the full checklist.

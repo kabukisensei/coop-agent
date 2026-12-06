@@ -277,7 +277,11 @@ assert.match(shortcuts, /In the full lane use \/spec-first and \/slice-next with
 const overview = flat(readFileSync(join(ROOT, "README.md"), "utf8")).split("Small edits keep the quick lane")[1] || "";
 assert.match(overview, /live-only runs skip the PLAN approval turn and the rule-by-rule self-check/);
 assert.match(overview, /edit no file, so there is no `standards_check` request to skip/);
-assert.match(overview, /honors write approvals and reports counts/);
+assert.match(overview, /reports counts for data moves/);
+const unreleased = flat(readFileSync(join(ROOT, "CHANGELOG.md"), "utf8").split("## [Unreleased]")[1].split(/\n## \[/)[0]);
+for (const summary of [overview, unreleased]) {
+  assert.match(summary, /Write approvals are unchanged, including a session approval already given/);
+}
 assert.match(overview, /Production, test, unlabelled targets, a drop, rename or truncate, an unspecified delete, a client-facing or semantic-model change, wider scope or an unexpected result.*full checklist/);
 
 console.log("✓ workflow slice tests passed");
