@@ -34,7 +34,7 @@ read-only Fabric / Power BI / Microsoft Learn MCP servers. Persistent memory is 
 by pi-hermes-memory.
 
 SQL, DAX and semantic-model standards are applied **while coop writes**: the active
-coop-standards wiki articles are fed into every such task. Before presenting SQL,
+coop-standards wiki articles are fed into every such task. Outside the coop-workflow dev lane, before presenting SQL,
 DAX, or model changes, coop **self-checks** its own diff against the same articles,
 then calls `standards_check` (a fresh second look).
 The standards are the rule: coop fixes what does not meet them and deviates only on

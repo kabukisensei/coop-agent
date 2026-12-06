@@ -35,6 +35,9 @@ Fabric/Power BI authoring skills (`powerbi-report-cli`,
 they may edit source files, but they still require plan approval, backups,
 review, diff summary, and human commit.
 
+Use the full sequence for any production write, drop, rename or truncate,
+even if the change is small enough for a shorter lane.
+
 ## Quick lane (small tasks)
 
 Most tasks are small. Use the quick lane when **all** of these hold: one file or
@@ -64,46 +67,38 @@ production approvals, and desk-only production approvals never change.
 
 ## Dev lane (simple operations on dev)
 
-Some requests are an operation, not a small edit, and are still simple: the user
-names the work and it runs on dev ("run this script on dev, then move these three
-tables from database A to database B"). Use the dev lane when **all** of these hold:
+Use this lane for a named dev operation. Use the quick lane above for a small
+source edit. Check the whole request against these conditions before the first write.
 
-- **Dev only.** Every target is the project contract's dev environment (its dev
-  `sql_targets` entry or dev workspace). Never test, never production, never a
-  target the contract does not label dev.
-- **One piece of work:** one object, or one script run, or one data move between
-  dev databases of at most a few tables the user named (about five). A request
-  that names two or three such pieces in order (run the script, then move the
-  data) is done in that order, each piece inside these limits.
-- **Nothing dropped or renamed**, and nothing truncated or deleted beyond what the
-  user's sentence names exactly.
-- **Nothing client-facing:** no semantic-model or report change.
-- **The request names the work.** There is nothing to design or choose.
+- The project contract labels every target dev, including both databases in a
+  move and every target the script uses.
+- The user names one object, one script run, or one data move of up to three
+  named tables between dev databases. A named setup script for that same move
+  fits only if all its effects serve that move. Independent operations need the
+  full sequence.
+- The work has no client-facing, report or semantic-model change. A delete must
+  name the exact data to delete in the user's request. “Move” alone does not
+  authorize deleting source rows.
 
-In the dev lane:
+Read the target first. Inspect the script and its effects before running it.
+Keep step 3's lineage and source-control rules, including `sql_impact` before
+a live object change and `data_doc` lineage when built docs exist. For a move,
+read both sides and establish the expected row-count change for each table.
 
-- **Skip:** the PLAN and its approval turn (step 4) and the slice template; the
-  step 7 rule-by-rule self-check sweep, `standards_check` (no second model
-  request) and BPA; the per-dependent before/after samples, `data_doc impact`,
-  docs regeneration and the handoff. The request is the instruction: do not ask
-  "shall I proceed?".
-- **Keep:** read the target first (the script before you run it, the source and
-  destination tables before a move, `sql_impact` before a live SQL object: the
-  guardrails hold the edit without it); the backup of every file you edit; secrets
-  out of the output; the standards in context while you write SQL; the log when the
-  contract requires it. The guardrails ask where they ask today: each live write
-  shows its statement, and that prompt is the one approval.
-- **End with a short summary:** what ran, what changed, the row counts or a
-  before/after number when data moved (source beside destination), and anything
-  NOT checked (in this lane the standards sweep and `standards_check` are NOT RUN).
-- **Exits.** Stop the lane, say why, and continue with the default sequence below
-  the moment any of these is true: the target is production, test or not labelled
-  dev; a drop or a rename, even one the request names; a truncate or delete the
-  request did not name exactly; more than the stated scope (another object or
-  script, more tables, a model or report change); or a surprise (an error, an
-  unexpected row count, a result you did not predict).
+Skip the separate PLAN and its approval turn, the step 7 rule-by-rule self-check
+and the separate `standards_check` request. Apply the standards while writing.
+Back up each file before editing, keep secrets out and use the usual governed
+write path with every required approval. Keep the configured task log.
 
-The guardrails are the same in this lane too: no approval prompt is skipped.
+**Exits.** Stop and use the full sequence for production, test or an unlabelled
+target, any drop, rename or truncate (even when explicitly requested), an
+unspecified delete, wider scope or a surprise such as an error or unexpected
+row count. Inspect the script for these exits before executing any statement.
+If a step has already run, report what completed before planning the remainder.
+
+Finish with a short summary of what ran, what changed and anything not checked.
+For a move, compare the actual counts or before/after numbers with the expected
+change for each table.
 
 ## When to ask
 
