@@ -1463,12 +1463,18 @@ function Get-CoopLastSeenVersionFile { return (Join-Path (Get-CoopProfileDir) 'l
 # twice. Each kind of notice has its own per-account claim.
 function New-CoopUpdateNoticeClaim([ValidateSet('ready', 'updated', 'nudge')][string]$Kind, [string]$Version) {
   if ($Version -notmatch '^\d+\.\d+\.\d+$') { return $false }
+  $claim = $null
   try {
-    $dir = [IO.Directory]::CreateDirectory((Join-Path (Get-CoopProfileDir) 'update-notices'))
-    $file = [IO.File]::Open((Join-Path $dir.FullName "$Kind-$Version"), 'CreateNew', 'Write', 'None')
+    $dir = Join-Path (Get-CoopProfileDir) 'update-notices' -ErrorAction Stop
+    $claim = Join-Path $dir "$Kind-$Version" -ErrorAction Stop
+    [void][IO.Directory]::CreateDirectory($dir)
+    $file = [IO.File]::Open($claim, 'CreateNew', 'Write', 'None')
     $file.Dispose()
     return $true
-  } catch { return $false }
+  } catch {
+    # An existing claim belongs to another launch. If storage failed, show the notice.
+    return (-not [IO.File]::Exists($claim))
+  }
 }
 # The launch lines about updates, pure: the installed version changed since this
 # account's last launch, and an update waiting for coop to close. @() otherwise.
