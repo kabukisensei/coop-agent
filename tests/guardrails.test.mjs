@@ -2785,6 +2785,53 @@ const writeUnlock = (overrides = {}) => {
 };
 const removeUnlock = () => rmSync(unlockPath, { force: true });
 
+await t("Fabric schedule calls retain the normal read, write and production gates", async () => {
+  const savedCoopDir = process.env.COOP_DIR;
+  process.env.COOP_DIR = UNLOCK_HOME;
+  const shell = (command, toolName = "bash") => ({ toolName, input: { command } });
+  try {
+    for (const [workspace, grant, writeGate] of [["dev", false, "ask"], ["prod", false, "block"], ["prod", true, "desk"]]) {
+      if (grant) writeUnlock(); else removeUnlock();
+      const cases = [];
+      const pipeline = `${workspace}.Workspace/Contoso.DataPipeline`;
+      for (const [verb, args] of [
+        ["run-list", "--schedule"], ["run-status", "--id S --schedule"], ["run-sch", "-i schedule.json"],
+        ["run-rm", "--id S"], ["run-update", "--id S --disable"], ["run-update", "--id S --enable"],
+      ]) cases.push([shell(`fab job ${verb} ${pipeline} ${args}`), writeGate]);
+
+      for (const item of ["Contoso", "AdventureWorks", "*", "$PIPELINE"]) {
+        const collection = `workspaces/${workspace}/items/${item}/jobs/Pipeline/schedules`;
+        for (const method of ["GET", "DELETE", "POST", "PATCH"]) {
+          const path = method === "POST" ? collection : `${collection}/S`;
+          const uri = `https://api.fabric.microsoft.com/v1/${path}`;
+          const gate = method === "GET" ? "read" : writeGate;
+          cases.push([shell(`fab api -X ${method} ${path}`), gate]);
+          cases.push([shell(`az rest --method ${method} --url ${uri}`), gate]);
+          cases.push([shell(`Invoke-RestMethod -Method ${method} -Uri ${uri}`, "powershell"), "ask"]);
+        }
+      }
+      // The pinned Fabric router exposes no schedule command. Probe its unknown-command rule.
+      for (const verb of ["get", "create", "update", "disable", "delete"]) {
+        cases.push([{ toolName: "mcp", input: { server: "fabric", tool: "datafactory",
+          args: { command: `datafactory_${verb}-schedule`, parameters: { workspace, pipeline: "Contoso" } } } }, writeGate]);
+      }
+      for (const [event, expected] of cases) {
+        confirmAnswer = false;
+        confirmCount = 0;
+        lastConfirm = "";
+        const result = await handle(event, ctx);
+        const label = JSON.stringify(event);
+        assert.equal(blocked(result), expected !== "read", label);
+        assert.equal(confirmCount, Number(expected === "ask" || expected === "desk"), label);
+        assert.equal(lastConfirm.includes("PRODUCTION write under unlock"), expected === "desk", label);
+      }
+    }
+  } finally {
+    removeUnlock();
+    if (savedCoopDir === undefined) delete process.env.COOP_DIR; else process.env.COOP_DIR = savedCoopDir;
+  }
+});
+
 await t("parseProdUnlock: a fresh grant parses; expired, over-long, future-dated or malformed grants are no grant (G1)", () => {
   const now = Date.now();
   const grant = (o = {}) => JSON.stringify({ schema_version: 1, id: "a1b2c3d4", client: "Contoso", created_at: new Date(now).toISOString(), expires_at: new Date(now + 60_000).toISOString(), ...o });
