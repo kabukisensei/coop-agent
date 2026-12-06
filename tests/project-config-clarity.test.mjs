@@ -285,6 +285,7 @@ try {
     assert.deepEqual(lib.platformEquivalentsDoctorLines(text), [["ok", "platform_equivalents: 3 Azure to Fabric pairs (warehouse, Lake views, prod.warehouse)", ""]]);
   });
 
+  const malformedLists = [];
   await t("platform_equivalents: a malformed entry is named and left out, the others still load, nothing throws", () => {
     const long = "x".repeat(161);
     const text = withList(
@@ -310,6 +311,10 @@ try {
     );
     const read = lib.platformEquivalents(text);
     assert.deepEqual(read.entries.map((e) => e.name), ["warehouse", "last"], "the usable entries, in file order");
+    const entries = text.slice(TARGETS.length + "platform_equivalents:\n".length, text.indexOf("\ntools:")).split(/\n(?=  - )/);
+    for (const bad of entries.slice(1, -1)) {
+      malformedLists.push(`platform_equivalents:\n${entries[0]}\n${bad}\n${entries.at(-1)}\n`);
+    }
     const why = (n) => read.problems.find((p) => p.startsWith(`platform_equivalents entry ${n}`)) || "";
     assert.match(why(2), /^platform_equivalents entry 2: it has no name; the entry is ignored$/);
     assert.match(why(3), /entry 3: its name must be letters, digits, spaces, _ \. or -/);
@@ -337,6 +342,7 @@ try {
     // Shapes that are not a list of entries: one sentence, nothing read, never an exception.
     const shape = /^platform_equivalents must be a list of entries, each starting on its own line with `- name:`/;
     for (const bad of ["platform_equivalents: yes\n", "platform_equivalents: [warehouse]\n", "platform_equivalents: { name: x }\n", "platform_equivalents:\n  warehouse:\n    azure:\n      target: dev\n"]) {
+      malformedLists.push(bad);
       const r = lib.platformEquivalents(TARGETS + bad);
       assert.deepEqual([r.present, r.entries.length, r.problems.length], [true, 0, 1], bad);
       assert.match(r.problems[0], shape, bad);
@@ -345,6 +351,7 @@ try {
     }
     // A stray line ends the list: what came before it is still read.
     const stray = lib.platformEquivalents(`${TARGETS}platform_equivalents:\n    - name: warehouse\n      azure:\n        target: dev\n      fabric:\n        workspace: W\n        item: I\n        kind: warehouse\n  stray: 1\n`);
+    malformedLists.push("platform_equivalents:\n    - name: warehouse\n      azure: { target: dev }\n      fabric: { workspace: W, item: I, kind: warehouse }\n  stray: 1\n    - name: last\n");
     assert.deepEqual(stray.entries.map((e) => e.name), ["warehouse"]);
     assert.match(stray.problems[0], /\(line \d+ is not part of one\); the entries before it are read$/);
     // An empty list is a list with nothing in it.
@@ -366,6 +373,7 @@ try {
     assert.match(big, /Existing approvals apply\.$/, "the closing rules survive the cap");
     // Text that is not YAML at all, and odd types: no exception, nothing read.
     for (const junk of [undefined, null, "", 42, "platform_equivalents:\n\t- name: tab\n", "platform_equivalents:\n  - - - -\n  - : :\n  - name: [a\n", "\u0000platform_equivalents:\n  - name: \u0000\n"]) {
+      if (typeof junk === "string" && junk.startsWith("platform_equivalents:")) malformedLists.push(junk);
       assert.doesNotThrow(() => { lib.platformEquivalents(junk); lib.platformEquivalentsNote(junk); lib.platformEquivalentsDoctorLines(junk); }, String(junk));
       assert.equal(lib.platformEquivalentsNote(junk), null);
     }
@@ -379,6 +387,7 @@ try {
     for (const field of ["workspace: [Contoso]", 'item: { name: DW }', "workspace: null", "workspace: false", "workspace: 123", "note: [first, second]", "note:\n        nested: value"]) {
       const fields = ["workspace: Contoso", "item: DW", "kind: warehouse"].filter((line) => !line.startsWith(field.split(":")[0] + ":"));
       const text = withList(entry("bad", "dev", [...fields, field]), entry("usable"));
+      malformedLists.push(text.slice(TARGETS.length, text.indexOf("\ntools:")) + "\n");
       const result = lib.platformEquivalents(text);
       assert.deepEqual(result.entries.map((e) => e.name), ["usable"], field);
       assert.equal(result.problems.length, 1, field);
@@ -389,6 +398,7 @@ try {
       entry("bad").replace("azure:", "azure: dev"),
       entry("bad").replace("item: Contoso_DW", "item: First\n      item: Contoso_DW"),
     ]) {
+      malformedLists.push(`platform_equivalents:\n${bad}\n${entry("usable")}\n`);
       const result = lib.platformEquivalents(withList(bad, entry("usable")));
       assert.deepEqual(result.entries.map((e) => e.name), ["usable"]);
       assert.equal(result.problems.length, 1);
@@ -398,6 +408,32 @@ try {
     assert.match(lib.platformEquivalentsNote(valid), /"123" in workspace "Contoso  Dev"/);
     const unicode = withList(...Array.from({ length: 20 }, (_, i) => entry(`pair ${i}`, "dev", [`workspace: ${"界".repeat(100)}`, "item: DW", "kind: warehouse"])));
     assert.ok(Buffer.byteLength(lib.platformEquivalentsNote(unicode)) <= lib.PLATFORM_EQUIVALENTS_NOTE_CAP);
+  });
+
+  await t("malformed lists preserve the surrounding sections for the runtime readers", () => {
+    const profile = "profile:\n  client: Contoso\n";
+    const after = TARGETS.slice(profile.length) + "tools:\n  fabric_cli:\n    enabled: true\n";
+    const validList = `platform_equivalents:\n${entry("warehouse")}\n`;
+    const paths = [validList, ...malformedLists].map((list, i) =>
+      projectFile(`reader-${i}`, profile + list + after));
+    const keys = ["profile.client", "sql_targets.dev.database", "tools.fabric_cli.enabled"];
+    const expected = ["Contoso", "contoso_dw", "true"];
+    const show = sqlTargets(paths[0], "show");
+    for (const file of paths) {
+      assert.equal(sqlTargets(file, "show"), show, file);
+      for (const [i, key] of keys.entries()) {
+        const run = spawnSync(PYTHON, [join(ROOT, "lib", "_yaml.py"), "get", file, key], { encoding: "utf8" });
+        assert.equal(run.status, 0, run.stderr);
+        assert.equal(run.stdout.trim(), expected[i], `${file}: ${key}`);
+      }
+    }
+    // Start PowerShell once. Pass fixture paths as data so spaces and quotes survive.
+    const run = spawnSync("pwsh", ["-NoProfile", "-Command",
+      ". ./lib/common.ps1; $files = $env:COOP_READER_FILES | ConvertFrom-Json; " +
+      "foreach ($file in $files) { foreach ($key in $env:COOP_READER_KEYS.Split(',')) { Get-CoopYamlValue $file $key 'missing' } }"],
+      { cwd: ROOT, encoding: "utf8", env: { ...process.env, COOP_READER_FILES: JSON.stringify(paths), COOP_READER_KEYS: keys.join(",") } });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.stdout.trim().split(/\r?\n/), paths.flatMap(() => expected));
   });
 
   await t("platform_equivalents absent: nothing is read, no doctor row, and the rest of the file reads the same with or without the list", async () => {

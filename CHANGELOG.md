@@ -27,6 +27,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the `/setup-project` question and the Project pane now say so. Nothing about
   the section itself changed.
 
+### Fixed
+- A mis-indented migration pair no longer hides later SQL targets or tool settings when coop reads the project file.
+
 ## [0.46.3] — 2026-12-05
 
 ### Changed

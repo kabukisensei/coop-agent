@@ -240,7 +240,7 @@ def _load_fallback(text):
         d = {}
         while pos[0] < n:
             indent, content = lines[pos[0]]
-            if indent < map_indent or _is_seq(content):
+            if indent < map_indent or (indent == map_indent and _is_seq(content)):
                 break
             if indent > map_indent:
                 pos[0] += 1                   # stray deeper line without a parent key
