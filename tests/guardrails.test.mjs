@@ -2807,6 +2807,7 @@ await t("Fabric schedule calls retain the normal read, write and production gate
           const gate = method === "GET" ? "read" : writeGate;
           cases.push([shell(`fab api -X ${method} ${path}`), gate]);
           cases.push([shell(`az rest --method ${method} --url ${uri}`), gate]);
+          // Known gap: the optional PowerShell tool gives even a locked prod DELETE a generic confirmation.
           cases.push([shell(`Invoke-RestMethod -Method ${method} -Uri ${uri}`, "powershell"), "ask"]);
         }
       }

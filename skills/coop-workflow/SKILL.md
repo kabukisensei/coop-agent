@@ -40,13 +40,15 @@ review, diff summary, and human commit.
 When the client's approved `/runbook` names a schedule, prefer an in-place toggle.
 Use the Fabric Job Scheduler endpoint
 `PATCH https://api.fabric.microsoft.com/v1/workspaces/{workspaceId}/items/{itemId}/jobs/{jobType}/schedules/{scheduleId}`.
+Schedule writes use `fab api` in bash. Use `az rest` for reads only.
 GET that same resource first. Send the saved `configuration` object in full,
 `enabled` as a boolean (false to pause, the saved value to restore), and
 `executionData` verbatim when present. Omit response metadata such as owner, id
 and creation time. Tell the operator that each write sets the owner to its caller. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule)
 
-If the PATCH is refused, stop. Use delete/recreate only as a separately approved
-fallback. Before DELETE, establish that
+If the PATCH is refused, stop. Use delete/recreate only if the committed runbook names it
+or the operator authorizes it after seeing the PATCH failure. Each write still needs
+its own approval. Before DELETE, establish that
 the available create operation can reproduce the complete saved settings and that
 a new schedule ID and owner are acceptable. At restoration, POST the captured
 definition to the same schedules collection and GET the returned ID for comparison.

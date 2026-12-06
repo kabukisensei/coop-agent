@@ -284,6 +284,7 @@ COOP_TEST_DIST="$TMP" node "$ROOT/tests/setupbridge-integration.test.mjs"
 
 echo "→ workflow slice tests"
 node "$ROOT/tests/workflow.test.mjs"
+echo "→ deployment runbook schedule tests"
 node --test "$ROOT/tests/runbook-schedule.test.mjs"
 echo "→ FocusTime contract tests"
 node "$ROOT/tests/focustime-contract.test.mjs"

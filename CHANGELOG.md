@@ -10,6 +10,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - `/runbook` records the original schedule before pausing and checks its settings again after deployment. A failed step reports what still needs restoring.
 - Operators see who will own the schedule after a write and approve enabling it after a warning about past start times. The runbook checks recent pipeline runs and compares the writable settings after resume.
 - A refused schedule update stops the runbook.
+- Runbook authors identify the schedule by ID and specify the five deployment steps. Before pausing, operators see other enabled schedules, check active runs and confirm the unlock lasts through verification.
+- The baseline is saved in the client's backups folder and read again at restore and verification. Unverified restoration leads the final summary with the outstanding schedule state.
+- Delete/recreate requires a named runbook fallback or an operator decision after reviewing the failed update.
 
 ### Fixed
 - For production schedule writes, `/runbook` checks the workspace ID against the session's project contract. An unlabelled ID or missing unlock sends the exact command to the operator.

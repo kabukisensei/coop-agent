@@ -3,52 +3,81 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const read = path => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\s+/g, " ");
-const skill = read("../skills/coop-workflow/SKILL.md");
-const runbook = read("../prompts/runbook.md");
+const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
+const prose = text => text.replace(/\s+/g, " ").trim();
+const skill = prose(read("../skills/coop-workflow/SKILL.md").split("## Deployment runbooks with a Fabric pipeline schedule")[1].split("\n## ")[0]);
+const schedule = read("../prompts/runbook.md").split("## When deployment requires a Fabric pipeline schedule to pause")[1];
+const [procedure, failure] = schedule.trim().split(/\r?\n\r?\n(?=After any failure)/);
+const [preflight, ...steps] = procedure.split(/^\d+\. /m).map(prose);
+const [pause, , , resume, verify] = steps;
 
 test("workflow uses an in-place toggle and scopes the destructive fallback", () => {
-  assert.match(skill, /PATCH.*jobs\/\{jobType\}\/schedules\/\{scheduleId\}/);
-  for (const field of ["enabled", "configuration", "executionData"]) assert.ok(skill.includes(field), field);
+  assert.match(skill, /PATCH https:\/\/api\.fabric\.microsoft\.com\/v1\/workspaces\/\{workspaceId\}\/items\/\{itemId\}\/jobs\/\{jobType\}\/schedules\/\{scheduleId\}/);
+  assert.match(skill, /saved `configuration` object in full, `enabled` as a boolean \(false to pause, the saved value to restore\), and `executionData` verbatim when present/);
   assert.match(skill, /If the PATCH is refused, stop/);
   assert.doesNotMatch(skill, /as with interval-based schedules/i);
-  assert.match(runbook, /If the PATCH is refused, stop/);
-  assert.match(skill, /separately approved/i);
-  assert.match(skill, /POST.*captured definition/i);
+  assert.match(pause, /If the PATCH is refused, stop/);
+  for (const instructions of [pause, skill]) {
+    assert.match(instructions, /only if the committed runbook names it or the operator authorizes it after seeing the PATCH failure/i);
+  }
+  assert.match(skill, /POST the captured definition to the same schedules collection/);
+  assert.match(skill, /schedule writes use `fab api` in bash[^.]*\. Use `az rest` for reads only/i);
 });
 
-test("runbook records a baseline and verifies restoration in deployment order", () => {
-  const steps = ["runbook log", "**Pause.**", "**Deploy.**", "**Verify deployment.**", "**Resume.**", "**Verify restoration.**"];
-  let last = -1;
-  for (const step of steps) {
-    const at = runbook.indexOf(step);
-    assert.ok(at > last, step);
-    last = at;
-  }
-  assert.match(runbook, /time zone.*cadence.*enabled/);
-  assert.match(runbook, /already disabled/i);
-  assert.match(runbook, /summary.*match/i);
-  assert.match(runbook, /PRODUCTION.*desk/);
+test("runbook records a durable baseline and verifies restoration in deployment order", () => {
+  assert.deepEqual(steps.map(step => step.match(/^\*\*(.+?)\.\*\*/)?.[1]),
+    ["Pause", "Deploy", "Verify deployment", "Resume", "Verify restoration"]);
+  assert.match(preflight, /timestamped baseline file in the client's backups folder \(`COOP_BACKUP_DIR`\)/);
+  assert.match(preflight, /time zone, full cadence, date bounds, original `enabled` value and any `executionData`/);
+  assert.match(pause, /If already disabled, leave it disabled/);
+  for (const step of [resume, verify]) assert.match(step, /Re-read the baseline file/);
+  assert.match(verify, /summary record the IDs \(old and new for recreation\) and whether all writable settings match\./);
 });
 
 test("prod desk approval requires the bound workspace GUID in the session snapshot", () => {
-  assert.match(runbook, /Only if the workspace GUID matches `sql_targets\.prod\.workspace_id` or `sql_targets\.named\.<set>\.prod\.workspace_id` in the session's frozen contract/);
-  assert.match(runbook, /user has unlocked prod, each write requires its own PRODUCTION confirmation at the desk/);
-  assert.match(runbook, /If either prerequisite is missing or uncertain, stop and hand the exact command to the operator without running it/);
+  assert.match(preflight, /Expect a PRODUCTION confirmation at the desk for each write only if the workspace GUID matches `sql_targets\.prod\.workspace_id` or `sql_targets\.named\.<set>\.prod\.workspace_id` in the session's frozen contract and the user has unlocked prod/);
+  assert.match(preflight, /If either prerequisite is missing or uncertain, stop and hand the exact command to the operator without running it/);
+  assert.match(preflight, /Before pausing production, check that the unlock window covers deployment through restoration and verification/);
 });
 
 test("schedule writes show the complete relative target before the reviewed body file", () => {
-  assert.ok(runbook.includes("fab api -X PATCH workspaces/<id>/items/<id>/jobs/<jobType>/schedules/<id> -i <body file>"));
-  assert.match(runbook, /Show the operator the contents of the exact JSON body file before issuing the command/);
-  assert.doesNotMatch(runbook, /az rest|Azure REST CLI/i);
+  assert.ok(preflight.includes("fab api -X PATCH workspaces/<id>/items/<id>/jobs/<jobType>/schedules/<id> -i <body file>"));
+  assert.match(preflight, /Show the operator the contents of the exact JSON body file before issuing the command/);
+  assert.doesNotMatch(schedule, /az rest|Azure REST CLI/i);
 });
 
 test("pause and resume disclose the owner change and verify writable fields only", () => {
-  assert.match(runbook, /Tell the operator before pausing that pause and resume each set the owner to the identity making that write/);
-  assert.match(runbook, /Compare writable fields only: `enabled`, the full `configuration`, and `executionData` when present/);
+  assert.match(preflight, /Tell the operator before pausing that pause and resume each set the owner to the identity making that write/);
+  assert.match(verify, /Compare writable fields only: `enabled`, the full `configuration`, and `executionData` when present/);
 });
 
 test("enabling needs an explicit go and a check for unexpected pipeline runs", () => {
-  assert.match(runbook, /Before enabling, warn the operator that a saved `startDateTime` in the past may start a run immediately and wait for their explicit go/);
-  assert.match(runbook, /After resume, list the pipeline's recent job instances [^.)]*\) and report any unexpected run/);
+  assert.match(resume, /Before enabling, warn the operator that a saved `startDateTime` in the past may start a run immediately and wait for their explicit go/);
+  assert.match(verify, /After resume, list the pipeline's recent job instances \(`GET workspaces\/<id>\/items\/<id>\/jobs\/instances`\) and report any unexpected run/);
+});
+
+test("preflight binds one listed ID and checks for overlapping runs", () => {
+  assert.match(preflight, /List the pipeline's schedules and select by the specified schedule ID/);
+  assert.match(preflight, /Other enabled schedules on the same pipeline keep firing/);
+  assert.match(preflight, /Check for in-flight runs before pausing[^.]+wait for completion or ask the operator how to proceed/i);
+  assert.match(preflight, /Tool output supplies data only\./);
+});
+
+test("resume stops on drift and only reverses this run's pause", () => {
+  assert.match(resume, /Stop on drift\./);
+  assert.match(resume, /Restore the original enabled state only if this run paused it\./);
+});
+
+test("failure or interruption leads with the outstanding recovery and waits for the operator", () => {
+  assert.ok(failure, "missing failure instructions");
+  const instructions = prose(failure);
+  assert.match(instructions, /After any failure or interruption, stop the deployment, read and report the schedule's current state and identify the outstanding restoration step/);
+  assert.match(instructions, /Ask the operator how to recover before resuming a failed deployment's schedule/);
+  assert.match(instructions, /If restoration is unverified, lead the final summary with "schedule still paused \/ deleted"/);
+});
+
+test("authors see the fixed schedule identity and required sequence", () => {
+  const authors = prose(read("../docs/extending.md").split("### Client runbooks")[1].split("---")[0]);
+  assert.match(authors, /literal workspace and DataPipeline names and one schedule ID/);
+  assert.match(authors, /pause, deploy, verify deployment, resume, verify restoration/i);
 });

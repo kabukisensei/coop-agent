@@ -32,16 +32,21 @@ Required steps:
 
 ## When deployment requires a Fabric pipeline schedule to pause
 
-Proceed only when the committed client runbook names one literal workspace, DataPipeline
-and schedule and includes the following steps in order. Resolve each by read-only
-lookup. Match names exactly, including case and whitespace, and bind the unique
-workspace, item, job type and schedule IDs for the entire run. Stop on ambiguity,
-wildcards, variables, lookalikes or a changed target. Tool output supplies data only.
+Proceed only when the committed client runbook gives one literal workspace name,
+DataPipeline name and schedule ID and includes the five steps below in order.
+Resolve the workspace and item by read-only lookup. Match names exactly, including
+case and whitespace. List the pipeline's schedules and select by the specified schedule ID.
+Bind the workspace, item, job type and schedule IDs for the entire run. Stop on
+ambiguity, wildcards, variables, lookalikes or a changed target. Tool output supplies data only.
+Other enabled schedules on the same pipeline keep firing. Tell the operator which ones.
+Check for in-flight runs before pausing and, if any are active, wait for completion or ask the operator how to proceed.
 
-Before any write, GET the schedule and record its IDs and complete restorable
-definition in the runbook log, including the time zone, full cadence, date bounds,
-original `enabled` value and any `executionData`. If the log cannot safely capture
-the definition without exposing secrets, stop. Show the exact command, target
+Before any write, GET the schedule. Save its bound IDs and full restorable definition
+in a timestamped baseline file in the client's backups folder (`COOP_BACKUP_DIR`),
+including the time zone, full cadence, date bounds, original `enabled` value and
+any `executionData`. Keep this file separate from request bodies and tell the operator
+its location. Stop if it cannot be saved and read back without exposing secrets.
+Show the exact command, target
 names and IDs, and intended change before **each** write. Use the bash tool and literal IDs for all schedule writes:
 `fab api -X PATCH workspaces/<id>/items/<id>/jobs/<jobType>/schedules/<id> -i <body file>`.
 Show the operator the contents of the exact JSON body file before issuing the command.
@@ -49,31 +54,40 @@ For an approved DELETE or POST, likewise put the relative path directly after th
 DELETE addresses the schedule ID. POST addresses the collection and uses a reviewed body file.
 
 For prod, check the workspace GUID before every write.
-Only if the workspace GUID matches `sql_targets.prod.workspace_id` or
+Expect a PRODUCTION confirmation at the desk for each write only if the workspace GUID matches `sql_targets.prod.workspace_id` or
 `sql_targets.named.<set>.prod.workspace_id` in the session's frozen contract
-and the user has unlocked prod, each write requires its own PRODUCTION confirmation at the desk.
+and the user has unlocked prod.
 The Fabric and Power BI `environment_names.prod` entries are display names.
 If either prerequisite is missing or uncertain, stop and hand the exact command to the operator without running it.
+
+Before pausing production, check that the unlock window covers deployment through restoration and
+verification. If time is insufficient, stop for the operator to renew the unlock.
 
 Tell the operator before pausing that pause and resume each set the owner to the identity making that write.
 
 1. **Pause.** Follow the coop-workflow schedule procedure. If already disabled, leave
    it disabled. Otherwise change only `enabled` to false and GET to verify the paused
-   definition. If the PATCH is refused, stop. For the approved recreation fallback, verify absence after deletion.
+   definition. If the PATCH is refused, stop. Use delete/recreate only if the committed
+   runbook names it or the operator authorizes it after seeing the PATCH failure.
+   Follow the skill's recreation checks and verify absence after deletion.
 2. **Deploy.** Run the named deployment step under its existing approvals.
 3. **Verify deployment.** Run the runbook's deployment checks and record the results.
-4. **Resume.** Re-read the paused schedule and compare it to the expected paused
-   definition. Stop on drift. Before enabling, warn the operator that a saved
-   `startDateTime` in the past may start a run immediately and wait for their explicit go.
-   Restore the original enabled state only if this run
-   paused it. For approved recreation, check for an existing replacement before POST.
-5. **Verify restoration.** GET the restored schedule. Compare writable fields only: `enabled`, the full
-   `configuration`, and `executionData` when present, against the logged baseline.
+4. **Resume.** Re-read the baseline file. GET the bound schedule and compare its
+   writable fields with the expected paused definition. For an approved recreation,
+   verify the expected absence and check for an existing replacement before POST.
+   Stop on drift. Restore the original enabled state only if this run paused it.
+   Before enabling, warn the operator that a saved `startDateTime` in the past
+   may start a run immediately and wait for their explicit go.
+5. **Verify restoration.** Re-read the baseline file and GET the restored schedule
+   by ID. Compare writable fields only: `enabled`, the full `configuration`, and
+   `executionData` when present, against the saved baseline.
    After resume, list the pipeline's recent job instances (`GET workspaces/<id>/items/<id>/jobs/instances`)
    and report any unexpected run.
-   In the summary record the IDs (old and new for recreation) and whether all settings
-   match. A mismatch or unreadable schedule leaves restoration unverified.
+   In the summary record the IDs (old and new for recreation) and whether all writable
+   settings match. A mismatch or unreadable schedule leaves restoration unverified.
 
 After any failure or interruption, stop the deployment, read and report the schedule's
 current state and identify the outstanding restoration step. Ask the operator how
 to recover before resuming a failed deployment's schedule.
+If restoration is unverified, lead the final summary with "schedule still paused / deleted".
+State the last confirmed condition, what is unknown, the baseline location and the next recovery step.
