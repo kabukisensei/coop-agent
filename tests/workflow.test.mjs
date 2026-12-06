@@ -202,7 +202,9 @@ const dev = flat(skill.split("## Dev lane (simple operations on dev)")[1]?.split
 for (const requirement of [
   /quick lane above for a small source edit/,
   /contract labels every target dev, including both databases .* every target the script uses/,
-  /one object, one script run, or one data move of up to three named tables/,
+  /only for live operations that edit no repository source/,
+  /If coop authors SQL, DAX or a model change, use the quick lane above for a small source edit that meets its conditions, or use the full sequence/,
+  /run one named script, create or alter one live dev object from the user's own script text, or move up to three named tables between dev databases in one data move/,
   /setup script for that same move .* all its effects serve that move/,
   /Independent operations need the full sequence/,
   /no client-facing, report or semantic-model change/,
@@ -210,8 +212,9 @@ for (const requirement of [
   /Read the target first.*Inspect the script and its effects before running it/,
   /`sql_impact` before a live object change and `data_doc` lineage when built docs exist/,
   /read both sides and establish the expected row-count change for each table/,
-  /Skip the separate PLAN and its approval turn, the step 7 rule-by-rule self-check and the separate `standards_check` request/,
-  /Back up each file before editing, keep secrets out .* every required approval/,
+  /Skip the separate PLAN approval turn and the step 7 rule-by-rule self-check/,
+  /A live-only run changes no file, so there is no `standards_check` request to skip/,
+  /Keep secrets out and use the usual governed write path with every required approval/,
   /Keep the configured task log/,
   /summary of what ran, what changed and anything not checked/,
   /compare the actual counts or before\/after numbers with the expected change for each table/,
@@ -263,13 +266,14 @@ for (const name of ["power-bi-report-authoring", "power-bi-report-review", "tabu
 }
 
 const toolsSource = readFileSync(join(ROOT, "extensions/coop-tools/index.ts"), "utf8");
-assert.match(agentDocs[0][1], /Outside the coop-workflow dev lane, before presenting SQL/);
+assert.match(agentDocs[0][1], /Before presenting authored SQL,/);
 const shortcuts = toolsSource.slice(toolsSource.indexOf("export const TASK_GUIDES"), toolsSource.indexOf("export function shouldOpenFirstRunMenu"));
 assert.doesNotMatch(shortcuts, /ask me (?:the|what|which)|Ask whether it's/i);
 assert.match(shortcuts, /In the full lane use \/spec-first and \/slice-next with plan approval/);
 
 const overview = flat(readFileSync(join(ROOT, "README.md"), "utf8")).split("Small edits keep the quick lane")[1] || "";
-assert.match(overview, /contract-labelled dev .* skips the separate plan turn, standards sweep and review request/);
+assert.match(overview, /live-only runs skip the PLAN approval turn and the rule-by-rule self-check/);
+assert.match(overview, /edit no file, so there is no `standards_check` request to skip/);
 assert.match(overview, /honors write approvals and reports counts/);
 assert.match(overview, /Production, test, unlabelled targets, a drop, rename or truncate, an unspecified delete, a client-facing or semantic-model change, wider scope or an unexpected result.*full checklist/);
 

@@ -664,10 +664,13 @@ command text and should not be shared as sanitized exports.
     configured daily log before the final response.
 11. Commit docs/logs/site **only with approval**; never commit source.
 
-Small edits keep the quick lane’s standards review. A named operation on
-contract-labelled dev (one object, one script, or one move of up to three named
-tables between dev databases) skips the separate plan turn, standards sweep and
-review request. Coop reads targets first, backs up edited files, protects secrets,
+Small edits keep the quick lane’s standards review. On contract-labelled dev, coop can run a
+named script, create or alter one live object from the user's own script text,
+or move up to three named tables between dev databases in one operation. These
+live-only runs skip the PLAN approval turn and the rule-by-rule self-check. They
+edit no file, so there is no `standards_check` request to skip. Authored SQL, DAX
+and model changes take the quick lane when eligible or the full sequence.
+Coop reads targets first, protects secrets,
 honors write approvals and reports counts for data moves. Production, test,
 unlabelled targets, a drop, rename or truncate, an unspecified delete, a
 client-facing or semantic-model change, wider scope or an unexpected result

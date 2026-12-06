@@ -2874,7 +2874,7 @@ export function buildStartMenu(): MenuItem[] {
       label: "🛠️  Fix or edit an object on dev, with approval",
       run: async (pi) => {
         pi.sendUserMessage(
-          "I want to fix or edit a SQL object, a DAX measure or a semantic model on the dev target. Use coop-workflow’s When to ask rule to settle the change and select the lane. In the full lane use /spec-first and /slice-next with plan approval and verification on dev. Honor every write approval.",
+          "I want to fix or edit a SQL object, a DAX measure or a semantic model on the dev target. Use coop-workflow’s When to ask rule to settle the change. For authored SQL, DAX or model changes, use the quick lane if eligible or the full lane. In the full lane use /spec-first and /slice-next with plan approval and verification on dev. Honor every write approval.",
         );
       },
     },

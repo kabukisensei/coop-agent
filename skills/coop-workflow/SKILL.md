@@ -67,13 +67,15 @@ production approvals, and desk-only production approvals never change.
 
 ## Dev lane (simple operations on dev)
 
-Use this lane for a named dev operation. Use the quick lane above for a small
-source edit. Check the whole request against these conditions before the first write.
+Use this lane only for live operations that edit no repository source. If coop
+authors SQL, DAX or a model change, use the quick lane above for a small source
+edit that meets its conditions, or use the full sequence. Check the whole request against these conditions before the first write.
 
 - The project contract labels every target dev, including both databases in a
   move and every target the script uses.
-- The user names one object, one script run, or one data move of up to three
-  named tables between dev databases. A named setup script for that same move
+- The user asks to run one named script, create or alter one live dev object
+  from the user's own script text, or move up to three named tables between dev
+  databases in one data move. A named setup script for that same move
   fits only if all its effects serve that move. Independent operations need the
   full sequence.
 - The work has no client-facing, report or semantic-model change. A delete must
@@ -85,10 +87,9 @@ Keep step 3's lineage and source-control rules, including `sql_impact` before
 a live object change and `data_doc` lineage when built docs exist. For a move,
 read both sides and establish the expected row-count change for each table.
 
-Skip the separate PLAN and its approval turn, the step 7 rule-by-rule self-check
-and the separate `standards_check` request. Apply the standards while writing.
-Back up each file before editing, keep secrets out and use the usual governed
-write path with every required approval. Keep the configured task log.
+Skip the separate PLAN approval turn and the step 7 rule-by-rule self-check.
+A live-only run changes no file, so there is no `standards_check` request to skip.
+Keep secrets out and use the usual governed write path with every required approval. Keep the configured task log.
 
 **Exits.** Stop and use the full sequence for production, test or an unlabelled
 target, any drop, rename or truncate (even when explicitly requested), an
@@ -164,9 +165,9 @@ partial, or connected project without requiring the user to edit YAML.
    environment) and report drift. Use **Microsoft Learn** for current Microsoft docs.
 4. **Plan the first slice + get approval.** For multi-step work, write a short PLAN
    for the first vertical slice (what, why, failing check before, passing check after,
-   blast radius, rollback). Outside the quick lane and the dev lane, write a short
+   blast radius, rollback). Outside the quick lane, write a short
    PLAN even for one edit. **Do not edit anything until the user approves the slice
-   or plan** (the quick lane and the dev lane above are the only exceptions). That approval
+   or plan** (the quick lane above is the only file-edit exception). That approval
    covers the complete stated slice; do not seek approval again at its internal steps.
 5. **Back up.** Copy every file you will change to this client's backups folder
    before you touch it: `COOP_BACKUP_DIR` (the launcher sets it to

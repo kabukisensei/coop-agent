@@ -6,9 +6,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
-- A named operation on contract-labelled dev can skip the separate plan turn,
-  standards sweep and review request. Every write keeps its approvals. Moves
-  cover up to three named tables and report counts. Any drop, rename, truncate,
+- On contract-labelled dev, run a named script, create or alter one live object
+  from the user's own script text, or move up to three named tables between dev
+  databases. These live-only operations skip the PLAN approval turn and the
+  standards self-check. They edit no file, so there is no `standards_check`
+  request to skip. Authored SQL, DAX and model changes use the quick lane when
+  eligible or the full sequence. Every write keeps its approvals. Moves report counts. Any drop, rename, truncate,
   wider scope or unexpected result returns to the full checklist.
 - Workflow prompts use answers already in the conversation, project or repo.
   Coop records obvious defaults in its summary and asks about conflicts,
