@@ -195,4 +195,101 @@ const stalePaths = policyPaths.filter((path) => {
 });
 assert.deepEqual(stalePaths, [], "policy text must agree with the live-read and requested-lineage rules");
 
+// Dev lane (simple operations on dev): a sibling of the quick lane. Its conditions,
+// what it skips and keeps, its summary and every exit are pinned, and the full
+// sequence it falls back to is still whole.
+const flatSkill = skill.replace(/\s+/g, " ");
+const section = (from, to) => {
+  const start = flatSkill.indexOf(from);
+  const end = flatSkill.indexOf(to, start + 1);
+  assert.ok(start >= 0 && end > start, `skill has the section ${from} before ${to}`);
+  return flatSkill.slice(start, end);
+};
+const devLane = section("## Dev lane (simple operations on dev)", "## When to ask");
+assert.ok(flatSkill.indexOf("## Quick lane (small tasks)") < flatSkill.indexOf("## Dev lane (simple operations on dev)"), "the dev lane follows the quick lane");
+assert.ok(flatSkill.indexOf("## Dev lane (simple operations on dev)") < flatSkill.indexOf("## The default sequence"), "the dev lane sits before the default sequence it falls back to");
+assert.match(devLane, /Use the dev lane when \*\*all\*\* of these hold/, "every dev lane condition must hold");
+for (const [condition, why] of [
+  [/\*\*Dev only\.\*\* Every target is the project contract's dev environment/, "the target is the contract's dev environment"],
+  [/Never test, never production, never a target the contract does not label dev/, "test, production and an unlabelled target are out"],
+  [/one object, or one script run, or one data move between dev databases of at most a few tables the user named/, "one object, one script run or one data move of a few named tables"],
+  [/two or three such pieces in order \(run the script, then move the data\) is done in that order, each piece inside these limits/, "a request may chain named pieces, each inside the limits"],
+  [/\*\*Nothing dropped or renamed\*\*, and nothing truncated or deleted beyond what the user's sentence names exactly/, "nothing dropped or renamed; no truncate or delete the request did not name"],
+  [/\*\*Nothing client-facing:\*\* no semantic-model or report change/, "no client-facing or semantic-model change"],
+  [/\*\*The request names the work\.\*\*/, "the request already names the work"],
+]) assert.match(devLane, condition, `dev lane condition: ${why}`);
+for (const [skipped, why] of [
+  [/\*\*Skip:\*\* the PLAN and its approval turn \(step 4\)/, "the PLAN and approval turn"],
+  [/the step 7 rule-by-rule self-check sweep/, "the self-check sweep"],
+  [/`standards_check` \(no second model request\)/, "the review-model pass"],
+  [/do not ask "shall I proceed\?"/, "no proceed question"],
+]) assert.match(devLane, skipped, `the dev lane skips ${why}`);
+for (const [kept, why] of [
+  [/\*\*Keep:\*\* read the target first/, "the read of the target"],
+  [/`sql_impact` before a live SQL object/, "the lineage gate"],
+  [/the backup of every file you edit/, "the backup"],
+  [/secrets out of the output/, "secrets handling"],
+  [/the log when the contract requires it/, "the required log"],
+  [/The guardrails ask where they ask today: each live write shows its statement, and that prompt is the one approval/, "every guardrail prompt"],
+  [/no approval prompt is skipped/, "the guardrails as a whole"],
+]) assert.match(devLane, kept, `the dev lane keeps ${why}`);
+assert.match(devLane, /\*\*End with a short summary:\*\* what ran, what changed, the row counts or a before\/after number when data moved/, "the dev lane ends with a short summary with the row counts");
+assert.match(devLane, /anything NOT checked/, "the dev lane summary says what was not checked");
+const devExits = devLane.slice(devLane.indexOf("**Exits.**"));
+assert.match(devExits, /^\*\*Exits\.\*\* Stop the lane, say why, and continue with the default sequence below/, "a dev lane exit goes back to the default sequence");
+for (const [exit, why] of [
+  [/the target is production, test or not labelled dev/, "production (and test, and an unlabelled target)"],
+  [/a drop or a rename, even one the request names/, "drop and rename"],
+  [/a truncate or delete the request did not name exactly/, "truncate (and delete)"],
+  [/more than the stated scope \(another object or script, more tables, a model or report change\)/, "scope"],
+  [/a surprise \(an error, an unexpected row count, a result you did not predict\)/, "surprise"],
+]) assert.match(devExits, exit, `dev lane exit: ${why}`);
+// The full sequence the exits fall back to: every step, the approval wording and the quick lane conditions.
+const fullSequence = section("## The default sequence", "## Slice by default");
+for (const step of [
+  "1. **Read context.**", "2. **Locate + scope.**", "3. **Read the target + lineage.**",
+  "4. **Plan the first slice + get approval.**", "5. **Back up.**", "6. **Smallest safe edit.**",
+  "7. **Self-check.**", "8. **Diff + summarize.**", "9. **Document.**", "10. **Log.**", "11. **Commit policy.**",
+]) assert.ok(fullSequence.includes(step), `the default sequence still has step ${step}`);
+assert.match(fullSequence, /\*\*Do not edit anything until the user approves the slice or plan\*\* \(the quick lane and the dev lane above are the only exceptions\)/, "plan approval holds outside the two lanes");
+assert.match(fullSequence, /Outside the quick lane and the dev lane, write a short PLAN even for one edit/, "one edit outside the lanes still gets a PLAN");
+assert.match(fullSequence, /Then call `standards_check` once with the files you changed/, "the default sequence keeps the fresh standards check");
+assert.match(flatSkill, /one file or object; a small change \(about 20 changed lines or fewer\); nothing dropped, renamed or retyped that another object uses \(`sql_impact` or lineage says so\); no new object; not production; no destructive statement/, "the quick lane conditions are unchanged");
+assert.match(flatSkill, /\*\*Keep:\*\* the lineage lookup .* the step 7 self-check and `standards_check`, the diff, and the log when the contract requires it/, "the quick lane still keeps the self-check and standards_check");
+assert.match(guardrails, /Get explicit approval of a short plan \*\*before\*\* touching a file; for a small change the user asked for \(the coop-workflow quick lane or dev lane\) the request or the write prompt is the approval/, "guardrails name the dev lane beside the quick lane and keep plan-before-edit");
+assert.match(guardrails, /Production changes only with your go-ahead/, "guardrails keep the production rule");
+
+// When to ask: proceed on a stated or obvious default; ask only for the three reasons.
+const whenToAsk = section("## When to ask", "## Before you start");
+assert.match(whenToAsk, /proceed on a stated or obvious default .* and record the assumption in the final summary/, "proceed on a default and record the assumption");
+assert.match(whenToAsk, /\*\*a conflict\*\* between the request and the project contract or the guardrails/, "ask for a conflict with the contract or guardrails");
+assert.match(whenToAsk, /\*\*an ambiguity that changes behavior or safety\*\*/, "ask for an ambiguity that changes behavior or safety");
+assert.match(whenToAsk, /\*\*an owner decision:\*\* production, credentials, client data, a new tool or permission/, "ask for an owner decision");
+assert.match(whenToAsk, /Never ask a question the project file, the repo or the conversation already answers/, "never ask what is already answered");
+assert.match(whenToAsk, /Never ask "should I proceed\?" after the user's instruction names the work/, "never ask to proceed after a clear instruction");
+assert.match(whenToAsk, /the guardrail prompts are not such questions: they stay where they are/, "the rule leaves approval steps and guardrail prompts alone");
+assert.ok(!skill.includes("When uncertain, **stop and ask.**"), "the skill no longer says to stop and ask whenever uncertain");
+assert.match(flatSkill, /When one of the reasons in "When to ask" above applies, \*\*stop and ask\.\*\*/, "the skill still stops and asks for the three reasons");
+assert.ok(!guardrails.includes("When in doubt, stop and ask."), "the guardrail text no longer says to ask whenever in doubt");
+assert.ok(guardrails.includes("Ask only when a doubt changes behavior or safety."), "the guardrail text asks only when a doubt changes behavior or safety");
+const promptText = (name) => readFileSync(join(ROOT, "prompts", `${name}.md`), "utf8").replace(/\s+/g, " ");
+for (const name of ["new-fact", "new-dimension", "new-load", "dax-measure", "model-table", "clean-model", "clean-unused"]) {
+  assert.match(promptText(name), /Skip whatever my message or the (?:project file|repository) already answers|unless my message (?:or the repository )?already says/, `/${name} does not ask what the message already answers`);
+}
+assert.match(promptText("clean-unused"), /The environment is the project file's default dev target: do not ask for it/, "/clean-unused takes the contract's default dev target");
+assert.match(promptText("annotate"), /apply them without asking again; otherwise present a PLAN of the edits and get approval before writing/, "/annotate applies quick-lane annotations without a second approval and plans the rest");
+assert.doesNotMatch(promptText("fabric-architecture-review"), /confirm which environment/, "/fabric-architecture-review does not ask which environment the contract names");
+assert.match(promptText("fabric-architecture-review"), /ask only when the contract does not say/, "/fabric-architecture-review asks only when the contract is silent");
+for (const name of ["power-bi-report-authoring", "power-bi-report-review", "tabular-editor-bpa"]) {
+  const body = readFileSync(join(ROOT, "skills", name, "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  assert.match(body, /ask only for what it leaves open/, `${name} takes its scope from the request before asking`);
+  assert.doesNotMatch(body, /\*\*Scope\.\*\* Confirm /, `${name} does not confirm a scope the request names`);
+}
+
+// The README says once, for users, what the short lanes skip and what never skips.
+const readme = readFileSync(join(ROOT, "README.md"), "utf8").replace(/\s+/g, " ");
+assert.match(readme, /\*\*Shorter lanes for simple work\.\*\*/, "README describes the short lanes");
+assert.match(readme, /takes the \*dev lane\*: no plan-and-approve turn, no standards sweep and no separate `standards_check` request/, "README says what the dev lane skips");
+assert.match(readme, /\*\*What never skips:\*\* every approval prompt .* the full checklist for production, test, any drop or rename, work beyond what you named, or a surprise/, "README says what never skips");
+
 console.log("✓ workflow slice tests passed");
