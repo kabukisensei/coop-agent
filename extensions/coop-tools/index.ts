@@ -109,6 +109,7 @@ import {
   SQL_TARGETS_HELP,
   TABLE_MAPPING_RULES,
   WAREHOUSE_MANAGER_ENVIRONMENTS,
+  WAREHOUSE_MANAGER_HELP,
   WAREHOUSE_MANAGER_PLATFORMS,
   applyProjectWizardSettings,
   badSchemaNames,
@@ -2337,7 +2338,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
   // a No leaves an existing block exactly as the file has it.
   const wm = settings as Record<string, unknown>;
   const hadBlock = Boolean(settings.warehouseManagerEnabled);
-  if (want("manager")) settings.warehouseManagerEnabled = await askConfirm(ctx, "Schema Manager", `Does this client add source columns to Silver through a Schema Manager (generated Bronze views, one pipeline that regenerates a Silver table and one that reloads it)? The add-silver-columns skill reads these answers.${hadBlock ? " The file already has a warehouse_manager block: Yes edits it, No leaves it as it is." : " Blanks are fine: coop discovers what it can read-only and asks before any write."}`);
+  if (want("manager")) settings.warehouseManagerEnabled = await askConfirm(ctx, "Schema Manager", `Does this client add source columns to Silver through a Schema Manager (generated Bronze views, one pipeline that regenerates a Silver table and one that reloads it)? The add-silver-columns skill reads these answers. ${WAREHOUSE_MANAGER_HELP}${hadBlock ? " The file already has a warehouse_manager block: Yes edits it, No leaves it as it is." : " Blanks are fine: coop discovers what it can read-only and asks before any write."}`);
   if (want("manager") && settings.warehouseManagerEnabled) {
     const platform = await askChoice(ctx, "Schema Manager: where do its pipelines run?", `Schema Manager platform: ${WAREHOUSE_MANAGER_PLATFORMS.join(" (Fabric pipelines) or ")} (Azure Data Factory)`,
       [["fabric", "Fabric pipelines"], ["adf", "Azure Data Factory"]], settings.warehouseManagerPlatform || "fabric");

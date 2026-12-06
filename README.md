@@ -1009,6 +1009,16 @@ table at a time and verifies each one (columns, original column types, indexes, 
 counts against Bronze) before the next; it stops on any drift or failure and never
 runs parent pipelines or refreshes Gold objects and models.
 
+**Where is the Data Warehouse Manager in the project file?** It is this Schema
+Manager: the `warehouse_manager` block, a section of its own. It is not part of
+`sql_targets` and does not depend on the SQL target kind, so it is not "only for
+Azure SQL": `/setup-project` (the "Schema Manager" part) and the Project pane (the
+"Schema Manager" section) ask for it for every client, an Azure SQL client and a
+Fabric client alike, and the block's own `platform` field says where the pipelines
+run (`fabric` for Fabric pipelines, `adf` for Azure Data Factory). A client without
+a Schema Manager answers No and the file has no such block. `coop doctor` has no
+row for it.
+
 The client's setup lives in the optional `warehouse_manager` block of
 `.coop/project.yml` (see `.coop/project.example.yml`): the Bronze database and view
 schemas, the Silver database, the regenerate and reload pipelines with their

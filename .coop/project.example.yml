@@ -160,7 +160,13 @@ sql_targets:
 #   rebuild_tables_in: [dim, fact]     # changed tables there: DROP + CREATE, empty
 #   destructive: runnable              # or commented: DROPs written commented out
 
-# --- Schema Manager: add source columns to Silver (optional) -----------------
+# --- Schema Manager, also called the Data Warehouse Manager (optional) ------
+# Its own section: it does NOT depend on the SQL target kind above. Add it for a
+# client whose Silver tables are generated and loaded by a Schema Manager, on
+# Azure SQL or on Fabric; `platform` below says where its pipelines run (Fabric
+# pipelines or Azure Data Factory). A client without one leaves the block out.
+# /setup-project and the Project pane ask for it as "Schema Manager".
+# What it does: add source columns to Silver.
 # The add-silver-columns skill reads this block to add source columns that are not
 # yet in Silver: it uncomments them in the generated Bronze view, runs the pipeline
 # that regenerates the Silver table, then the one that fully reloads it, one table at

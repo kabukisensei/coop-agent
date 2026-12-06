@@ -405,6 +405,7 @@ export function mountProject(box, options, { coop, newSession }) {
         toggle("tabularEditorEnabled", "Use the Tabular Editor CLI for semantic-model BPA reviews", (on) => { teBox.hidden = !on; }),
         teBox),
       section("Schema Manager", sectionStatus.schemaManager,
+        data.warehouseManagerHelp ? el("p", { class: "hint", text: data.warehouseManagerHelp }) : null,
         toggle("warehouseManagerEnabled", "This client adds source columns to Silver through a Schema Manager (the add-silver-columns skill reads this)", (on) => { wmBox.hidden = !on; }),
         el("p", { class: "hint", text: data.settings.warehouseManagerEnabled ? "The file has a warehouse_manager block: switched off, it stays as it is." : "Blanks are fine: coop discovers what it can read-only and asks before any write." }),
         wmBox),

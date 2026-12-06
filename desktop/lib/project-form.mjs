@@ -20,6 +20,7 @@ import {
   TABLE_MAPPING_RULES,
   WAREHOUSE_MANAGER_ENVIRONMENTS,
   WAREHOUSE_MANAGER_FIELDS,
+  WAREHOUSE_MANAGER_HELP,
   WAREHOUSE_MANAGER_PLATFORMS,
   projectYamlMapping,
   SQL_TARGET_DISCOVERED_KINDS,
@@ -158,6 +159,8 @@ export function loadProject(cwd, { env } = {}) {
     targetsHelp: { ...SQL_TARGETS_HELP },
     warehouseManagerPlatforms: [...WAREHOUSE_MANAGER_PLATFORMS],
     warehouseManagerEnvironments: WAREHOUSE_MANAGER_ENVIRONMENTS.map((e) => ({ ...e })),
+    // When the Schema Manager part applies (the terminal wizard says the same).
+    warehouseManagerHelp: WAREHOUSE_MANAGER_HELP,
     token: hash(original),
   };
 }

@@ -16,6 +16,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   next to the keys, `/setup-project` and the Project pane print it where they
   ask about SQL targets, and `coop doctor` ends each named set's row with the
   name to use. No key was renamed and nothing resolves differently.
+- **The Data Warehouse Manager section is easier to find.** In the project file
+  it is the Schema Manager, the `warehouse_manager` block, and it was not clear
+  whether it only applied to Azure SQL. It is a section of its own and does not
+  depend on the SQL target kind: an Azure SQL client and a Fabric client both
+  answer it, and its own `platform` setting says where its pipelines run (Fabric
+  pipelines or Azure Data Factory). The example project file, the README,
+  the `/setup-project` question and the Project pane now say so. Nothing about
+  the section itself changed.
 
 ## [0.46.3] — 2026-12-05
 

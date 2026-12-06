@@ -7,11 +7,21 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const tmp = mkdtempSync(join(tmpdir(), "coop-config-clarity-"));
+// A home of this test's own, whoever runs the file: the wizard's backup of an
+// edited project file goes under the home folder, never the caller's real one.
+mkdirSync(join(tmp, "home"), { recursive: true });
+process.env.HOME = join(tmp, "home");
+process.env.USERPROFILE = join(tmp, "home");
+for (const name of ["COOP_DIR", "COOP_AGENT_DIR", "PI_CODING_AGENT_DIR", "COOP_PROJECT_YML"]) delete process.env[name];
 const lib = await import("../lib/project-contract.mjs");
 const { loadProject } = await import("../desktop/lib/project-form.mjs");
+const dist = process.env.COOP_TEST_DIST;
+assert.ok(dist, "COOP_TEST_DIST names the folder with the bundled coop-tools.mjs (tests/run.sh sets it)");
+const { runProjectWizard } = await import(pathToFileURL(`${dist}/coop-tools.mjs`).href);
 
 let n = 0;
 const t = async (name, fn) => {
@@ -20,7 +30,6 @@ const t = async (name, fn) => {
   console.log(`  ✓ ${name}`);
 };
 
-const tmp = mkdtempSync(join(tmpdir(), "coop-config-clarity-"));
 const PYTHON = ["python3", "python"].find((bin) => spawnSync(bin, ["--version"]).status === 0);
 assert.ok(PYTHON, "python3 is needed for the sql_targets reader");
 const example = readFileSync(join(ROOT, ".coop", "project.example.yml"), "utf8").replace(/\r\n/g, "\n");
@@ -128,6 +137,69 @@ try {
     const rows = sqlTargets(path, "doctor-lines").split("\n").filter(Boolean).map((line) => line.split("\t"));
     assert.ok(rows.some((r) => r[0] === "ok" && r[1].startsWith("sql_targets.named.reporting.dev: ") && r[1].endsWith("(named set: use it as dev@reporting)")), JSON.stringify(rows));
     assert.ok(rows.some((r) => r[0] === "ok" && r[1].startsWith("sql_targets.dev (default): ") && !r[1].includes("named set")), "a main entry's row is unchanged");
+  });
+
+  await t("Schema Manager (warehouse_manager): its own part of the file, asked and written whatever the SQL target kind", async () => {
+    const help = lib.WAREHOUSE_MANAGER_HELP;
+    assert.match(help, /Schema Manager \(some call it the Data Warehouse Manager\)/);
+    assert.match(help, /its own optional part of the project file, warehouse_manager/);
+    assert.match(help, /does not depend on the SQL target kind/);
+    const base = "profile:\n  organization: 'Cooptimize'\n  client: 'Contoso'\n  default_branch: 'main'\nrepositories:\n  app:\n    description: 'App'\n    role: 'generic'\n    local_path: '.'\n    remote_name: 'origin'\n    default_branch: 'main'\n";
+    const WS = "11111111-1111-1111-1111-111111111111";
+    const ITEM = "22222222-2222-2222-2222-222222222222";
+    const byKind = {
+      azure_sql: `sql_targets:\n  default_environment: dev\n  dev:\n    kind: azure_sql\n    server: 'contoso-dev.database.windows.net'\n    database: 'ContosoDW'\n`,
+      fabric_warehouse: `sql_targets:\n  default_environment: dev\n  dev:\n    kind: fabric_warehouse\n    workspace_id: '${WS}'\n    item_id: '${ITEM}'\n    database: 'Contoso_DW'\n`,
+      "": "",
+    };
+    for (const [kind, targets] of Object.entries(byKind)) {
+      const label = kind || "no SQL target";
+      const original = base + targets;
+      // The shared reader and writer (the Project pane's path): no kind switches the part off or flags it.
+      const settings = lib.parseProjectWizardSettings(original, "/work");
+      assert.equal(settings.sqlTargetKind, kind, label);
+      assert.equal(settings.warehouseManagerEnabled, false, `${label}: no block yet`);
+      for (const platform of lib.WAREHOUSE_MANAGER_PLATFORMS) {
+        const wanted = { ...settings, warehouseManagerEnabled: true, warehouseManagerPlatform: platform, warehouseManagerSilverDatabase: "ContosoSilver" };
+        assert.deepEqual(lib.projectSettingsProblems(wanted), [], `${label} + ${platform}: nothing to fix`);
+        const saved = lib.applyProjectWizardSettings(original, wanted);
+        assert.equal(lib.projectYamlScalar(saved, ["warehouse_manager", "platform"]), platform, `${label} + ${platform}: the block is written`);
+        assert.equal(lib.projectYamlScalar(saved, ["sql_targets", "dev", "kind"]), kind, `${label}: the SQL target is as it was`);
+      }
+      // The terminal wizard: the Schema Manager part asks its question for this kind too, and says when it applies.
+      const root = join(tmp, `wizard-${kind || "none"}`);
+      mkdirSync(join(root, ".git"), { recursive: true });
+      const contract = projectFile(`wizard-${kind || "none"}`, original);
+      const asked = { confirm: [], notes: [] };
+      const ctx = {
+        cwd: root, hasUI: true, mode: "tui",
+        ui: {
+          input: async (_label, def) => def,
+          confirm: async (title, message) => { asked.confirm.push([title, String(message || "")]); return title !== "Share with the team"; },
+          select: async (question, options) => (question === "What do you want to change?" ? "Schema Manager" : options[0]),
+          notify: (message) => asked.notes.push(String(message)),
+        },
+      };
+      assert.equal(await runProjectWizard({}, ctx), true, `${label}: ${asked.notes.join("\n")}`);
+      const question = asked.confirm.find(([title]) => title === "Schema Manager");
+      assert.ok(question, `${label}: the Schema Manager question is asked`);
+      assert.ok(question[1].includes(help), `${label}: the question says when the part applies`);
+      const written = readFileSync(contract, "utf8");
+      assert.equal(lib.projectYamlScalar(written, ["warehouse_manager", "platform"]), "fabric", `${label}: the wizard wrote the block`);
+      assert.equal(lib.projectYamlScalar(written, ["sql_targets", "dev", "kind"]), kind, `${label}: the SQL target is as it was`);
+      // The Project pane gets the same sentence, and shows it in its Schema Manager part.
+      assert.equal(loadProject(root, { env: process.env }).warehouseManagerHelp, help);
+    }
+    const pane = readFileSync(join(ROOT, "desktop", "renderer", "pane-project.mjs"), "utf8");
+    assert.match(pane, /section\("Schema Manager", sectionStatus\.schemaManager,\s*\n\s*data\.warehouseManagerHelp \?/, "the Schema Manager part opens with the sentence");
+    // The example file and the README give the same answer next to the block.
+    const block = example.slice(example.indexOf("# --- Schema Manager"), example.indexOf("# warehouse_manager:"));
+    assert.match(block, /also called the Data Warehouse Manager \(optional\)/);
+    assert.match(block, /does NOT depend on the SQL target kind/);
+    assert.match(block, /on\s*\n?#? ?Azure SQL or on Fabric/);
+    assert.match(block, /A client without one leaves the block out/);
+    assert.match(readme, /\*\*Where is the Data Warehouse Manager in the project file\?\*\* It is this Schema\s+Manager: the `warehouse_manager` block, a section of its own/);
+    assert.match(readme, /does not depend on the SQL target kind, so it is not "only for\s+Azure SQL"/);
   });
 } finally {
   rmSync(tmp, { recursive: true, force: true });
