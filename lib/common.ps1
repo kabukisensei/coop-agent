@@ -4130,9 +4130,8 @@ function Sync-CoopExtensionFleet {
 #
 # Cached: a verified check stamps the tenant id into <agent-dir>/.az-ok. Tokens
 # live ~60 minutes and `az` cold-starts in ~1-3s, so within 30 minutes of a
-# success for the SAME tenant no az call is made. A failed check (or a stale,
-# missing or mismatched marker) re-checks; marker I/O is best-effort and never
-# fails the launch.
+# success for the SAME tenant no az call is made. Failures have a separate
+# ten-minute retry window, invalidated by onboarding or changed CLI login state.
 
 # Resolve the client Azure tenant. The chain and its
 # rules live in one place, `lib/warehouse_mcp.py tenant`. Returns
@@ -4398,6 +4397,23 @@ function Get-CoopAzFailureText {
   return $text
 }
 
+# Only file metadata goes into the failure marker. An external az login rewrites
+# its account profile; CLI credential caches can also change independently.
+function Get-CoopAzFailureKey([string]$Tenant, [bool]$CanLogin) {
+  try {
+    $dir = if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }
+    $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dir)
+    $parts = @($Tenant, $CanLogin, (Get-CoopClientPlatform), $dir)
+    foreach ($name in @('azureProfile.json', 'msal_token_cache.bin', 'msal_token_cache.json', 'service_principal_entries.bin', 'service_principal_entries.json', 'accessTokens.json', 'config', 'clouds.config')) {
+      try {
+        $file = Get-Item -LiteralPath (Join-Path $dir $name) -Force -ErrorAction Stop
+        $parts += "$($file.LastWriteTimeUtc.Ticks)/$($file.Length)"
+      } catch [System.Management.Automation.ItemNotFoundException] { $parts += '-' }
+    }
+    return ($parts -join "`n")
+  } catch { return '' }
+}
+
 function Invoke-CoopAzPreflight {
   if ($env:COOP_SKIP_AZ -eq '1') { return }
   if (-not (Test-Have 'az')) { return }
@@ -4417,11 +4433,22 @@ function Invoke-CoopAzPreflight {
     try { $cached = ([System.IO.File]::ReadAllText($marker)).Trim() } catch { }
     if ($cached -ceq $tenant) { return }
   }
-  $rc = Get-CoopAzTokenRc -Tenant $tenant
+  $failure = Join-Path $agentDir '.az-fail'
   $tried = $false
   $interactive = $false
   try { $interactive = (-not [Console]::IsInputRedirected) -and (-not [Console]::IsErrorRedirected) } catch { }
-  if ($rc -eq 1 -and ($interactive -or $env:COOP_ASSUME_YES -eq '1')) {
+  $canLogin = $interactive -or $env:COOP_ASSUME_YES -eq '1'
+  $key = Get-CoopAzFailureKey $tenant $canLogin
+  try {
+    $last = Get-Item -LiteralPath $failure -Force -ErrorAction Stop
+    $age = ([datetime]::UtcNow - $last.LastWriteTimeUtc).TotalMinutes
+    if ($key -and $age -ge 0 -and $age -lt 10 -and [IO.File]::ReadAllText($failure) -ceq $key) {
+      Coop-Info "Last Azure check failed for tenant $tenant. Run coop onboard to retry now."
+      return
+    }
+  } catch { }
+  $rc = Get-CoopAzTokenRc -Tenant $tenant
+  if ($rc -eq 1 -and $canLogin) {
     $tried = $true
     Coop-Info "Opening Azure sign-in for tenant $tenant..."
     $login = Invoke-CoopAz -Seconds 300 -AzArgs @('login', '--tenant', $tenant, '--allow-no-subscriptions', '--output', 'none')
@@ -4433,12 +4460,21 @@ function Invoke-CoopAzPreflight {
   if ($rc -eq 0) {
     try {
       New-Item -ItemType Directory -Force -Path $agentDir -ErrorAction SilentlyContinue | Out-Null
+      Remove-Item -LiteralPath $failure -Force -ErrorAction SilentlyContinue
       [System.IO.File]::WriteAllText($marker, $tenant)
     } catch { }
     if ($tried) { Coop-Ok "Signed in to Azure for tenant $tenant." }
     return
   }
   Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+  # Keep the snapshot from before the probe. A login during the probe must
+  # invalidate this failure just as one after it would.
+  if ($key) {
+    try {
+      [void][IO.Directory]::CreateDirectory($agentDir)
+      [IO.File]::WriteAllText($failure, $key)
+    } catch { }
+  }
   if ($tried) {
     Coop-Warn "Azure sign-in for tenant $tenant is not verified; continuing." (Get-CoopAzLoginHint $tenant)
   } elseif ($rc -eq 124) {

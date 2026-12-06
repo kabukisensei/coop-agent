@@ -62,7 +62,12 @@ try {
   $resolvedAz = (Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   if ($resolvedAz -ne $azPath) { throw "fixture must resolve the fake az (got $resolvedAz)" }
 
+  $failMarker = Join-Path $agent '.az-fail'
+  $saved['AZURE_CONFIG_DIR'] = $env:AZURE_CONFIG_DIR
+  $env:AZURE_CONFIG_DIR = Join-Path $t 'cli-profile'
+  New-Item -ItemType Directory -Path $env:AZURE_CONFIG_DIR | Out-Null
   function Reset-Az([string[]]$Tokens = @()) {
+    Remove-Item -LiteralPath $failMarker -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $state | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $state 'argv.log'), '')
@@ -147,6 +152,27 @@ try {
   elseif ((Get-WarnCount $r.Out) -ne 1 -or -not $r.Out.Contains("not signed in to tenant $T2") -or -not $r.Out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'non-interactive: one line naming az login expected' $r.Out }
   elseif ($r.Out.Contains('[y/N]') -or $r.Out.Contains('refusing')) { Ko 'no prompt and no refusal expected' $r.Out }
   else { Ok 'signed out, non-interactive: one probe, no sign-in, one line naming az login' }
+
+  $repeat = Invoke-PreflightRedirected
+  if ((Get-Probes) -ne 1 -or -not (Test-Path -LiteralPath $failMarker)) { Ko 'an unchanged failed check should start no az process' }
+  if (Test-Path -LiteralPath $failMarker) { [IO.File]::SetLastWriteTimeUtc($failMarker, [datetime]::UtcNow.AddMinutes(-11)) }
+  $retry = Invoke-PreflightRedirected
+  if ((Get-Probes) -ne 2 -or $retry.Out -ne $r.Out) { Ko 'a stale failure should re-probe and print the original hint' }
+  Set-Project $T1
+  $null = Invoke-PreflightRedirected
+  if ((Get-Probes) -ne 3) { Ko 'another tenant should re-probe immediately' }
+  & $azPath login --tenant $T1 --allow-no-subscriptions --output none
+  # The CLI rewrites its account profile when an external login completes.
+  [IO.File]::WriteAllText((Join-Path $env:AZURE_CONFIG_DIR 'azureProfile.json'), '{}')
+  $null = Invoke-PreflightRedirected
+  if ((Get-Probes) -ne 5 -or (Test-Path -LiteralPath $failMarker) -or -not (Test-Path -LiteralPath $marker)) { Ko 'an external login should immediately verify both tokens and clear the failure' }
+  Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+  Set-Project $T2
+  $null = Invoke-PreflightRedirected
+  & $psExe -NoProfile -File (Join-Path $root 'bin\coop.ps1') onboard --help *> $null
+  if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $failMarker)) { Ko 'explicit onboarding should clear the cached failure' }
+  $null = Invoke-PreflightRedirected
+  if ((Get-Probes) -ne 7) { Ko 'launch after onboarding must re-probe' }
 
   # 7. Fabric token missing (Power BI present): one automatic sign-in.
   Reset-Az @("$T2 $Pbi")

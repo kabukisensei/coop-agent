@@ -109,6 +109,7 @@ function Invoke-CoopOnboard {
   param([string[]]$Rest)
   $py = Get-CoopPython
   if (-not $py) { Coop-Die 'python3 is required for coop onboard' }
+  Remove-Item -LiteralPath (Join-Path (Get-CoopEffectiveAgentDir) '.az-fail') -Force -ErrorAction SilentlyContinue
   & $py (Join-Path $script:CoopRoot 'scripts\onboard.py') onboard @Rest
   exit $LASTEXITCODE
 }

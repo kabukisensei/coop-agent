@@ -5,6 +5,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- Reopening Coop after a failed Azure check skips repeat sign-in attempts for ten minutes. Signing in or running `coop onboard` lets Coop check again immediately.
+
 ## [0.46.3] — 2026-12-05
 
 ### Changed
