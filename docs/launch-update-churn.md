@@ -17,3 +17,20 @@ Source locations in this section refer to v0.46.3. The timings are from the term
 The first window resolves the project once. A new tab reads the current project description, which can change while the first tab is open (desktop/main.mjs:326,390 and desktop/lib/projects.mjs:59). Renderer boot awaits the ready IPC response, paints the welcome state, refreshes the conversation and then focuses the prompt (desktop/renderer/app.mjs:1685). Session arbitration protects saved conversations. There is no second update check, Azure preflight or terminal login to remove from this path.
 
 Record cold and warm launches separately for a current install, a pending update, and the first launch after installation. Record shortcut click, task start/download/install completion, PowerShell account setup, shared checks, Warehouse token mint, Electron handoff, first paint, Pi start, first state reply and prompt focus. Repeat the last four timestamps for a new tab and a resumed conversation in the same window. Use launch timings, the machine update log, the account launch log and Electron tracing. Compare the first window with a second tab before changing the ordering of setup or session ownership. A shortcut during installation polls every two seconds and stops waiting after 90 minutes (desktop/lib/bootstrap.mjs:225).
+
+## Release cadence
+
+Eight changelog releases have tags in the ten calendar days ending December 6, 2026 (November 27 through December 6 inclusive). The v0.46.3 changelog entry is dated December 5 and its tag is dated December 6 UTC. For each eligible machine update, the workflow publishes a full Windows x64 installer and an acceptance report (.github/workflows/release.yml:37,214,225). The task picks the latest release when it runs, so a machine may skip intermediate versions. The sizes below are the published executable asset sizes in bytes from the GitHub releases API, not a build-size constant.
+
+| Release | Changelog date | Installer bytes | Effect on an account already current at the preceding release |
+| --- | --- | ---: | --- |
+| v0.43.0 | Nov 29 | 403,540,682 | New Pi, extension, Python and npm pins. Desktop account setup or a manual update converges the tools. |
+| v0.43.1 | Nov 30 | 403,542,728 | Same tool pins. Version-specific desktop sync. |
+| v0.44.0 | Dec 1 | 403,561,408 | New data-doc, schema-compare and SQL source control pins. Desktop account setup or manual update. |
+| v0.45.0 | Dec 1 | 403,579,401 | Same tool pins. Version-specific desktop sync. |
+| v0.46.0 | Dec 2 | 403,648,593 | New data-doc and schema-compare pins. Desktop account setup or manual update. |
+| v0.46.1 | Dec 3 | 403,661,865 | Same tool pins. This release introduces the background worker. It can catch up an account still behind from earlier releases. |
+| v0.46.2 | Dec 4 | 403,692,075 | Same tool pins. Version sync, no background convergence needed for a current account. |
+| v0.46.3 | Dec 5 | 403,695,848 | New schema-compare pin. An eligible account starts its worker after launch unless tool follow is disabled. |
+
+Compared the tagged manifests to each predecessor starting at v0.42.3, using the sections in lib/common.ps1:316. Git tags establish which code shipped, the v0.46.1 changelog records the worker introduction, and the machine task provides no evidence that any particular machine installed every release. Recommend bundling routine changes into one scheduled weekly release, with out-of-band releases for urgent security or workstation-blocking fixes.
