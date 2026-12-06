@@ -8,7 +8,8 @@ until I approve the spec.
 
 1. **Ask** which layer (silver or gold), the object to create or change, its
    sources, and what it should produce. Ask which folder or repository the SQL
-   lives in when the project file does not say.
+   lives in when the project file does not say. Skip whatever my message or the
+   project file already answers.
 2. **Look first.** Read the object's file and each source's file (SQL repository,
    then the catalog snapshot), and its lineage with `data_doc`
    (`command="lineage"`). Run `sql_impact` before changing any live object, and

@@ -20,8 +20,9 @@ model. Run under the `coop-workflow` skill.
 - **Evidence first.** Ground findings in `powerbi-report-author validate`,
   `preview-*` inventory commands, Usage Metrics, or Performance Analyzer
   exports rather than impressions.
-- **Scope before depth.** Confirm the report, lifecycle stage, and dimensions
-  with the user before starting.
+- **Scope before depth.** Settle the report, lifecycle stage, and dimensions
+  before starting: take them from the request, and ask the user only for what it
+  leaves open.
 - **Prioritized output.** Lead with critical/high findings and cite file or
   workspace locations.
 - **Log.** Append a summary to the daily log.
@@ -213,7 +214,8 @@ LOW
 
 ## Workflow
 
-1. **Scope.** Confirm report, stage, dimensions, and output location.
+1. **Scope.** Settle report, stage, dimensions, and output location (from the
+   request first; ask only for what it leaves open).
 2. **Gather.** Read PBIR files, run `powerbi-report-author validate` and the
    `preview-*` inventory commands, query workspace metadata, and pull Usage
    Metrics where available.

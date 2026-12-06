@@ -12,5 +12,8 @@ Apply **only** the changes I annotate. For each one:
 2. Make the smallest edit that satisfies the annotation — nothing beyond it.
 3. Note anything an annotation would break, and pause instead of guessing.
 
-Stay read-only until I've given the annotations; then present a PLAN of the
-edits and get approval before writing. Never commit source.
+Stay read-only until I've given the annotations. The annotations are the
+instruction: when they fit the quick lane (one file, a small change), apply them
+without asking again; otherwise present a PLAN of the edits and get approval
+before writing. Ask only where an annotation can be read two ways that change the
+edit. Never commit source.

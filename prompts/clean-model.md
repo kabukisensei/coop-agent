@@ -6,7 +6,8 @@ Help me clean up a Power BI semantic model against our standards. Read first, fi
 only what I approve.
 
 1. **Ask** which semantic model (the `.SemanticModel` folder, TMDL or `.bim` file)
-   and whether there is a part to focus on. Look up the model's lineage with
+   and whether there is a part to focus on, unless my message or the repository
+   already says (one model in the repository: use it and say so). Look up the model's lineage with
    `data_doc` (`command="lineage"`) so we know which reports use it.
 2. **Review it** against the semantic model standards you were given (Model
    Metadata, Measure Metadata, Relationships, Fact Tables, DAX, M Query,

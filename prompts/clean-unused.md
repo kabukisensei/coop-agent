@@ -7,7 +7,8 @@ Read first; every drop or alter waits for my approval, goes to dev only through
 the normal write flow, and production is changed by a person, never from here.
 
 1. **Ask** which database or schema to look at and whether I mean whole tables and
-   views, columns, or both. The lineage docs must be built (`data_doc`): when they
+   views, columns, or both, unless my message already says. The environment is the
+   project file's default dev target: do not ask for it. The lineage docs must be built (`data_doc`): when they
    come from the live dev database and were read more than 7 days ago, run
    `/setup-docs refresh` first so the lineage is current. No built docs: stop and
    offer `/setup-docs`; without lineage there is no evidence to clean up on.

@@ -10,7 +10,7 @@ approve the spec.
    grain (one row per what), the source tables or views it loads from, the
    dimensions it joins to, and the measures (amounts, quantities) it carries.
    Ask which folder or repository the SQL lives in when the project file does not
-   say.
+   say. Skip whatever my message or the project file already answers.
 2. **Look before you design.** For each source, read its file (SQL repository,
    then the catalog snapshot), then its lineage with `data_doc`
    (`command="lineage"`). Run `sql_impact` before touching any live object. Tell

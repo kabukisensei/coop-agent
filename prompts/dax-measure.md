@@ -7,7 +7,8 @@ and Measure Metadata standards.
 
 1. **Ask** which semantic model, the measure's name (or the one to fix), what
    business question it answers in one sentence, and how it should behave in a
-   total row and under a date filter.
+   total row and under a date filter. Skip whatever my message or the repository
+   already answers and say what you took from them.
 2. **Look first.** Read the model's tables, relationships and existing measures
    that this one could build on, and look up the measure or its tables with
    `data_doc` (`command="lineage"`) to see which reports use it.

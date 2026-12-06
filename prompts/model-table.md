@@ -7,6 +7,8 @@ semantic model standards.
 
 1. **Ask** which semantic model, which SQL table or view to bring in (a gold
    `fact.` or `dim.` object), and whether it is a fact or a dimension in the model.
+   Skip whatever my message or the repository already answers (a `fact.` or
+   `dim.` schema says which it is) and say what you took from them.
 2. **Look first.** Look up the SQL object's lineage with `data_doc`
    (`command="lineage"`), read its columns from its file or the catalog snapshot,
    and read the model's existing tables and relationships.

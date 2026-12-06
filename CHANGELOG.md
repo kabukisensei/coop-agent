@@ -17,6 +17,20 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   asks. Production, test, any drop or rename, more than the stated scope, or a
   surprise (an error, an unexpected row count) puts the task back on the full
   checklist.
+- **coop asks fewer questions.** A new "When to ask" rule in the workflow: coop
+  goes ahead on a stated or obvious default (the project file's default dev
+  target, the object you named) and lists the assumption in its summary. It asks
+  only for a conflict between your request and the project file or guardrails, an
+  ambiguity that changes behavior or safety, or a decision that is yours
+  (production, credentials, client data, a new tool or permission). It no longer
+  asks what the project file, the repository or the conversation already answers,
+  or "should I proceed?" after you named the work. The guides (`/new-fact`,
+  `/new-dimension`, `/new-load`, `/dax-measure`, `/model-table`, `/clean-model`,
+  `/clean-unused`) skip the questions your message already answers, `/annotate`
+  applies a small annotated edit without a second approval, and
+  `/fabric-architecture-review` reads the environment from the project file
+  instead of asking. Approval prompts, the plan for larger work and production
+  handling are unchanged.
 
 ## [0.46.3] — 2026-12-05
 

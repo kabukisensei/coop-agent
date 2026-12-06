@@ -8,7 +8,8 @@ do not write anything until I approve the spec.
 1. **Ask first**, in one short list: the business entity (customer, item, account),
    its business key, the source tables or views, the attributes people filter and
    group by, and whether it needs history. Ask which folder or repository the SQL
-   lives in when the project file does not say.
+   lives in when the project file does not say. Skip whatever my message or the
+   project file already answers.
 2. **Look before you design.** Read each source's file (SQL repository, then the
    catalog snapshot) and its lineage with `data_doc` (`command="lineage"`). Run
    `sql_impact` before touching any live object. Check whether a `dim.<Name>`
