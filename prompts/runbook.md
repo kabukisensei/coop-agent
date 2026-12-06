@@ -43,10 +43,12 @@ definition in the runbook log, including the time zone, full cadence, date bound
 original `enabled` value and any `executionData`. If the log cannot safely capture
 the definition without exposing secrets, stop. Show the exact command, target
 names and IDs, and intended change before **each** write. Use the guarded Fabric CLI
-API or Azure REST CLI with literal IDs. For prod, first confirm the workspace ID is
-labelled production in the active project contract and the user has unlocked prod.
-Each write requires its own PRODUCTION confirmation at the desk. If a prerequisite
-is missing, stop and hand the step to the operator.
+API or Azure REST CLI with literal IDs. For prod, check the workspace GUID before every write.
+Only if the workspace GUID matches `sql_targets.prod.workspace_id` or
+`sql_targets.named.<set>.prod.workspace_id` in the session's frozen contract
+and the user has unlocked prod, each write requires its own PRODUCTION confirmation at the desk.
+The Fabric and Power BI `environment_names.prod` entries are display names.
+If either prerequisite is missing or uncertain, stop and hand the exact command to the operator without running it.
 
 1. **Pause.** Follow the coop-workflow schedule procedure. If already disabled, leave
    it disabled. Otherwise change only `enabled` to false and GET to verify the paused

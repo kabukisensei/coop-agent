@@ -9,6 +9,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Deployment runbooks can pause a fixed Fabric pipeline schedule in place. Recreating a schedule requires separate approval and a complete copy of its settings.
 - `/runbook` records the original schedule before pausing and checks its settings again after deployment. A failed step reports what still needs restoring.
 
+### Fixed
+- For production schedule writes, `/runbook` checks the workspace ID against the session's project contract. An unlabelled ID or missing unlock sends the exact command to the operator.
+
 ## [0.46.3] — 2026-12-05
 
 ### Changed

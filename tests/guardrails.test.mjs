@@ -2832,6 +2832,45 @@ await t("Fabric schedule calls retain the normal read, write and production gate
   }
 });
 
+await t("schedule PATCH classifies the workspace GUID from the session contract", async () => {
+  const namedWorkspace = "55555555-5555-4555-8555-555555555555";
+  const unknownWorkspace = "44444444-4444-4444-8444-444444444444";
+  const schedule = "66666666-6666-4666-8666-666666666666";
+  const savedCoopDir = process.env.COOP_DIR;
+  process.env.COOP_DIR = UNLOCK_HOME;
+  try {
+    writeContract([
+      "profile:", "  client: Contoso", "fabric:", "  environment_names:", "    prod: Contoso",
+      "sql_targets:", "  prod:", `    workspace_id: ${WORKSPACE_ID}`,
+      "  named:", "    AdventureWorks:", "      prod:", `        workspace_id: ${namedWorkspace}`,
+    ].join("\n"));
+    await handleSessionStart({ reason: "new" }, liveCtx);
+    for (const [workspace, unlocked, gate] of [
+      [WORKSPACE_ID, false, "block"], [WORKSPACE_ID, true, "desk"],
+      [namedWorkspace, false, "block"], [namedWorkspace, true, "desk"],
+      // Known gap: a display name cannot label a different literal GUID in a REST path.
+      [unknownWorkspace, false, "ask"],
+    ]) {
+      if (unlocked) writeUnlock(); else removeUnlock();
+      confirmAnswer = false;
+      confirmCount = 0;
+      lastConfirm = "";
+      const command = `fab api -X PATCH workspaces/${workspace}/items/${ITEM_ID}/jobs/Pipeline/schedules/${schedule} -i body.json`;
+      const result = await handle({ toolName: "bash", input: { command } }, liveCtx);
+      assert.ok(blocked(result), gate);
+      assert.equal(confirmCount, gate === "block" ? 0 : 1);
+      if (gate === "block") assert.match(result.reason, /Production writes are blocked/);
+      if (gate === "desk") assert.match(lastConfirm, /PRODUCTION write under unlock/);
+      if (gate === "ask") assert.match(lastConfirm, /Fabric \/ Azure write from the shell/);
+    }
+  } finally {
+    removeUnlock();
+    removeContract();
+    if (savedCoopDir === undefined) delete process.env.COOP_DIR; else process.env.COOP_DIR = savedCoopDir;
+    await handleSessionStart({ reason: "new" }, liveCtx);
+  }
+});
+
 await t("parseProdUnlock: a fresh grant parses; expired, over-long, future-dated or malformed grants are no grant (G1)", () => {
   const now = Date.now();
   const grant = (o = {}) => JSON.stringify({ schema_version: 1, id: "a1b2c3d4", client: "Contoso", created_at: new Date(now).toISOString(), expires_at: new Date(now + 60_000).toISOString(), ...o });

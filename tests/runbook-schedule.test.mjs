@@ -28,3 +28,9 @@ test("runbook records a baseline and verifies restoration in deployment order", 
   assert.match(runbook, /summary.*match/i);
   assert.match(runbook, /PRODUCTION.*desk/);
 });
+
+test("prod desk approval requires the bound workspace GUID in the session snapshot", () => {
+  assert.match(runbook, /Only if the workspace GUID matches `sql_targets\.prod\.workspace_id` or `sql_targets\.named\.<set>\.prod\.workspace_id` in the session's frozen contract/);
+  assert.match(runbook, /user has unlocked prod, each write requires its own PRODUCTION confirmation at the desk/);
+  assert.match(runbook, /If either prerequisite is missing or uncertain, stop and hand the exact command to the operator without running it/);
+});
