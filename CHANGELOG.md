@@ -22,7 +22,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - A shared dev/test or dev/prod server, database or item ID rules out the dev lane.
   A script target that cannot be resolved from its text takes the full sequence.
 - `/runbook` shows every step and target up front. It waits for the initial go-ahead outside the dev lane.
-- The README explains which dev operations qualify and when the full checklist applies.
+- The Start menu guide now explains how coop uses the details already provided
+  and when it takes a dev edit through `/spec-first` and `/slice-next`.
 - Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.
 
 ### Fixed

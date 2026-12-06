@@ -414,9 +414,10 @@ semantic model** (`/clean-model`), **add or fix a DAX measure** (`/dax-measure`)
 **build a silver load or gold view** (`/new-load`), **add a table to the model
 and relate it** (`/model-table`) and **clean up unused tables and columns**
 (`/clean-unused`: candidates from the lineage docs and `sql_impact`, dev changes
-one approved item at a time, the promotion script left for a person). Each guide asks for the specifics first, looks
-up lineage, names the coop-standards articles that apply and waits for approval
-before it writes; each is also a prompt template you can type. The window's empty
+one approved item at a time, the promotion script left for a person). Each guide
+uses the request and project context before asking for missing details, looks up
+lineage, names the applicable coop-standards articles and follows the write
+approval rules. Each guide is also a prompt template you can type. The window's empty
 page offers the first three as buttons. After the guides come the
 seven common workflows (check SQL/DAX/a model against the standards, trace the
 impact of a change, fix or edit an object on dev with approval, document a

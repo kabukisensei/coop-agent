@@ -2815,7 +2815,7 @@ export function shouldSuggestShareLearning(signals: ShareLearningSessionSignals)
 /** The task guides at the top of the Start menu: what the team builds most
  *  (a fact, a dimension, a model cleanup, ...). Each is a prompt template in
  *  prompts/<name>.md, so the terminal also has it as /<name>; the menu sends the
- *  template's text, which asks for the specifics first and names the
+ *  template's text, which uses the request and project context and names the
  *  coop-standards articles that apply. The window's empty page offers the first
  *  three (desktop/renderer/welcome.mjs EXAMPLES). */
 export const TASK_GUIDES: ReadonlyArray<{ name: string; label: string; fallback: string }> = Object.freeze([
@@ -2845,8 +2845,8 @@ export function taskGuidePrompt(name: string, root = process.env.COOP_ROOT || re
 /** The task guides, then the seven common workflows (master plan FR1, section 9), each wired to a prompt,
  *  skill or native wizard coop already ships. A choice either runs a native wizard
  *  or sends a friendly, first-person request AS the user (the menu just pre-writes
- *  the prompt a newcomer would otherwise have to compose); the agent then asks for
- *  specifics. The retired `sql-review` / `dax-review` tools are the standards
+ *  the prompt a newcomer would otherwise have to compose); the agent uses the workflow’s
+ *  question rule for missing details. The retired `sql-review` / `dax-review` tools are the standards
  *  self-check now (ST1), so item 1 asks for that. */
 export function buildStartMenu(): MenuItem[] {
   return [

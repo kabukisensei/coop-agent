@@ -289,8 +289,8 @@ const overview = flat(readFileSync(join(ROOT, "README.md"), "utf8")).split("Smal
 assert.match(overview, /live-only runs skip the PLAN approval turn and the rule-by-rule self-check/);
 assert.match(overview, /edit no file, so there is no `standards_check` request to skip/);
 assert.match(overview, /reports counts for data moves/);
-const unreleased = flat(readFileSync(join(ROOT, "CHANGELOG.md"), "utf8").split("## [Unreleased]")[1].split(/\n## \[/)[0]);
-for (const summary of [overview, unreleased]) {
+const devReleaseNote = flat(readFileSync(join(ROOT, "CHANGELOG.md"), "utf8").split("- On contract-labelled dev,")[1]?.split(/\n- |\n##/)[0] || "");
+for (const summary of [overview, devReleaseNote]) {
   assert.match(summary, /Write approvals are unchanged, including a session approval already given/);
 }
 assert.match(overview, /Production, test, unlabelled targets, a drop, rename or truncate, an unspecified delete, a client-facing or semantic-model change, wider scope or an unexpected result.*full checklist/);
