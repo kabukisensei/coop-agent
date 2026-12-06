@@ -5,6 +5,19 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **Simple dev work takes a fast lane.** When you name the work and it runs on dev
+  only (one object, one script run, or a data move of a few named tables between
+  dev databases, with nothing dropped or renamed and no model or report change),
+  coop no longer writes a plan and waits for approval, runs the rule-by-rule
+  standards sweep, or makes the separate `standards_check` request. It reads the
+  target first, does the work, and ends with a short summary: what ran, what
+  changed, the row counts when data moved, and what it did not check. Every
+  approval prompt is unchanged: each dev write still shows its statement and
+  asks. Production, test, any drop or rename, more than the stated scope, or a
+  surprise (an error, an unexpected row count) puts the task back on the full
+  checklist.
+
 ## [0.46.3] — 2026-12-05
 
 ### Changed

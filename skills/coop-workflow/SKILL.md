@@ -62,6 +62,49 @@ In the quick lane:
 The guardrails are the same in both lanes: data write rules, destructive and
 production approvals, and desk-only production approvals never change.
 
+## Dev lane (simple operations on dev)
+
+Some requests are an operation, not a small edit, and are still simple: the user
+names the work and it runs on dev ("run this script on dev, then move these three
+tables from database A to database B"). Use the dev lane when **all** of these hold:
+
+- **Dev only.** Every target is the project contract's dev environment (its dev
+  `sql_targets` entry or dev workspace). Never test, never production, never a
+  target the contract does not label dev.
+- **One piece of work:** one object, or one script run, or one data move between
+  dev databases of at most a few tables the user named (about five). A request
+  that names two or three such pieces in order (run the script, then move the
+  data) is done in that order, each piece inside these limits.
+- **Nothing dropped or renamed**, and nothing truncated or deleted beyond what the
+  user's sentence names exactly.
+- **Nothing client-facing:** no semantic-model or report change.
+- **The request names the work.** There is nothing to design or choose.
+
+In the dev lane:
+
+- **Skip:** the PLAN and its approval turn (step 4) and the slice template; the
+  step 7 rule-by-rule self-check sweep, `standards_check` (no second model
+  request) and BPA; the per-dependent before/after samples, `data_doc impact`,
+  docs regeneration and the handoff. The request is the instruction: do not ask
+  "shall I proceed?".
+- **Keep:** read the target first (the script before you run it, the source and
+  destination tables before a move, `sql_impact` before a live SQL object: the
+  guardrails hold the edit without it); the backup of every file you edit; secrets
+  out of the output; the standards in context while you write SQL; the log when the
+  contract requires it. The guardrails ask where they ask today: each live write
+  shows its statement, and that prompt is the one approval.
+- **End with a short summary:** what ran, what changed, the row counts or a
+  before/after number when data moved (source beside destination), and anything
+  NOT checked (in this lane the standards sweep and `standards_check` are NOT RUN).
+- **Exits.** Stop the lane, say why, and continue with the default sequence below
+  the moment any of these is true: the target is production, test or not labelled
+  dev; a drop or a rename, even one the request names; a truncate or delete the
+  request did not name exactly; more than the stated scope (another object or
+  script, more tables, a model or report change); or a surprise (an error, an
+  unexpected row count, a result you did not predict).
+
+The guardrails are the same in this lane too: no approval prompt is skipped.
+
 ## Before you start
 
 Read the project contract `.coop/project.yml` (the team's committed file at the
@@ -117,9 +160,9 @@ partial, or connected project without requiring the user to edit YAML.
    environment) and report drift. Use **Microsoft Learn** for current Microsoft docs.
 4. **Plan the first slice + get approval.** For multi-step work, write a short PLAN
    for the first vertical slice (what, why, failing check before, passing check after,
-   blast radius, rollback). Outside the quick lane, write a short PLAN even for
-   one edit. **Do not edit anything until the user approves the slice or plan**
-   (the quick lane above is the one exception). That approval
+   blast radius, rollback). Outside the quick lane and the dev lane, write a short
+   PLAN even for one edit. **Do not edit anything until the user approves the slice
+   or plan** (the quick lane and the dev lane above are the only exceptions). That approval
    covers the complete stated slice; do not seek approval again at its internal steps.
 5. **Back up.** Copy every file you will change to this client's backups folder
    before you touch it: `COOP_BACKUP_DIR` (the launcher sets it to
