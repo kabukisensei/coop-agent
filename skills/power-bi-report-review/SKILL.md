@@ -21,8 +21,7 @@ model. Run under the `coop-workflow` skill.
   `preview-*` inventory commands, Usage Metrics, or Performance Analyzer
   exports rather than impressions.
 - **Scope before depth.** Settle the report, lifecycle stage, and dimensions
-  before starting: take them from the request, and ask the user only for what it
-  leaves open.
+  using the scope guidance below.
 - **Prioritized output.** Lead with critical/high findings and cite file or
   workspace locations.
 - **Log.** Append a summary to the daily log.
@@ -36,7 +35,8 @@ model. Run under the `coop-workflow` skill.
 
 ## Scope first
 
-Before reviewing, clarify with the user:
+Resolve these from the conversation, project defaults and report files. Follow
+the workflow’s “When to ask” rule for material gaps.
 
 - Single report or workspace-wide audit?
 - Lifecycle stage: development, testing, or production?
@@ -214,8 +214,7 @@ LOW
 
 ## Workflow
 
-1. **Scope.** Settle report, stage, dimensions, and output location (from the
-   request first; ask only for what it leaves open).
+1. **Scope.** Settle report, stage, dimensions, and output location using “Scope first” above.
 2. **Gather.** Read PBIR files, run `powerbi-report-author validate` and the
    `preview-*` inventory commands, query workspace metadata, and pull Usage
    Metrics where available.

@@ -2819,12 +2819,12 @@ export function shouldSuggestShareLearning(signals: ShareLearningSessionSignals)
  *  coop-standards articles that apply. The window's empty page offers the first
  *  three (desktop/renderer/welcome.mjs EXAMPLES). */
 export const TASK_GUIDES: ReadonlyArray<{ name: string; label: string; fallback: string }> = Object.freeze([
-  { name: "new-fact", label: "\u{1F4CA}  Set up a fact table", fallback: "Guide me through setting up a new gold fact table in SQL, following the Cooptimize standards. Ask me the grain, sources, dimensions and measures first, and write a spec for my approval before editing anything." },
-  { name: "new-dimension", label: "\u{1F9E9}  Set up a dimension", fallback: "Guide me through setting up a new gold dimension table in SQL, following the Cooptimize standards. Ask me the business key, sources and attributes first, and write a spec for my approval before editing anything." },
+  { name: "new-fact", label: "\u{1F4CA}  Set up a fact table", fallback: "Guide me through setting up a new gold fact table in SQL, following the Cooptimize standards. Use the workflow’s When to ask rule to settle the grain, sources, dimensions and measures, and write a spec for my approval before editing anything." },
+  { name: "new-dimension", label: "\u{1F9E9}  Set up a dimension", fallback: "Guide me through setting up a new gold dimension table in SQL, following the Cooptimize standards. Use the workflow’s When to ask rule to settle the business key, sources and attributes, and write a spec for my approval before editing anything." },
   { name: "clean-model", label: "\u{1F9F9}  Clean up a semantic model", fallback: "Review a Power BI semantic model against the Cooptimize semantic model standards, list what to fix most important first, and fix only what I approve." },
-  { name: "dax-measure", label: "\u{1F9EE}  Add or fix a DAX measure", fallback: "Help me add or fix a DAX measure in a Power BI semantic model, following the Cooptimize DAX and Measure Metadata standards. Ask me what it should answer first, and wait for my approval before editing." },
-  { name: "new-load", label: "\u{1F504}  Build a silver load or gold view", fallback: "Help me build or change a silver table load or a gold view or stored procedure in SQL, following the Cooptimize standards. Ask me the layer, object and sources first, and write a spec for my approval before editing anything." },
-  { name: "model-table", label: "\u{1F517}  Add a table to the model and relate it", fallback: "Help me add a SQL table to a Power BI semantic model and relate it, following the Cooptimize semantic model standards. Ask me the model and table first, and wait for my approval before editing." },
+  { name: "dax-measure", label: "\u{1F9EE}  Add or fix a DAX measure", fallback: "Help me add or fix a DAX measure in a Power BI semantic model, following the Cooptimize DAX and Measure Metadata standards. Use the workflow’s When to ask rule to settle the business question, and wait for my approval before editing." },
+  { name: "new-load", label: "\u{1F504}  Build a silver load or gold view", fallback: "Help me build or change a silver table load or a gold view or stored procedure in SQL, following the Cooptimize standards. Use the workflow’s When to ask rule to settle the layer, object and sources, and write a spec for my approval before editing anything." },
+  { name: "model-table", label: "\u{1F517}  Add a table to the model and relate it", fallback: "Help me add a SQL table to a Power BI semantic model and relate it, following the Cooptimize semantic model standards. Use the workflow’s When to ask rule to settle the model and table, and wait for my approval before editing." },
   { name: "clean-unused", label: "\u{1F5D1}\uFE0F  Clean up unused tables and columns", fallback: "Help me find tables and columns nothing uses any more, from the data_doc lineage and sql_impact on dev, and remove them safely. List the candidates with their evidence and what the docs cannot see, wait for my approval, change dev only one item at a time, and prepare the promotion script for a person to run." },
 ]);
 
@@ -2858,7 +2858,7 @@ export function buildStartMenu(): MenuItem[] {
       label: "🔎  Check SQL, DAX or a model against our standards",
       run: async (pi) => {
         pi.sendUserMessage(
-          "I'd like to check some T-SQL / Fabric Warehouse SQL, DAX, or a semantic model against our Cooptimize standards. Ask me which file or folder to check, read it, compare it with the standards articles you were given for that domain, and walk me through what does not meet them (with file and line references and the standard section each one comes from). For a semantic model, also run bpa_review when Tabular Editor is configured.",
+          "I'd like to check some T-SQL / Fabric Warehouse SQL, DAX, or a semantic model against our Cooptimize standards. Use the workflow’s When to ask rule to identify the file or folder, read it, compare it with the standards articles you were given for that domain, and walk me through what does not meet them (with file and line references and the standard section each one comes from). For a semantic model, also run bpa_review when Tabular Editor is configured.",
         );
       },
     },
@@ -2866,7 +2866,7 @@ export function buildStartMenu(): MenuItem[] {
       label: "🧭  Trace the impact of a change",
       run: async (pi) => {
         pi.sendUserMessage(
-          "Before I change something, I want to see its impact. Ask me which SQL object, table, measure, or semantic model I'm about to touch. For a live SQL object run sql_impact first, then use the data_doc lineage for the same object, and show me what's upstream and downstream and what could break.",
+          "Before I change something, I want to see its impact. Use the workflow’s When to ask rule to identify the SQL object, table, measure, or semantic model. For a live SQL object run sql_impact first, then use the data_doc lineage for the same object, and show me what's upstream and downstream and what could break.",
         );
       },
     },
@@ -2874,7 +2874,7 @@ export function buildStartMenu(): MenuItem[] {
       label: "🛠️  Fix or edit an object on dev, with approval",
       run: async (pi) => {
         pi.sendUserMessage(
-          "I want to fix or edit a SQL object, a DAX measure or a semantic model on the dev target. Follow the Cooptimize workflow: ask me what to change and why, write a short spec with /spec-first and wait for my approval before editing anything, then work it one slice at a time with /slice-next, asking for approval before every write and verifying each slice with data on dev.",
+          "I want to fix or edit a SQL object, a DAX measure or a semantic model on the dev target. Use coop-workflow’s When to ask rule to settle the change and select the lane. In the full lane use /spec-first and /slice-next with plan approval and verification on dev. Honor every write approval.",
         );
       },
     },
@@ -2884,7 +2884,7 @@ export function buildStartMenu(): MenuItem[] {
       label: "📝  Write today's log or a handoff",
       run: async (pi) => {
         pi.sendUserMessage(
-          "Help me write up my work. Ask whether it's today's log or the weekly roll-up (the daily-logger skill) or a handoff for whoever picks this up next (/handoff), then help me capture what I worked on and turn it into a clean entry.",
+          "Help me write up my work. Use the workflow’s When to ask rule to settle whether I need the daily log or weekly roll-up (daily-logger) or a handoff (/handoff), then help me capture what I worked on and turn it into a clean entry.",
         );
       },
     },

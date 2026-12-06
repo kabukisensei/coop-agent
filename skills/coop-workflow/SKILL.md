@@ -102,22 +102,12 @@ change for each table.
 
 ## When to ask
 
-In every lane, proceed on a stated or obvious default (the contract's default dev
-target, the object or file the request names, the convention the repo already
-uses) and record the assumption in the final summary. Ask only for:
-
-- **a conflict** between the request and the project contract or the guardrails;
-- **an ambiguity that changes behavior or safety** (two readings that would touch
-  different objects, data or environments);
-- **an owner decision:** production, credentials, client data, a new tool or
-  permission.
-
-Never ask a question the project file, the repo or the conversation already
-answers: read it. Never ask "should I proceed?" after the user's instruction names
-the work. Approval steps this workflow defines (the PLAN outside the lanes, a
-declared stop-and-ask trigger) and the guardrail prompts are not such questions:
-they stay where they are. When you do ask, ask once, with the options and the one
-you would pick.
+Read the project file, repo and conversation before asking. Proceed on a stated
+or obvious default and record the assumption in the final summary. Ask only for
+a conflict with the contract or guardrails, an ambiguity that changes behavior
+or safety, or an owner decision about production, credentials, client data, a
+new tool or permission. Never ask “should I proceed?” after the user names the
+work. Honor required plan, write and validation approvals in their usual places.
 
 ## Before you start
 
@@ -407,6 +397,4 @@ These sharpen the principles above; reach for them on non-trivial or multi-step 
 - **Use memory** (pi-hermes-memory) for durable facts, preferences, and
   corrections — never for secrets.
 
-When one of the reasons in "When to ask" above applies, **stop and ask.** Raising
-a tension for the group to resolve by consent beats acting without it; a question
-the contract, the repo or the request already answers is not a tension.
+For unresolved decisions, use “When to ask” above.

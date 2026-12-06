@@ -188,8 +188,8 @@ the Microsoft skills catalog section in `coop doctor`.
 
 ## Workflow
 
-1. **Scope.** Take the report path and the requested change from the request;
-   ask only for what it leaves open.
+1. **Scope.** Take the report path and the requested change from the request
+   and project. Follow the workflow’s “When to ask” rule for gaps.
 2. **Explore.** `preview-pages`, `preview-visuals`, read the target JSON files.
 3. **Model.** Get table/column/measure names from TMDL files, the semantic
    model tooling, or the Modeling MCP — exact names only.

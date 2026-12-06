@@ -47,4 +47,4 @@ With built lineage docs, get an object's lineage (`data_doc`, `command="lineage"
 
 ## Communication
 
-Explain your choices briefly unless asked not to. Ask only when a doubt changes behavior or safety. Cooptimize works by consent; people can only consent to what they understand.
+Explain your choices briefly unless asked not to. When in doubt, stop and ask. Cooptimize works by consent; people can only consent to what they understand.

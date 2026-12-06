@@ -5,11 +5,10 @@ Use the `coop-workflow` skill.
 Before writing or changing anything for this task, produce a short **written
 spec** and get my approval on it.
 
-**Brief first.** If my request leaves any of these open, ask me about them (a few short
-questions, one message) before you write the spec, and put my answers in it in my own
-words: who the audience or consumer is, what is out of scope, and how we will both know
-it is done. If I have a guess at the approach, ask for it too. Do not fill the gaps
-with your own defaults and present the result as the plan.
+**Brief first.** Use the conversation, project file and repository to identify the
+audience, scope and finish line. Include any approach I already proposed.
+Follow the workflow’s “When to ask” rule for gaps. Record obvious defaults in
+the spec and final summary.
 
 The spec covers:
 

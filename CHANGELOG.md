@@ -10,20 +10,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   standards sweep and review request. Every write keeps its approvals. Moves
   cover up to three named tables and report counts. Any drop, rename, truncate,
   wider scope or unexpected result returns to the full checklist.
-- **coop asks fewer questions.** A new "When to ask" rule in the workflow: coop
-  goes ahead on a stated or obvious default (the project file's default dev
-  target, the object you named) and lists the assumption in its summary. It asks
-  only for a conflict between your request and the project file or guardrails, an
-  ambiguity that changes behavior or safety, or a decision that is yours
-  (production, credentials, client data, a new tool or permission). It no longer
-  asks what the project file, the repository or the conversation already answers,
-  or "should I proceed?" after you named the work. The guides (`/new-fact`,
-  `/new-dimension`, `/new-load`, `/dax-measure`, `/model-table`, `/clean-model`,
-  `/clean-unused`) skip the questions your message already answers, `/annotate`
-  applies a small annotated edit without a second approval, and
-  `/fabric-architecture-review` reads the environment from the project file
-  instead of asking. Approval prompts, the plan for larger work and production
-  handling are unchanged.
+- Workflow prompts use answers already in the conversation, project or repo.
+  Coop records obvious defaults in its summary and asks about conflicts,
+  material ambiguity and decisions that need the owner.
 - **The README says what the short lanes skip.** "Workflow & guardrails" has one
   paragraph on the quick lane and the dev lane: what each skips, and what never
   skips (approval prompts, backups, secrets, and the full checklist for
