@@ -203,6 +203,8 @@ const dev = flat(skill.split("## Dev lane (simple operations on dev)")[1]?.split
 for (const requirement of [
   /quick lane above for a small source edit/,
   /contract labels every target dev, including both databases .* every target the script uses/,
+  /A dev entry that shares its server, database or item ID with a test or prod entry is outside the lane/,
+  /A target you cannot resolve from the script text counts as unlabelled\. Check dynamic SQL, called procedure bodies, three-part names and linked-server names/,
   /only for live operations that edit no repository source/,
   /If coop authors SQL, DAX or a model change, use the quick lane above for a small source edit that meets its conditions, or use the full sequence/,
   /run one named script, create or alter one live dev object from the user's own script text, or move up to three named tables between dev databases in one data move/,

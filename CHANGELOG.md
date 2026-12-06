@@ -19,6 +19,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   material ambiguity and decisions that need the owner. When required facts
   have no stated or obvious default, coop asks for them together in one message.
 - `/spec-first` asks once about an open audience, scope or finish line and identifies assumptions as its own.
+- A shared dev/test or dev/prod server, database or item ID rules out the dev lane.
+  A script target that cannot be resolved from its text takes the full sequence.
 - The README explains which dev operations qualify and when the full checklist applies.
 
 - Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.

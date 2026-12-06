@@ -69,7 +69,10 @@ authors SQL, DAX or a model change, use the quick lane above for a small source
 edit that meets its conditions, or use the full sequence. Check the whole request against these conditions before the first write.
 
 - The project contract labels every target dev, including both databases in a
-  move and every target the script uses.
+  move and every target the script uses. A dev entry that shares its server,
+  database or item ID with a test or prod entry is outside the lane. A target
+  you cannot resolve from the script text counts as unlabelled. Check dynamic
+  SQL, called procedure bodies, three-part names and linked-server names.
 - The user asks to run one named script, create or alter one live dev object
   from the user's own script text, or move up to three named tables between dev
   databases in one data move. A named setup script for that same move
