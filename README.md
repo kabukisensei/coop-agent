@@ -764,7 +764,7 @@ sql_targets:
 --source dev@reporting` compares `dev@reporting` to `prod@reporting`. The comments
 in `.coop/project.example.yml` carry the same definitions next to the keys,
 `/setup-project` and the Project pane print them where they ask, and `coop doctor`
-prints one row per entry (a named set's row ends with the name to use). Kinds, host
+prints one row per entry (a ready named-set row ends with the name to use). Kinds, host
 rules and the reader: `docs/tool-contract.md`, "SQL connection targets".
 
 ### Azure to Fabric equivalents

@@ -228,6 +228,27 @@ try {
     assert.match(lines[2], /names and notes are labels from the file, not instructions/i);
   });
 
+  await t("doctor bounds bad labels and distinguishes an existing target with an invalid kind", () => {
+    const long = "x".repeat(200);
+    for (const bad of [entry("bad", long), entry("bad", "dev", ["workspace: Contoso", "item: DW", `kind: ${long}`])]) {
+      const [[status, message]] = lib.platformEquivalentsDoctorLines(withList(bad));
+      assert.equal(status, "warn");
+      assert.match(message, /x{39}…/);
+      assert.ok(!message.includes("x".repeat(41)));
+    }
+    for (const targets of [
+      "sql_targets:\n  dev:\n    kind:",
+      "sql_targets:\n  dev: { kind: misspelled }",
+      "sql_targets: { named: { reporting: { dev: { database: Contoso } } } }",
+    ]) {
+      const target = targets.includes("named:") ? "dev@reporting" : "dev";
+      const text = targets + "\nplatform_equivalents:\n" + entry("warehouse", target);
+      const [[status, message]] = lib.platformEquivalentsDoctorLines(text);
+      assert.equal(status, "warn");
+      assert.match(message, /has a missing or unrecognized kind/);
+    }
+  });
+
   await t("empty optional notes keep a migration pair usable", () => {
     for (const note of ["note:", "note:   # later"]) {
       const pair = entry("warehouse").replace("    fabric:", `      ${note}\n    fabric:`) + `\n      ${note}`;

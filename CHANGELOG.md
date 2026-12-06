@@ -17,7 +17,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   `<env>@<set>` (for example `dev@reporting`). The README has a new "Targets at a
   glance" section with a worked example, the example project file says the same
   next to the keys, `/setup-project` and the Project pane print it where they
-  ask about SQL targets, and `coop doctor` ends each named set's row with the
+  ask about SQL targets, and `coop doctor` ends each ready named-set row with the
   name to use. No key was renamed and nothing resolves differently.
 - **The Data Warehouse Manager section is easier to find.** In the project file
   it is the Schema Manager, the `warehouse_manager` block, and it was not clear
@@ -29,6 +29,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the section itself changed.
 
 ### Fixed
+- Doctor shortens long migration target and kind values and tells you when a configured SQL target needs a valid kind.
 - Migration notes are quoted in the launch context. Coop removes invisible formatting controls and identifies names and notes as project labels.
 - An empty note or a comment after `note:` now leaves an Azure to Fabric pair usable.
 - A mis-indented migration pair no longer hides later SQL targets or tool settings when coop reads the project file.
