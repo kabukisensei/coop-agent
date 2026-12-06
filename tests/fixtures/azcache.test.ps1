@@ -154,6 +154,7 @@ try {
   else { Ok 'signed out, non-interactive: one probe, no sign-in, one line naming az login' }
 
   $repeat = Invoke-PreflightRedirected
+  if ($repeat.Rc -ne 0 -or (Get-WarnCount $repeat.Out) -ne 1 -or -not $repeat.Out.Contains('not verified at the last check; not re-checked') -or -not $repeat.Out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'cached failure needs one warning with the tenant login command' $repeat.Out }
   if ((Get-Probes) -ne 1 -or -not (Test-Path -LiteralPath $failMarker)) { Ko 'an unchanged failed check should start no az process' }
   if (Test-Path -LiteralPath $failMarker) { [IO.File]::SetLastWriteTimeUtc($failMarker, [datetime]::UtcNow.AddMinutes(-11)) }
   $retry = Invoke-PreflightRedirected
@@ -197,6 +198,12 @@ try {
   elseif (Test-Path -LiteralPath $marker) { Ko 'a failed sign-in must not leave a marker' }
   elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains('not verified') -or -not $out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'failed sign-in: one line naming az login expected' $out }
   else { Ok 'failed sign-in: one attempt, one line naming az login, launch continues' }
+
+  $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
+  try {
+    $null = Invoke-Preflight -AssumeYes
+    if ($script:CoopWarnSink.Count -ne 1 -or -not $script:CoopWarnSink[0].Contains('not re-checked') -or -not $script:CoopWarnSink[0].Contains("az login --tenant $T2")) { Ko 'the cached failure must reach the desktop warning sink' }
+  } finally { $script:CoopWarnSink = $null }
 
   # 10. Timeout (exit code above 128 maps to 124): never a sign-in.
   #      Extended lane: the fake az ends itself (exit 143 or SIGTERM).

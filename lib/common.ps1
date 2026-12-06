@@ -4465,7 +4465,7 @@ function Invoke-CoopAzPreflight {
     $last = Get-Item -LiteralPath $failure -Force -ErrorAction Stop
     $age = ([datetime]::UtcNow - $last.LastWriteTimeUtc).TotalMinutes
     if ($key -and $age -ge 0 -and $age -lt 10 -and [IO.File]::ReadAllText($failure) -ceq $key) {
-      Coop-Info "Last Azure check failed for tenant $tenant. Run coop onboard to retry now."
+      Coop-Warn "Azure sign-in for tenant $tenant was not verified at the last check; not re-checked." (Get-CoopAzLoginHint $tenant)
       return
     }
   } catch { }

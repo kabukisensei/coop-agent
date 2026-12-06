@@ -364,6 +364,13 @@ await check("welcome: set-up items come from the sign-in flag and the launch not
   for (const example of EXAMPLES) assert.ok(existsSync(join(ROOT, "prompts", `${example.command.slice(1)}.md`)), `${example.command} has its prompt template`);
 });
 
+await check("welcome: a cached Azure failure keeps the tenant login command on the set-up card", () => {
+  const notice = "Azure sign-in for tenant dev.example was not verified at the last check; not re-checked. — run: az login --tenant dev.example --allow-no-subscriptions";
+  const [item] = setupItems({ loginPresent: true, notices: [notice] });
+  assert.equal(item.id, "azure");
+  assert.equal(item.detail, notice);
+});
+
 await check("welcome: update, startup and default-profile notices are quiet notes, never set-up items", () => {
   // What a client VM showed after auto-updating (2026-11-12): the update line sat
   // in "Before coop can do everything here" with Restart, though the window
