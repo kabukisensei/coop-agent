@@ -88,8 +88,18 @@ fabric:
     prod: "TODO: prod Warehouse / Lakehouse workspace"
 
 # --- SQL connection targets (master plan SQ1) ----------------------------------
-# One entry per environment; coop works on default_environment (dev or test,
-# never prod) unless a session is explicitly scoped and approved for another.
+# Targets at a glance (README.md, "Targets at a glance"):
+#   dev / test / prod   This client's MAIN database in each environment. coop
+#                       works on default_environment (dev or test, never prod)
+#                       unless a session is explicitly scoped and approved for
+#                       another; schema compare goes from it to prod.
+#   named.<set>         An EXTRA, named group of databases beside the main one,
+#                       with its own dev / test / prod entries: a second
+#                       warehouse, a reporting database, a Lakehouse SQL endpoint.
+#                       You reach one only by naming it, as <env>@<set>
+#                       (dev@reporting); it is never the default.
+# One database per environment: fill in dev / test / prod and stop. Add a named
+# set only when the client has a second database you also read or compare.
 # kind: fabric_warehouse | fabric_lakehouse | fabric_sql_database | azure_sql |
 #       synapse_serverless. The server host must match the kind (Azure SQL is
 #       *.database.windows.net); Fabric Warehouse / Lakehouse entries carry the
@@ -110,24 +120,25 @@ sql_targets:
     kind: azure_sql
     server: ""
     database: ""
-  # A second engine beside the main one (a Lakehouse SQL endpoint beside the
-  # Warehouse) is a named set with its own dev/test/prod entries; a side is then
-  # `<env>@<set>`, for example `coop schema compare --source dev@lakehouse
-  # --target prod@lakehouse`. The default never comes from a named set.
+  # A named set (optional): an extra database beside the main one, with its own
+  # dev/test/prod entries. Worked example: the main database is ContosoDW and the
+  # client also has ContosoReporting. Then `dev` is ContosoDW in dev,
+  # `dev@reporting` is ContosoReporting in dev, `prod@reporting` is
+  # ContosoReporting in prod, and `coop schema compare --source dev@reporting
+  # --target prod@reporting` compares the two reporting databases. A set of
+  # another kind follows that kind's fields (a fabric_lakehouse entry carries
+  # workspace_id, item_id and sql_endpoint_id instead of a server). The default
+  # never comes from a named set.
   # named:
-  #   lakehouse:
+  #   reporting:
   #     dev:
-  #       kind: fabric_lakehouse
-  #       workspace_id: ""
-  #       item_id: ""
-  #       sql_endpoint_id: ""
-  #       database: ""
+  #       kind: azure_sql
+  #       server: "contoso-dev.database.windows.net"
+  #       database: "ContosoReporting"
   #     prod:
-  #       kind: fabric_lakehouse
-  #       workspace_id: ""
-  #       item_id: ""
-  #       sql_endpoint_id: ""
-  #       database: ""
+  #       kind: azure_sql
+  #       server: "contoso-prod.database.windows.net"
+  #       database: "ContosoReporting"
 
 # --- Committed dev catalog snapshot (master plan SQ9) ---------------------------
 # `coop catalog snapshot` (or the catalog_snapshot tool) reads the default dev/test

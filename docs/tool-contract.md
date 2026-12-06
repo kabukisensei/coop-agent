@@ -988,7 +988,16 @@ explicit approval — regardless of what the server is capable of.
 `.coop/project.yml` can name every SQL environment an engagement reaches and which
 one coop works on (master plan section 8 item 1, row SQ1). `lib/sql_targets.py`
 is the one reader (`doctor-lines`, `show`, `default`; `--project <yml>` or the
-nearest contract), dependency-free like the rest of `lib/`:
+nearest contract), dependency-free like the rest of `lib/`.
+
+In plain words (the README's "Targets at a glance" has the worked example):
+`sql_targets.dev`, `.test` and `.prod` are the client's **main database in each
+environment**, named `dev`, `test` and `prod`, and `default_environment` picks the
+one coop works on when nobody names one. `sql_targets.named.<set>` is an **extra,
+named group of databases** beside the main one (a second warehouse, a reporting
+database, a Lakehouse SQL endpoint) with its own `dev`, `test` and `prod` entries,
+named `<env>@<set>` and never the default. A client with one database per
+environment needs no named set.
 
 ```yaml
 sql_targets:
@@ -1050,7 +1059,8 @@ sql_targets:
 ```
 
 Each named entry follows the same kind, host and credential rules; `coop doctor`
-prints one row per named entry (`sql_targets.named.<set>.<env>`). A native tool
+prints one row per named entry (`sql_targets.named.<set>.<env>`; a ready row ends
+with the name to use, `(named set: use it as <env>@<set>)`). A native tool
 or `coop schema compare` names one as `<env>@<set>` (`dev@lakehouse`); the
 default never comes from a named set, and a named `prod` is production.
 

@@ -234,6 +234,8 @@ export function mountProject(box, options, { coop, newSession }) {
     // Named target sets (a second engine beside the main one, for example a
     // Lakehouse SQL endpoint beside the Warehouse): a side is then <env>@<set>.
     const sets = values.namedTargets;
+    // The two kinds of entry in plain words, from the same text the terminal wizard prints.
+    const targetsHelp = data.targetsHelp || {};
     const setKindChoices = data.kinds.map((kind) => [kind, KIND_LABELS[kind] || kind]);
     const setCard = (set, index) => {
       const at = (key) => `namedTargets.${index}.${key}`;
@@ -382,10 +384,12 @@ export function mountProject(box, options, { coop, newSession }) {
         toggle("powerBiEnabled", "This project uses Power BI semantic models or reports", (on) => { powerBiBox.hidden = !on; }),
         powerBiBox),
       section("SQL targets", sectionStatus.sqlTargets,
+        targetsHelp.environments ? el("p", { class: "hint", text: targetsHelp.environments }) : null,
         row({ field: "sqlTargetKind", label: "Kind", hint: `Where coop runs read-only SQL by default (dev, never prod).${data.settings.sqlTargetKind ? "" : " The kind shown is proposed for this machine, as /setup-project proposes it; choose None to leave it out."}`, control: kindSelect, guarded: true }),
         serverRow, dbRow,
         ...envRows.flatMap((r) => [r.db, r.server, r.ws, r.item, r.endpoint])),
       section("Named target sets", sectionStatus.namedSets,
+        targetsHelp.named ? el("p", { class: "hint", text: targetsHelp.named }) : null,
         el("p", { class: "hint", text: sets.length ? "Sets already in the file stay; an environment left blank keeps what the file has." : "A second engine beside the main one, for example a Lakehouse SQL endpoint beside the Warehouse. Needs the dev SQL target above." }),
         ...sets.map((set, index) => setCard(set, index)),
         sets.length < (data.maxNamedSets || 20) ? el("button", { type: "button", class: "btn", onclick: () => {

@@ -718,6 +718,48 @@ mapping and report a mismatch instead of "no dependents" (`docs/tool-contract.md
 Coop install and update refresh the bundled template but do
 not overwrite an existing client's `.coop/project.yml`.
 
+### Targets at a glance
+
+`sql_targets` in `.coop/project.yml` holds two kinds of entry. They answer two
+different questions:
+
+| Entry | What it is | How you name it |
+| --- | --- | --- |
+| `sql_targets.dev`, `sql_targets.test`, `sql_targets.prod` | The client's **main database in each environment**. `default_environment` (dev or test, never prod) is the one coop works on when nobody names one. | `dev`, `test`, `prod` |
+| `sql_targets.named.<set>` | An **extra, named group of databases** beside the main one, with its own `dev`, `test` and `prod` entries: a second warehouse, a reporting database, a Lakehouse SQL endpoint. Never the default. | `<env>@<set>`, for example `dev@reporting` |
+
+Which one to use: a client with one database per environment fills in `dev`,
+`test` and `prod` and stops. Add a named set only when the client has a second
+database coop should also read or compare.
+
+A worked example with made-up names. The main database is `ContosoDW`, and the
+client also has `ContosoReporting`:
+
+```yaml
+sql_targets:
+  default_environment: dev
+  dev:  { kind: azure_sql, server: contoso-dev.database.windows.net,  database: ContosoDW }
+  prod: { kind: azure_sql, server: contoso-prod.database.windows.net, database: ContosoDW }
+  named:
+    reporting:
+      dev:  { kind: azure_sql, server: contoso-dev.database.windows.net,  database: ContosoReporting }
+      prod: { kind: azure_sql, server: contoso-prod.database.windows.net, database: ContosoReporting }
+```
+
+| You say | coop uses |
+| --- | --- |
+| nothing, or `dev` | `ContosoDW` on the dev server |
+| `prod` | `ContosoDW` on the prod server |
+| `dev@reporting` | `ContosoReporting` on the dev server |
+| `prod@reporting` | `ContosoReporting` on the prod server |
+
+`coop schema compare` on its own compares `dev` to `prod`; `coop schema compare
+--source dev@reporting` compares `dev@reporting` to `prod@reporting`. The comments
+in `.coop/project.example.yml` carry the same definitions next to the keys,
+`/setup-project` and the Project pane print them where they ask, and `coop doctor`
+prints one row per entry (a named set's row ends with the name to use). Kinds, host
+rules and the reader: `docs/tool-contract.md`, "SQL connection targets".
+
 `logging.require_task_log: true` makes that log step a completion postcondition for
 meaningful project work. Coop injects the requirement every turn and warns if a
 settled task made changes or ran substantive review/validation without updating

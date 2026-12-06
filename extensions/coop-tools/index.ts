@@ -106,6 +106,7 @@ import {
   SQL_TARGET_DISCOVERED_KINDS,
   SQL_TARGET_KINDS,
   SQL_TARGET_OTHER_ENVIRONMENTS,
+  SQL_TARGETS_HELP,
   TABLE_MAPPING_RULES,
   WAREHOUSE_MANAGER_ENVIRONMENTS,
   WAREHOUSE_MANAGER_PLATFORMS,
@@ -2243,6 +2244,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
   // SQL connection target for the dev environment (sql_targets:, SQ1). Enter keeps
   // the proposal; blank means no sql_targets block (today's fabric:-only contract).
   if (want("sql")) {
+  notify(ctx, `SQL targets: ${SQL_TARGETS_HELP.environments}`, "info");
   const kindDefault = settings.sqlTargetKind || proposedSqlTargetKind(platform, settings.fabricEnabled);
   const kind = await askChoice(ctx, "Dev SQL target: what kind of database does coop read and write in dev?", `Dev SQL target kind (${SQL_TARGET_KINDS.join(", ")}; blank = none)`,
     [["fabric_warehouse", "Fabric Warehouse"], ["fabric_lakehouse", "Fabric Lakehouse"], ["fabric_sql_database", "Fabric SQL database"], ["azure_sql", "Azure SQL"], ["synapse_serverless", "Synapse serverless"], ["", "None"]], kindDefault);
@@ -2316,6 +2318,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
     }
     // Named target sets (a second engine beside the main one) are edited in the
     // coop window's Project pane or the file: the terminal wizard keeps them as they are.
+    notify(ctx, `${SQL_TARGETS_HELP.named} This wizard keeps the file's named sets as they are: add or edit one in the coop window's Project pane or under sql_targets.named in the file.`, "info");
   }
   }
 

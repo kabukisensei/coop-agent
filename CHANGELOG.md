@@ -5,6 +5,18 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **SQL targets explained in plain words.** The project file has two kinds of
+  SQL target, and it was not clear what the difference was. `sql_targets.dev`,
+  `test` and `prod` are the client's main database in each environment. A named
+  set (`sql_targets.named.<set>`) is an extra database beside the main one, such
+  as a reporting database or a Lakehouse SQL endpoint, and you name it as
+  `<env>@<set>` (for example `dev@reporting`). The README has a new "Targets at a
+  glance" section with a worked example, the example project file says the same
+  next to the keys, `/setup-project` and the Project pane print it where they
+  ask about SQL targets, and `coop doctor` ends each named set's row with the
+  name to use. No key was renamed and nothing resolves differently.
+
 ## [0.46.3] — 2026-12-05
 
 ### Changed

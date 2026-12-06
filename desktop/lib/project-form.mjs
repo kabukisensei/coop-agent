@@ -25,6 +25,7 @@ import {
   SQL_TARGET_DISCOVERED_KINDS,
   SQL_TARGET_KINDS,
   SQL_TARGET_OTHER_ENVIRONMENTS,
+  SQL_TARGETS_HELP,
   NAMED_SET_ENVIRONMENTS,
   NAMED_ENTRY_FIELDS,
   MAX_NAMED_SETS,
@@ -153,6 +154,8 @@ export function loadProject(cwd, { env } = {}) {
     namedEnvironments: [...NAMED_SET_ENVIRONMENTS],
     destructiveChoices: [...SCHEMA_COMPARE_DESTRUCTIVE],
     maxNamedSets: MAX_NAMED_SETS,
+    // The two kinds of sql_targets entry in plain words (the terminal wizard says the same).
+    targetsHelp: { ...SQL_TARGETS_HELP },
     warehouseManagerPlatforms: [...WAREHOUSE_MANAGER_PLATFORMS],
     warehouseManagerEnvironments: WAREHOUSE_MANAGER_ENVIRONMENTS.map((e) => ({ ...e })),
     token: hash(original),
