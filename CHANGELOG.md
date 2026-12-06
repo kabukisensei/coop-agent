@@ -31,6 +31,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   `/fabric-architecture-review` reads the environment from the project file
   instead of asking. Approval prompts, the plan for larger work and production
   handling are unchanged.
+- **The README says what the short lanes skip.** "Workflow & guardrails" has one
+  paragraph on the quick lane and the dev lane: what each skips, and what never
+  skips (approval prompts, backups, secrets, and the full checklist for
+  production, test, drops, renames, extra scope or a surprise).
 
 ## [0.46.3] — 2026-12-05
 
