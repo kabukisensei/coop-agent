@@ -55,16 +55,22 @@ and the user has unlocked prod, each write requires its own PRODUCTION confirmat
 The Fabric and Power BI `environment_names.prod` entries are display names.
 If either prerequisite is missing or uncertain, stop and hand the exact command to the operator without running it.
 
+Tell the operator before pausing that pause and resume each set the owner to the identity making that write.
+
 1. **Pause.** Follow the coop-workflow schedule procedure. If already disabled, leave
    it disabled. Otherwise change only `enabled` to false and GET to verify the paused
-   definition. For the approved recreation fallback, verify absence after deletion.
+   definition. If the PATCH is refused, stop. For the approved recreation fallback, verify absence after deletion.
 2. **Deploy.** Run the named deployment step under its existing approvals.
 3. **Verify deployment.** Run the runbook's deployment checks and record the results.
 4. **Resume.** Re-read the paused schedule and compare it to the expected paused
-   definition. Stop on drift. Restore the original enabled state only if this run
+   definition. Stop on drift. Before enabling, warn the operator that a saved
+   `startDateTime` in the past may start a run immediately and wait for their explicit go.
+   Restore the original enabled state only if this run
    paused it. For approved recreation, check for an existing replacement before POST.
-5. **Verify restoration.** GET the restored schedule. Compare its entire writable
-   definition with the logged baseline, including parameters and enabled state.
+5. **Verify restoration.** GET the restored schedule. Compare writable fields only: `enabled`, the full
+   `configuration`, and `executionData` when present, against the logged baseline.
+   After resume, list the pipeline's recent job instances (`GET workspaces/<id>/items/<id>/jobs/instances`)
+   and report any unexpected run.
    In the summary record the IDs (old and new for recreation) and whether all settings
    match. A mismatch or unreadable schedule leaves restoration unverified.
 

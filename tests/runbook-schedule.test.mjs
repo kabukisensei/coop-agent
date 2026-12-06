@@ -10,7 +10,9 @@ const runbook = read("../prompts/runbook.md");
 test("workflow uses an in-place toggle and scopes the destructive fallback", () => {
   assert.match(skill, /PATCH.*jobs\/\{jobType\}\/schedules\/\{scheduleId\}/);
   for (const field of ["enabled", "configuration", "executionData"]) assert.ok(skill.includes(field), field);
-  assert.match(skill, /interval-based/i);
+  assert.match(skill, /If the PATCH is refused, stop/);
+  assert.doesNotMatch(skill, /as with interval-based schedules/i);
+  assert.match(runbook, /If the PATCH is refused, stop/);
   assert.match(skill, /separately approved/i);
   assert.match(skill, /POST.*captured definition/i);
 });
@@ -39,4 +41,14 @@ test("schedule writes show the complete relative target before the reviewed body
   assert.ok(runbook.includes("fab api -X PATCH workspaces/<id>/items/<id>/jobs/<jobType>/schedules/<id> -i <body file>"));
   assert.match(runbook, /Show the operator the contents of the exact JSON body file before issuing the command/);
   assert.doesNotMatch(runbook, /az rest|Azure REST CLI/i);
+});
+
+test("pause and resume disclose the owner change and verify writable fields only", () => {
+  assert.match(runbook, /Tell the operator before pausing that pause and resume each set the owner to the identity making that write/);
+  assert.match(runbook, /Compare writable fields only: `enabled`, the full `configuration`, and `executionData` when present/);
+});
+
+test("enabling needs an explicit go and a check for unexpected pipeline runs", () => {
+  assert.match(runbook, /Before enabling, warn the operator that a saved `startDateTime` in the past may start a run immediately and wait for their explicit go/);
+  assert.match(runbook, /After resume, list the pipeline's recent job instances [^.)]*\) and report any unexpected run/);
 });
