@@ -28,6 +28,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the section itself changed.
 
 ### Fixed
+- An empty note or a comment after `note:` now leaves an Azure to Fabric pair usable.
 - A mis-indented migration pair no longer hides later SQL targets or tool settings when coop reads the project file.
 
 ## [0.46.3] — 2026-12-05

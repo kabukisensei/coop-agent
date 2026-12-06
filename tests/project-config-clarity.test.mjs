@@ -230,6 +230,17 @@ try {
     return run.stdout.split("\n").filter(Boolean).map((line) => line.split("\t"));
   };
 
+  await t("empty optional notes keep a migration pair usable", () => {
+    for (const note of ["note:", "note:   # later"]) {
+      const pair = entry("warehouse").replace("    fabric:", `      ${note}\n    fabric:`) + `\n      ${note}`;
+      const text = withList(pair);
+      const parsed = lib.platformEquivalents(text);
+      assert.deepEqual(parsed.problems, []);
+      assert.deepEqual(parsed.entries, lib.platformEquivalents(withList(entry("warehouse"))).entries);
+      assert.equal(lib.platformEquivalentsNote(text), lib.platformEquivalentsNote(withList(entry("warehouse"))));
+    }
+  });
+
   await t("platform_equivalents: valid entries are read in every shape the file may take", () => {
     const text = `${TARGETS}platform_equivalents:\n` + [
       "  # the main warehouse",
