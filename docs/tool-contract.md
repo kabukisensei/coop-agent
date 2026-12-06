@@ -606,7 +606,7 @@ The tool accepts these optional fields:
 
 | Field | Values | Default |
 | --- | --- | --- |
-| `source` | `dev`, `test`, `prod` (or `<env>@<set>` for an environment of a `sql_targets.named` set, for example `dev@lakehouse`), `snapshot` (the committed catalog snapshot, read from its folder with no connection) or `repo[:<name>[/<subfolder>]]` | the contract's default dev/test entry |
+| `source` | `dev`, `test`, `prod` (or `<env>@<set>` for an environment of a `sql_targets.named` set, for example `dev@reporting`), `snapshot` (the committed catalog snapshot, read from its folder with no connection) or `repo[:<name>[/<subfolder>]]` | the contract's default dev/test entry |
 | `target` | `dev`, `test`, `prod`, `<env>@<set>` or `repo[:<name>[/<subfolder>]]` | `prod`, of the source's set when the source names one |
 | `schemas` | schema names: compare only these | the project file's `schemas`, else all |
 | `exclude` | schema names to leave out; added to the project file's list | the project file's `exclude_schemas` |
@@ -1045,7 +1045,9 @@ guardrails' resolved scope read this section; the managed `fabric-sqlendpoint`
 target below still comes from `fabric.default_sql_endpoint`.
 
 A second engine beside the main one is a **named set** (deployment call
-2026-10-23: the client's Lakehouse bronze views beside the Warehouse):
+2026-10-23: the client's Lakehouse bronze views beside the Warehouse). The
+example project file shows both `dev@reporting` for a reporting database and
+`dev@lakehouse` for a Lakehouse SQL endpoint:
 
 ```yaml
 sql_targets:

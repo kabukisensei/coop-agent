@@ -6,6 +6,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
+- The example project file shows working dev and prod entries for both a reporting database and a Lakehouse SQL endpoint, using made-up values.
 - The target table and setup help now say which environment names SQL source control accepts.
 - The schema compare and runbook prompts use migration pairs when the launch context lists them.
 - Projects without Azure to Fabric pairs receive the same launch context as in v0.46.3.

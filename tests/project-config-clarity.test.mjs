@@ -106,6 +106,13 @@ try {
     const on = uncommentBlock(example, "  # named:");
     const parsed = JSON.parse(sqlTargets(projectFile("example-named", on), "show"));
     assert.deepEqual(parsed.errors, []);
+    for (const env of ["dev", "prod"]) {
+      const target = parsed.named.lakehouse?.[env];
+      assert.equal(target?.state, "ready", `${env}@lakehouse`);
+      assert.equal(target.kind, "fabric_lakehouse");
+      assert.equal(target.database, "ContosoLakehouse");
+      assert.notEqual(target.item_id, target.sql_endpoint_id);
+    }
     assert.equal(parsed.named.reporting.dev.state, "ready");
     assert.equal(parsed.named.reporting.dev.database, "ContosoReporting");
     assert.equal(parsed.named.reporting.prod.state, "ready");
