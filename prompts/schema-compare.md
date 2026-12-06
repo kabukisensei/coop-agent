@@ -15,6 +15,13 @@ Required steps:
    example `dev@lakehouse`), `snapshot` or `repo[:<name>]`. If a side is not a ready
    entry, the tool says `target_invalid`: offer `/setup-project` (or the Project
    pane) to add it, then `/new`; do not guess ids.
+   When the user says to move or compare something "from here to here" between
+   Azure and Fabric, resolve both sides through the project file's
+   `platform_equivalents` list (the Azure to Fabric equivalents note) and say
+   which pair you used: the Azure side is that pair's `sql_targets` entry, and the
+   Fabric side is a side only when a `sql_targets` entry names that item; when
+   none does, say so and offer to add one. No list, or no pair that fits: ask
+   which two sides they mean.
 2. Call `schema_compare` with the project file's defaults. Add `exclude`,
    `schemas` or `rebuild` only when the user asks for this run. When the result's
    notes say this run's choices differ from the project file's, tell the user

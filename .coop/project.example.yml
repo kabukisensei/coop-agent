@@ -100,6 +100,7 @@ fabric:
 #                       (dev@reporting); it is never the default.
 # One database per environment: fill in dev / test / prod and stop. Add a named
 # set only when the client has a second database you also read or compare.
+# Moving from Azure SQL to Fabric: see platform_equivalents further down.
 # kind: fabric_warehouse | fabric_lakehouse | fabric_sql_database | azure_sql |
 #       synapse_serverless. The server host must match the kind (Azure SQL is
 #       *.database.windows.net); Fabric Warehouse / Lakehouse entries carry the
@@ -159,6 +160,32 @@ sql_targets:
 #   schemas: []                        # compare only these (empty: all)
 #   rebuild_tables_in: [dim, fact]     # changed tables there: DROP + CREATE, empty
 #   destructive: runnable              # or commented: DROPs written commented out
+
+# --- Azure to Fabric equivalents (optional) -----------------------------------
+# For a client moving from Azure to Fabric. Each entry pairs where something is
+# on Azure today with the Fabric item it becomes, so "move this from here to
+# here" means the same thing to everyone, coop included:
+#   name              what the team calls the pair (letters, digits, spaces, _ . -)
+#   azure.target      a sql_targets entry above: dev, test, prod or <env>@<set>
+#   fabric.workspace  the Fabric workspace's display name
+#   fabric.item       the Warehouse, Lakehouse or SQL database name
+#   fabric.kind       warehouse | lakehouse | sql_database
+#   note              optional, on either side (up to 160 characters)
+# The example: the contoso_dw database on the Azure SQL dev server becomes the
+# Contoso_DW Warehouse in the Contoso Dev workspace. The list is a lookup only:
+# it grants nothing, and reads and writes keep their usual targets and approvals.
+# coop tells the model about the pairs only when this list is in the file;
+# `coop doctor` names an entry it cannot use and leaves it out (up to 20 entries).
+# platform_equivalents:
+#   - name: warehouse
+#     azure:
+#       target: dev
+#       note: "contoso_dw on the Azure SQL dev server"
+#     fabric:
+#       workspace: "Contoso Dev"
+#       item: "Contoso_DW"
+#       kind: warehouse
+#       note: "the dev Warehouse"
 
 # --- Schema Manager, also called the Data Warehouse Manager (optional) ------
 # Its own section: it does NOT depend on the SQL target kind above. Add it for a

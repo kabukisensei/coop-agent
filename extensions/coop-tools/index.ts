@@ -131,6 +131,7 @@ import {
   proposeContractRoot,
   siblingRepositoryEntries,
   parseProjectWizardSettings,
+  platformEquivalentsNote as contractPlatformEquivalentsNote,
   projectFileGapsNote,
   projectSqlEndpointType,
   projectYamlScalar,
@@ -2757,6 +2758,20 @@ export function sqlTargetsNote(cwd: string): { contractPath: string; content: st
   }
 }
 
+/** Once per contract, and only when the file has a `platform_equivalents` list
+ *  with a usable entry: the Azure to Fabric pairs, so "move this from here to
+ *  here" resolves through the file. Null otherwise: nothing is added to the turn. */
+export function platformEquivalentsNote(cwd: string): { contractPath: string; content: string } | null {
+  try {
+    const contractPath = findProjectYml(cwd);
+    if (!contractPath) return null;
+    const content = contractPlatformEquivalentsNote(safeRead(contractPath));
+    return content ? { contractPath, content } : null;
+  } catch {
+    return null; // contract guidance must never break a turn
+  }
+}
+
 export function fabricTargetNote(cwd: string): { contractPath: string; content: string } | null {
   try {
     const contractPath = findProjectYml(cwd);
@@ -3848,6 +3863,7 @@ export default function coopTools(pi: ExtensionAPI) {
     announcedCwds.clear();
     announcedFabricTargets.clear();
     announcedSqlTargets.clear();
+    announcedPlatformEquivalents.clear();
     announcedCatalogSnapshots.clear();
     announcedProjectGaps.clear();
     // Docs built from the live dev database: refresh when over a week old (background).
@@ -3918,6 +3934,7 @@ export default function coopTools(pi: ExtensionAPI) {
   const announcedCwds = new Set<string>();
   const announcedFabricTargets = new Set<string>();
   const announcedSqlTargets = new Set<string>();
+  const announcedPlatformEquivalents = new Set<string>();
   // SQ8: the SQL object each in-flight edit or write is about (by toolCallId).
   const pendingSqlEdits = new Map<string, string>();
   const announcedCatalogSnapshots = new Set<string>();
@@ -4031,6 +4048,15 @@ export default function coopTools(pi: ExtensionAPI) {
         announcedSqlTargets.add(sqlTargets.contractPath);
         if (message) message.content = `${message.content}\n\n${sqlTargets.content}`;
         else message = { customType: "coop-sql-targets", display: false, content: sqlTargets.content, details: { contractPath: sqlTargets.contractPath } };
+      }
+
+      // Once per contract, only when the file lists them: the Azure to Fabric
+      // equivalents (platform_equivalents). A file without the list adds nothing.
+      const equivalents = platformEquivalentsNote(cwd);
+      if (equivalents && !announcedPlatformEquivalents.has(equivalents.contractPath)) {
+        announcedPlatformEquivalents.add(equivalents.contractPath);
+        if (message) message.content = `${message.content}\n\n${equivalents.content}`;
+        else message = { customType: "coop-platform-equivalents", display: false, content: equivalents.content, details: { contractPath: equivalents.contractPath } };
       }
 
       // Once per folder: the committed catalog snapshot (SQ9), so SQL work starts

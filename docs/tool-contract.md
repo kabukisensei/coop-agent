@@ -1074,6 +1074,59 @@ doctor-lines`, one warning per gap) and once per folder in a hidden session note
 that tells coop to offer `/setup-project` when work one of them governs comes up.
 Nothing fills a gap in on its own.
 
+### Azure to Fabric equivalents (`platform_equivalents:` in the project contract)
+
+An optional top-level list for a client moving from Azure to Fabric: each entry
+pairs where something is on Azure today with the Fabric item it becomes, so that
+"move this from here to here" resolves through the file.
+
+```yaml
+platform_equivalents:
+  - name: warehouse
+    azure:
+      target: dev                 # a sql_targets entry: dev, test, prod or <env>@<set>
+      note: "contoso_dw on the Azure SQL dev server"
+    fabric:
+      workspace: "Contoso Dev"    # the workspace's display name
+      item: "Contoso_DW"
+      kind: warehouse             # warehouse | lakehouse | sql_database
+      note: "the dev Warehouse"
+```
+
+`lib/project-contract.mjs` is the one reader (`platformEquivalents`,
+`platformEquivalentsNote`, `platformEquivalentsDoctorLines`); nothing writes the
+list, so `/setup-project` and the Project pane leave it byte for byte. It is read
+**fail-soft**: an entry that breaks a rule below is left out with one doctor
+warning, the other entries still load, and nothing here stops a launch or a turn.
+
+| Field | Rule |
+| --- | --- |
+| `name` | Required, unique (case-insensitive): letters, digits, spaces, `_`, `.` or `-`, up to 64 characters. |
+| `azure.target` | Required: `dev`, `test`, `prod` or `<env>@<set>`. The entry must exist under `sql_targets` (with a known `kind`), and its kind must be an Azure one (`azure_sql` or `synapse_serverless`); a Fabric kind there is refused. |
+| `fabric.workspace`, `fabric.item` | Required display names, up to 128 characters. |
+| `fabric.kind` | Required: `warehouse`, `lakehouse` or `sql_database`. |
+| `azure.note`, `fabric.note` | Optional text of up to 160 characters. |
+| any of the above | A value that still starts with `TODO` makes the entry unused. |
+
+The list itself must be a block list (`- name:` entries on their own lines, or
+`[]`); any other shape is ignored with one warning. More than 20 entries: the
+first 20 are read.
+
+**What the model sees.** Only when the file has the key and at least one usable
+entry, the `coop-tools` `before_agent_start` hook adds one hidden note, once per
+contract per session, beside the SQL targets note (`customType:
+"coop-platform-equivalents"` when it is the only note): a heading, one line per
+pair (`- warehouse: Azure dev (Azure SQL Database contoso_dw) -> Fabric Warehouse
+"Contoso_DW" in workspace "Contoso Dev"`), followed by a reminder to identify the pair and use configured SQL targets. The list grants
+nothing. The note has its own cap of 4,000 UTF-8 bytes: pairs past it are counted
+in one closing line, not listed. Without the key, or with no usable entry, no note
+is built and the turn carries exactly what it carried before. The list is not a
+guardrail input: the guardrails' session snapshot never reads it.
+
+**Doctor.** `lib/project-gaps.mjs doctor-lines` (the Project contract section)
+prints one `ok` row naming the usable pairs and one warning per entry or shape it
+left out, each saying why. A file without the key gets no row.
+
 ### Managed Warehouse SQL endpoint MCP
 
 `coop sync` generates `fabric-sqlendpoint` as a distinct managed server; it does

@@ -718,6 +718,13 @@ mapping and report a mismatch instead of "no dependents" (`docs/tool-contract.md
 Coop install and update refresh the bundled template but do
 not overwrite an existing client's `.coop/project.yml`.
 
+`logging.require_task_log: true` makes that log step a completion postcondition for
+meaningful project work. Coop injects the requirement every turn and warns if a
+settled task made changes or ran substantive review/validation without updating
+today's configured log. Ordinary read-only Q&A/status checks are excluded, and a
+user can explicitly opt out for a particular task. The flag authorizes the log
+append, not a commit or push.
+
 ### Targets at a glance
 
 `sql_targets` in `.coop/project.yml` holds two kinds of entry. They answer two
@@ -760,12 +767,37 @@ in `.coop/project.example.yml` carry the same definitions next to the keys,
 prints one row per entry (a named set's row ends with the name to use). Kinds, host
 rules and the reader: `docs/tool-contract.md`, "SQL connection targets".
 
-`logging.require_task_log: true` makes that log step a completion postcondition for
-meaningful project work. Coop injects the requirement every turn and warns if a
-settled task made changes or ran substantive review/validation without updating
-today's configured log. Ordinary read-only Q&A/status checks are excluded, and a
-user can explicitly opt out for a particular task. The flag authorizes the log
-append, not a commit or push.
+### Azure to Fabric equivalents
+
+Use the optional `platform_equivalents` list to pair an Azure target with its
+destination in Fabric.
+
+```yaml
+platform_equivalents:
+  - name: warehouse
+    azure:
+      target: dev                       # a sql_targets entry: dev, test, prod or <env>@<set>
+      note: "contoso_dw on the Azure SQL dev server"
+    fabric:
+      workspace: "Contoso Dev"          # the workspace's display name
+      item: "Contoso_DW"                # the Warehouse, Lakehouse or SQL database name
+      kind: warehouse                   # warehouse | lakehouse | sql_database
+      note: "the dev Warehouse"
+```
+
+With this pair, “move the warehouse from here to here” means the Azure `dev`
+target and the `Contoso_DW` warehouse in the `Contoso Dev` workspace. Coop names
+the pair it uses. If several pairs fit, it asks which one you mean.
+
+Use an Azure SQL or Synapse serverless `sql_targets` entry on the Azure side.
+The Fabric side uses display names. To run a schema comparison against the
+Fabric item, configure its own SQL target as well. The list grants nothing.
+Existing target and approval rules still apply.
+
+Edit the list in the project file. The wizard and Project pane preserve it.
+`coop doctor` identifies unusable entries and loads the valid pairs. With the
+list omitted, the model receives the same launch context as before. See the
+[project contract reference](docs/tool-contract.md#azure-to-fabric-equivalents-platform_equivalents-in-the-project-contract).
 
 ### Change history: live SQL writes
 
