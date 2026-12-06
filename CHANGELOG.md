@@ -5,6 +5,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- Deployment runbooks can pause a fixed Fabric pipeline schedule in place. Recreating a schedule requires separate approval and a complete copy of its settings.
+
 ## [0.46.3] — 2026-12-05
 
 ### Changed

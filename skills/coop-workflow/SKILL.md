@@ -35,6 +35,25 @@ Fabric/Power BI authoring skills (`powerbi-report-cli`,
 they may edit source files, but they still require plan approval, backups,
 review, diff summary, and human commit.
 
+## Deployment runbooks with a Fabric pipeline schedule
+
+When the client's approved `/runbook` names a schedule, prefer an in-place toggle.
+Use the Fabric Job Scheduler endpoint
+`PATCH https://api.fabric.microsoft.com/v1/workspaces/{workspaceId}/items/{itemId}/jobs/{jobType}/schedules/{scheduleId}`.
+GET that same resource first. Send the saved `configuration` object in full,
+`enabled` as a boolean (false to pause, the saved value to restore), and
+`executionData` verbatim when present. Omit response metadata such as owner, id
+and creation time. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule)
+
+Use delete/recreate only as a separately approved fallback when in-place updates
+are unsupported, as with interval-based schedules. Before DELETE, establish that
+the available create operation can reproduce the complete saved settings and that
+a new schedule ID and owner are acceptable. At restoration, POST the captured
+definition to the same schedules collection and GET the returned ID for comparison.
+On an uncertain POST result, list and reconcile before retrying. An approval refusal,
+permissions error or timeout is a stop. [Pipeline schedule types](https://learn.microsoft.com/en-us/fabric/data-factory/pipeline-runs#manage-scheduled-runs)
+[Create Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/create-item-schedule)
+
 ## Quick lane (small tasks)
 
 Most tasks are small. Use the quick lane when **all** of these hold: one file or
