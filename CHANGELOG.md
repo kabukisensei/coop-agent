@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.46.3] — 2026-12-05
+
 ### Changed
 - **New tool pin: coop-schema-compare 0.1.19.** A schema compare no longer reads a
   repo it could not read as an empty one: a folder that could not be listed counts
