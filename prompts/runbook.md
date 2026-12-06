@@ -42,8 +42,13 @@ Before any write, GET the schedule and record its IDs and complete restorable
 definition in the runbook log, including the time zone, full cadence, date bounds,
 original `enabled` value and any `executionData`. If the log cannot safely capture
 the definition without exposing secrets, stop. Show the exact command, target
-names and IDs, and intended change before **each** write. Use the guarded Fabric CLI
-API or Azure REST CLI with literal IDs. For prod, check the workspace GUID before every write.
+names and IDs, and intended change before **each** write. Use the bash tool and literal IDs for all schedule writes:
+`fab api -X PATCH workspaces/<id>/items/<id>/jobs/<jobType>/schedules/<id> -i <body file>`.
+Show the operator the contents of the exact JSON body file before issuing the command.
+For an approved DELETE or POST, likewise put the relative path directly after the verb.
+DELETE addresses the schedule ID. POST addresses the collection and uses a reviewed body file.
+
+For prod, check the workspace GUID before every write.
 Only if the workspace GUID matches `sql_targets.prod.workspace_id` or
 `sql_targets.named.<set>.prod.workspace_id` in the session's frozen contract
 and the user has unlocked prod, each write requires its own PRODUCTION confirmation at the desk.

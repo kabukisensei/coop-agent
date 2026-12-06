@@ -34,3 +34,9 @@ test("prod desk approval requires the bound workspace GUID in the session snapsh
   assert.match(runbook, /user has unlocked prod, each write requires its own PRODUCTION confirmation at the desk/);
   assert.match(runbook, /If either prerequisite is missing or uncertain, stop and hand the exact command to the operator without running it/);
 });
+
+test("schedule writes show the complete relative target before the reviewed body file", () => {
+  assert.ok(runbook.includes("fab api -X PATCH workspaces/<id>/items/<id>/jobs/<jobType>/schedules/<id> -i <body file>"));
+  assert.match(runbook, /Show the operator the contents of the exact JSON body file before issuing the command/);
+  assert.doesNotMatch(runbook, /az rest|Azure REST CLI/i);
+});

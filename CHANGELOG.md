@@ -11,6 +11,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ### Fixed
 - For production schedule writes, `/runbook` checks the workspace ID against the session's project contract. An unlabelled ID or missing unlock sends the exact command to the operator.
+- Schedule writes use the Fabric CLI so the approval card shows the full schedule ID. The operator sees the JSON body before the write.
 
 ## [0.46.3] — 2026-12-05
 
