@@ -7,10 +7,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ### Changed
 - Developer checkouts reuse the release they just found when checking for an update at launch.
-- Coop shows a release notice once per version, including when several terminals open while an update is waiting.
+- Each account sees the update-ready notice, the installed release link and the developer checkout reminder once each per version. If two machine release notices are due together, Coop shows the waiting release first and keeps the installed link for a later launch.
+- The installed release line ends at the link. Coop has dropped the sentence “Your client's sessions and settings are unchanged.”
 
 ### Fixed
-- Reopening Coop after a failed Azure check skips repeat sign-in attempts for ten minutes. Signing in or running `coop onboard` lets Coop check again immediately.
+- A terminal shows the tool setup or version sync hint at every launch while action is needed. Once setup finishes, the installed release link can appear even if the account already saw that the update was ready.
+- If Coop cannot save a release notice in the account profile, it still shows the notice.
+- Reopening Coop within ten minutes of a failed Azure check skips another probe and sign-in attempt, including after timeouts and other CLI errors. The terminal and window still show the tenant login hint. A change to the watched Azure CLI profile or running `coop onboard` allows an immediate check.
 
 ## [0.46.3] — 2026-12-05
 
