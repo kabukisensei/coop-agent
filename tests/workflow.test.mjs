@@ -223,6 +223,8 @@ for (const requirement of [
   /compare the actual counts or before\/after numbers with the expected change for each table/,
 ]) assert.match(dev, requirement);
 
+assert.ok(dev.includes("“Move” alone does not authorize deleting source rows."));
+assert.ok(dev.includes("Check the whole request against these conditions before the first write."));
 const exits = dev.split("**Exits.**")[1] || "";
 assert.match(exits, /^ Stop and use the full sequence/);
 for (const reason of [
@@ -253,6 +255,8 @@ for (const rule of [
   "Never ask “should I proceed?”", "Honor required plan, write and validation approvals",
 ]) assert.ok(ask.includes(rule), `When to ask covers ${rule}`);
 
+assert.ok(ask.includes("Never ask “should I proceed?” after the user names the work."));
+
 const loadPrompt = (name) => flat(readFileSync(join(ROOT, "prompts", `${name}.md`), "utf8"));
 for (const name of ["new-fact", "new-dimension", "new-load", "dax-measure", "model-table", "clean-model", "clean-unused",
                     "annotate", "spec-first", "fabric-architecture-review", "runbook"]) {
@@ -260,6 +264,7 @@ for (const name of ["new-fact", "new-dimension", "new-load", "dax-measure", "mod
 }
 assert.match(loadPrompt("annotate"), /meet every quick-lane condition.*without asking again; otherwise present a PLAN/);
 assert.match(loadPrompt("fabric-architecture-review"), /report its environment/);
+assert.ok(loadPrompt("clean-unused").includes("Use only a contract-labelled dev target."));
 const runbook = loadPrompt("runbook");
 assert.match(runbook, /Load the `coop-workflow` skill and follow its “When to ask” rule/);
 assert.match(runbook, /Always show the runbook title and list each step with its marker and targets\. If the user named the work and the entire runbook fits the dev lane, start the first step\. Otherwise wait for the user's go before the first step/);
@@ -275,6 +280,8 @@ for (const name of ["power-bi-report-authoring", "power-bi-report-review", "tabu
 const toolsSource = readFileSync(join(ROOT, "extensions/coop-tools/index.ts"), "utf8");
 assert.match(agentDocs[0][1], /Before presenting authored SQL,/);
 const shortcuts = toolsSource.slice(toolsSource.indexOf("export const TASK_GUIDES"), toolsSource.indexOf("export function shouldOpenFirstRunMenu"));
+const devMenuItem = shortcuts.split("Fix or edit an object on dev, with approval")[1].split('label:')[0];
+assert.ok(devMenuItem.includes("Honor every write approval."));
 assert.doesNotMatch(shortcuts, /ask me (?:the|what|which)|Ask whether it's/i);
 assert.match(shortcuts, /In the full lane use \/spec-first and \/slice-next with plan approval/);
 

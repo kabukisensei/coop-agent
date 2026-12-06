@@ -23,8 +23,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   A script target that cannot be resolved from its text takes the full sequence.
 - `/runbook` shows every step and target up front. It waits for the initial go-ahead outside the dev lane.
 - The README explains which dev operations qualify and when the full checklist applies.
-
 - Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.
+
+### Fixed
+- Workflow checks now catch missing instructions about source-row deletion, checking the whole request,
+  Start-menu write approvals, dev-only cleanup and when coop can proceed on a named task.
 
 ## [0.46.3] — 2026-12-05
 
