@@ -260,7 +260,9 @@ for (const name of ["new-fact", "new-dimension", "new-load", "dax-measure", "mod
 }
 assert.match(loadPrompt("annotate"), /meet every quick-lane condition.*without asking again; otherwise present a PLAN/);
 assert.match(loadPrompt("fabric-architecture-review"), /report its environment/);
-assert.match(loadPrompt("runbook"), /entire runbook fits .* dev lane.*Otherwise show .* wait for the user's go/);
+const runbook = loadPrompt("runbook");
+assert.match(runbook, /Load the `coop-workflow` skill and follow its “When to ask” rule/);
+assert.match(runbook, /Always show the runbook title and list each step with its marker and targets\. If the user named the work and the entire runbook fits the dev lane, start the first step\. Otherwise wait for the user's go before the first step/);
 assert.match(loadPrompt("spec-first"), /Record obvious defaults in the spec and final summary/);
 assert.match(loadPrompt("blindspots"), /Use the hypothesis I already gave/);
 assert.match(loadPrompt("share-learning"), /repository the user explicitly selected for this note/);
