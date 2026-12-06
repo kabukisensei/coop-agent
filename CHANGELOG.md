@@ -5,6 +5,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- Coop shows a release notice once per version, including when several terminals open while an update is waiting.
+
 ### Fixed
 - Reopening Coop after a failed Azure check skips repeat sign-in attempts for ten minutes. Signing in or running `coop onboard` lets Coop check again immediately.
 

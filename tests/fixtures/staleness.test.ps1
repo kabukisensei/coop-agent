@@ -80,6 +80,10 @@ try {
   else { Ko 'nudge should warn about being 1 behind release v0.2.0' $out }
   if ((Get-Item -LiteralPath $marker -Force).LastWriteTime -gt (Get-Date).AddHours(-1)) { Ok 'the nudge re-stamped the marker' } else { Ko 'the nudge did not re-stamp the marker' }
 
+  [IO.File]::SetLastWriteTime($marker, (Get-Date).AddDays(-2))
+  $out = Invoke-Captured { Invoke-CoopUpdateNudge }
+  if ($out.Trim()) { Ko 'a new daily fetch must not repeat the same release nudge' $out }
+
   # 6. Non-git copy: helpers are silent no-ops (0 behind, fetch not applicable).
   $plain = Join-Path $t 'plain'
   New-Item -ItemType Directory -Force -Path $plain | Out-Null

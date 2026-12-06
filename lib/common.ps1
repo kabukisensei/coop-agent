@@ -1459,14 +1459,27 @@ function Enable-CoopStartupDefault {
 
 # The per-account marker of the version this account last launched.
 function Get-CoopLastSeenVersionFile { return (Join-Path (Get-CoopProfileDir) 'last-seen-version') }
+# Claim before printing so two simultaneous launches cannot announce a version
+# twice. Machine notices and a developer clone's nudge use their own directories.
+function New-CoopUpdateNoticeClaim([string]$Directory, [string]$Version) {
+  if ($Version -notmatch '^\d+\.\d+\.\d+$') { return $false }
+  try {
+    $dir = [IO.Directory]::CreateDirectory((Join-Path $Directory 'update-notices'))
+    $file = [IO.File]::Open((Join-Path $dir.FullName $Version), 'CreateNew', 'Write', 'None')
+    $file.Dispose()
+    return $true
+  } catch { return $false }
+}
 # The launch lines about updates, pure: the installed version changed since this
 # account's last launch, and an update waiting for coop to close. @() otherwise.
 function Get-CoopUpdateLines {
-  param([string]$Installed, [string]$LastSeen, $State, [string]$ReleaseUrl = '')
+  param([string]$Installed, [string]$LastSeen, $State, [string]$ReleaseUrl = '', [switch]$Brief)
   $lines = @()
   if ($LastSeen -and $Installed -and ($LastSeen -ne $Installed)) {
     $url = if ($ReleaseUrl) { $ReleaseUrl } else { "https://github.com/kabukisensei/coop-agent/releases/tag/v$Installed" }
-    $lines += "coop updated to v$Installed (this machine): $url. Your client's sessions and settings are unchanged."
+    $line = "coop updated to v$Installed (this machine): $url."
+    if (-not $Brief) { $line += " Your client's sessions and settings are unchanged." }
+    $lines += $line
   }
   if ($State -and $State.pending_version -and (([string]$State.last_result) -like 'waiting*') -and (Test-CoopVersionNewer ([string]$State.pending_version) $Installed)) {
     $lines += "An update to v$($State.pending_version) is ready; it installs within the hour after coop closes."
@@ -1486,9 +1499,15 @@ function Write-CoopUpdateLines {
     $state = Get-CoopUpdateState
     $url = ''
     if ($state -and ([string]$state.installed_version -eq [string]$script:CoopVersion) -and $state.release_url) { $url = [string]$state.release_url }
-    foreach ($line in (Get-CoopUpdateLines -Installed ([string]$script:CoopVersion) -LastSeen $seen -State $state -ReleaseUrl $url)) {
-      Coop-Info $line
-      if ($null -ne $script:CoopWarnSink) { [void]$script:CoopWarnSink.Add($line) }
+    $installed = [string]$script:CoopVersion
+    $lines = @(Get-CoopUpdateLines -Installed $installed -LastSeen $seen -State $state -ReleaseUrl $url -Brief)
+    if ($lines.Count) {
+      # If both events happened between launches, prefer the actionable pending release.
+      $version = $installed
+      if ($state -and ([string]$state.last_result -like 'waiting*') -and (Test-CoopVersionNewer ([string]$state.pending_version) $installed)) {
+        $version = [string]$state.pending_version
+      }
+      if (New-CoopUpdateNoticeClaim (Get-CoopProfileDir) $version) { Coop-Notice $lines[-1] }
     }
     if ($seen -ne [string]$script:CoopVersion) {
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
@@ -4569,7 +4588,9 @@ function Invoke-CoopUpdateNudge {
   $tag = Get-CoopRepoNextRelease
   if (-not $tag) { return }
   $behind = Get-CoopRepoBehindCount
-  if ($behind -gt 0) { Coop-Warn "coop-agent is $behind commit(s) behind release $tag — run: coop update" }
+  if ($behind -gt 0 -and (New-CoopUpdateNoticeClaim (Get-CoopEffectiveAgentDir) $tag.Substring(1))) {
+    Coop-Warn "coop-agent is $behind commit(s) behind release $tag — run: coop update"
+  }
 }
 
 # First output line of a read-only git query against the coop-agent checkout; ''

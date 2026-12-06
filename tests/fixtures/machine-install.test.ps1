@@ -368,6 +368,7 @@ try {
   else { Ok 'the launch lines: "coop updated to v<ver> (this machine): <url>. Your client''s sessions and settings are unchanged." and "An update to v<ver> is ready; it installs within the hour after coop closes."' }
   # Written: the first launch records the version silently; a changed version speaks, into the console and the window's notices.
   Write-CoopUpdateStateFile $stateFile $waiting
+  $env:COOP_DIR = $home2
   $seenFile = Get-CoopLastSeenVersionFile
   if (Test-Path -LiteralPath $seenFile) { Remove-Item -LiteralPath $seenFile -Force }
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
@@ -378,6 +379,18 @@ try {
   elseif (($first | Where-Object { $_ -like 'coop updated*' }).Count -ne 0) { Ko 'the first launch announced an update' ($first -join ' | ') }
   elseif (($first | Where-Object { $_ -like 'An update to v0.38.0*' }).Count -ne 1) { Ko 'the waiting update was not announced' ($first -join ' | ') }
   else { Ok 'the first launch records <profile dir>\last-seen-version silently and names the update waiting' }
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count) { Ko 'repeat launch repeated the pending release' }
+  $script:CoopVersion = '0.38.0'
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count -or [IO.File]::ReadAllText($seenFile) -ne '0.38.0') { Ko 'a release announced while pending must advance the installed marker quietly' }
+
+  # Another account last launched the old package and missed the pending notice.
+  $env:COOP_DIR = Join-Path $t 'second-account'
+  $seenFile = Get-CoopLastSeenVersionFile
+  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $seenFile))
+  [IO.File]::WriteAllText($seenFile, '0.37.0')
   $script:CoopVersion = '0.38.0'
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   Write-CoopUpdateLines
@@ -385,6 +398,10 @@ try {
   $seen = ([System.IO.File]::ReadAllText($seenFile)).Trim()
   if ($seen -ne '0.38.0' -or $second.Count -ne 1 -or $second[0] -notmatch '^coop updated to v0\.38\.0 \(this machine\): https://github\.com/kabukisensei/coop-agent/releases/tag/v0\.38\.0\.') { Ko "after an update: seen=$seen lines=$($second -join ' | ')" }
   else { Ok 'the next launch after an update says so once (console and the window''s notices) and moves the marker' }
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count) { Ko 'the installed release should be announced once' }
+  $env:COOP_DIR = $home2
   $script:CoopWarnSink = $null
   $script:CoopVersion = '0.37.0'
 

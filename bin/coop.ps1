@@ -1142,8 +1142,11 @@ function Initialize-CoopLaunch {
   $script:CoopToolsFollowPlan = Get-CoopToolsFollowLaunchPlan
   if (-not $Window -and (Test-CoopBundledSetupPending)) {
     if (@('due', 'running', 'wait') -contains $script:CoopToolsFollowPlan.Action) { }
-    elseif (Test-CoopBundledToolsPending) { Coop-Warn 'new tool pins for this coop: open the coop window once, or run: coop update' }
-    elseif (Test-CoopBundledSyncPending) { Coop-Warn 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)' }
+    elseif (Test-CoopBundledToolsPending) {
+      if (New-CoopUpdateNoticeClaim (Get-CoopProfileDir) $script:CoopVersion) { Coop-Warn 'new tool pins for this coop: open the coop window once, or run: coop update' }
+    } elseif (Test-CoopBundledSyncPending) {
+      if (New-CoopUpdateNoticeClaim (Get-CoopProfileDir) $script:CoopVersion) { Coop-Warn 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)' }
+    }
     # Else both halves are there (the follow finished after the window's refresh): the window's next launch records it.
   }
 

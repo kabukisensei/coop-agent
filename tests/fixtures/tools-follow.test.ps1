@@ -829,6 +829,10 @@ try {
   elseif ($launchOut -notmatch 'new coop version: run coop update   \(refreshes the extensions and settings; no reinstall\)') { Ko 'the launch on a no-pin release printed no sync line' $launchOut }
   elseif ($launchOut -match 'coop tools' -or $launchOut -match 'new tool pins' -or @(Get-WorkerCalls -NoWait).Count -ne 0 -or (Test-Path -LiteralPath $record)) { Ko 'the launch on a no-pin release said the tools were behind, started a worker or wrote a record' $launchOut }
   else { Ok 'a real `coop` launch on a release that moved no pin says "new coop version: run coop update" and nothing about the tools, starts no worker and writes no record' }
+  $p = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-File', ('"' + (Join-Path $snapshot 'bin\coop.ps1') + '"')) -WorkingDirectory $home2 -PassThru -NoNewWindow -RedirectStandardInput $in -RedirectStandardOutput $so -RedirectStandardError $se
+  $null = $p.Handle
+  $p.WaitForExit()
+  if ($p.ExitCode -ne 0 -or ([IO.File]::ReadAllText($so) + [IO.File]::ReadAllText($se)) -match 'new coop version: run coop update') { Ko 'another terminal should open quietly on the same no-pin release' }
   [System.IO.File]::WriteAllText($marker, $wantStamp)
 
   # E8. the worker script itself, in a fresh process with its real load order (lib/common.ps1 and
