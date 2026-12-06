@@ -249,6 +249,21 @@ try {
   $null = Invoke-Preflight -AssumeYes
   if ((Get-AzLines).Count -ne 1) { Ko 'reopening after a non-authentication failure should start no az process' }
 
+  # The CLI expands ~ in its own process, from the fixture's redirected home.
+  $explicitDir = $env:AZURE_CONFIG_DIR
+  Remove-Item Env:\AZURE_CONFIG_DIR
+  try {
+    $defaultDir = Join-Path $env:USERPROFILE '.azure'
+    [void][IO.Directory]::CreateDirectory($defaultDir)
+    Reset-Az
+    Set-AzState 'mode' 'error'
+    $null = Invoke-Preflight -AssumeYes
+    $null = Invoke-Preflight -AssumeYes
+    [IO.File]::WriteAllText((Join-Path $defaultDir 'azureProfile.json'), '{}')
+    $null = Invoke-Preflight -AssumeYes
+    if ((Get-AzLines).Count -ne 2) { Ko 'a change under the default CLI home must invalidate the failure immediately' }
+  } finally { $env:AZURE_CONFIG_DIR = $explicitDir }
+
   # 11b. A tenant id that does not exist (AADSTS90002) says so and names the fix.
   Reset-Az; Set-AzState 'mode' 'badtenant'
   $out = Invoke-Preflight -AssumeYes

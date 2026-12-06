@@ -4425,12 +4425,27 @@ function Get-CoopAzFailureText {
   return $text
 }
 
-# Only file metadata goes into the failure marker. An external az login rewrites
-# its account profile; CLI credential caches can also change independently.
+# Watch the directory az selects with AZURE_CONFIG_DIR or Python's expanduser("~").
+# Only metadata enters the key. An uncertain path disables the failure shortcut.
 function Get-CoopAzFailureKey([string]$Tenant, [bool]$CanLogin) {
   try {
-    $dir = if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }
-    $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dir)
+    $dir = $env:AZURE_CONFIG_DIR
+    if (-not $dir) {
+      if ($env:OS -eq 'Windows_NT') {
+        $cliHome = $env:USERPROFILE
+        if (-not $cliHome -and $env:HOMEPATH) { $cliHome = $env:HOMEDRIVE + $env:HOMEPATH }
+      } else {
+        $cliHome = $env:HOME
+        if (-not $cliHome) { $cliHome = [Environment]::GetFolderPath('UserProfile') }
+      }
+      if (-not $cliHome) { return '' }
+      $dir = [IO.Path]::Combine($cliHome, '.azure')
+    }
+    # Relative overrides resolve against az's working directory. Start-Process
+    # on Windows uses the current PowerShell location. Process.Start on Unix
+    # inherits the process working directory. A literal tilde stays literal.
+    if ($env:OS -eq 'Windows_NT') { $dir = [IO.Path]::Combine((Get-Location).ProviderPath, $dir) }
+    $dir = [IO.Path]::GetFullPath($dir)
     $parts = @($Tenant, $CanLogin, (Get-CoopClientPlatform), $dir)
     foreach ($name in @('azureProfile.json', 'msal_token_cache.bin', 'msal_token_cache.json', 'service_principal_entries.bin', 'service_principal_entries.json', 'accessTokens.json', 'config', 'clouds.config')) {
       try {
