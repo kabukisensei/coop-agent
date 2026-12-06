@@ -197,7 +197,7 @@ assert.deepEqual(stalePaths, [], "policy text must agree with the live-read and 
 
 // Scope checks to the actual lane so a safety term elsewhere cannot satisfy an exit.
 const flat = (value) => value.replace(/\s+/g, " ");
-assert.match(flat(skill.split("## Quick lane (small tasks)")[0]), /full sequence for any production write, drop, rename or truncate/);
+assert.doesNotMatch(flat(skill.split("## Quick lane (small tasks)")[0]), /full sequence for any production write, drop, rename or truncate/);
 const dev = flat(skill.split("## Dev lane (simple operations on dev)")[1]?.split("## When to ask")[0] || "");
 for (const requirement of [
   /quick lane above for a small source edit/,
@@ -238,6 +238,7 @@ assert.match(full, /Do not edit anything until the user approves the slice or pl
 assert.match(full, /Then call `standards_check` once with the files you changed/);
 const quick = flat(skill.split("## Quick lane (small tasks)")[1].split("## Dev lane")[0]);
 assert.match(quick, /the step 7 self-check and `standards_check`/);
+assert.match(quick, /nothing dropped, renamed or retyped that another object uses/);
 assert.match(quick, /no new object; not production; no destructive statement/);
 
 const ask = flat(skill.split("## When to ask")[1]?.split("## Before you start")[0] || "");

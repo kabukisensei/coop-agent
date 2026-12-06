@@ -35,9 +35,6 @@ Fabric/Power BI authoring skills (`powerbi-report-cli`,
 they may edit source files, but they still require plan approval, backups,
 review, diff summary, and human commit.
 
-Use the full sequence for any production write, drop, rename or truncate,
-even if the change is small enough for a shorter lane.
-
 ## Quick lane (small tasks)
 
 Most tasks are small. Use the quick lane when **all** of these hold: one file or

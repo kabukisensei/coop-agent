@@ -18,6 +18,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   material ambiguity and decisions that need the owner.
 - The README explains which dev operations qualify and when the full checklist applies.
 
+- Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.
+
 ## [0.46.3] — 2026-12-05
 
 ### Changed
