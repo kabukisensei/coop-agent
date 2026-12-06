@@ -6,7 +6,7 @@
 // Fabric list (platform_equivalents): parsing, the doctor rows, the model's
 // note, and that a file without the list sends the model what it sent before.
 import { strict as assert } from "node:assert";
-import { createHash } from "node:crypto";
+import { captureTurns, normalizeTranscript, TARGETS } from "./project-config-capture.mjs";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -207,20 +207,6 @@ try {
   });
 
   // --- Azure to Fabric equivalents (platform_equivalents) -----------------------
-  const WS = "11111111-1111-1111-1111-111111111111";
-  const ITEM = "22222222-2222-2222-2222-222222222222";
-  // Azure SQL dev and prod, a Fabric Warehouse as test, a serverless pool and a Fabric set as named sets.
-  const TARGETS = [
-    "profile:", "  client: Contoso",
-    "sql_targets:", "  default_environment: dev",
-    "  dev:", "    kind: azure_sql", "    server: contoso-dev.database.windows.net", "    database: contoso_dw",
-    "  test:", "    kind: fabric_warehouse", `    workspace_id: ${WS}`, `    item_id: ${ITEM}`, "    database: Contoso_DW",
-    "  prod:", "    kind: azure_sql", "    server: contoso-prod.database.windows.net", "    database: contoso_dw",
-    "  named:",
-    "    lake:", "      dev:", "        kind: synapse_serverless", "        server: contoso-ondemand.sql.azuresynapse.net", "        database: lake",
-    "    fabric:", "      dev:", "        kind: fabric_warehouse", `        workspace_id: ${WS}`, `        item_id: ${ITEM}`, "        database: Contoso_DW",
-    "",
-  ].join("\n");
   const entry = (name, target = "dev", fabric = ["workspace: Contoso Dev", "item: Contoso_DW", "kind: warehouse"]) =>
     [`  - name: ${name}`, "    azure:", `      target: ${target}`, "    fabric:", ...fabric.map((line) => `      ${line}`)].join("\n");
   const withList = (...entries) => `${TARGETS}platform_equivalents:\n${entries.join("\n")}\ntools:\n  fabric_cli:\n    enabled: true\n`;
@@ -520,19 +506,14 @@ try {
     // One turn in a fresh session: a new registration, so nothing is "already announced".
     const turn = async (text) => {
       writeFileSync(contract, text);
-      const handlers = {};
-      coopTools({ registerTool() {}, registerCommand() {}, on: (name, fn) => { handlers[name] = fn; }, sendMessage() {}, appendEntry() {} });
-      const ctx = { cwd: repo, ui: { setStatus() {}, notify() {} }, hasUI: false };
-      const first = await handlers.before_agent_start({ prompt: "hello" }, ctx);
-      const second = await handlers.before_agent_start({ prompt: "again" }, ctx);
-      return { first, second };
+      return captureTurns(coopTools, repo);
     };
     const without = `${TARGETS}tools:\n  fabric_cli:\n    enabled: true\n`;
     const absent = await turn(without);
     // Byte-for-byte transcript from v0.46.3 on this fixture. Normalize only the
     // temporary contract path (including JSON's Windows backslash escaping).
-    const transcript = JSON.stringify(absent).replaceAll(JSON.stringify(contract).slice(1, -1), "<contract>");
-    assert.equal(createHash("sha256").update(transcript).digest("hex"), "c19d16000e0a613e7dc1b6a9dc426b2339d92ae76c0de6c890f2c0e0448f6505");
+    const golden = JSON.parse(readFileSync(join(ROOT, "tests", "fixtures", "project-config-absent.json"), "utf8"));
+    assert.deepEqual(normalizeTranscript(absent, contract), golden);
     const content = absent.first.message.content;
     assert.ok(content.includes(sqlTargetsNote(repo).content), "the SQL targets note is there, as before");
     assert.ok(!/Azure to Fabric|platform_equivalents/.test(JSON.stringify(absent)), "no word of the list without the key");

@@ -6,6 +6,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
+- Projects without Azure to Fabric pairs receive the same launch context as in v0.46.3.
 - Project configuration checks now load the documented examples and compare startup messages for existing projects against v0.46.3.
 - Add `platform_equivalents` to a project file to pair an Azure SQL target with its Fabric workspace and item. Coop names the pair during migration work, and `coop doctor` warns about unusable entries.
 - **SQL targets explained in plain words.** The project file has two kinds of
