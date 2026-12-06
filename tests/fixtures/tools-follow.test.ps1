@@ -814,6 +814,25 @@ try {
   else { Ok 'an up-to-date account launches with no tools line, no worker and no record written' }
   $timingLine = @(($launchOut -split "`r?`n") | Where-Object { $_ -match "timing: this account's tools follow the package" }) | Select-Object -First 1
   if ($timingLine -and ([string]$timingLine -match ' (\d+) ms') -and [int]$Matches[1] -le 250) { Ok "launch timing on the up-to-date path: $($timingLine.Trim())" } else { Ko "the follow step on an up-to-date launch: '$timingLine'" $launchOut }
+  function Invoke-NoticeLaunch {
+    $argsList = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $snapshot 'bin\coop.ps1') + '"'))
+    $proc = Start-Process -FilePath $psExe -ArgumentList $argsList -WorkingDirectory $home2 -PassThru -NoNewWindow -RedirectStandardInput $in -RedirectStandardOutput $so -RedirectStandardError $se
+    $null = $proc.Handle
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) { Ko "notice launch failed (rc=$($proc.ExitCode))" }
+    return ([IO.File]::ReadAllText($so) + [IO.File]::ReadAllText($se))
+  }
+  # This account sees the machine waiting on the previous version, before setup is due.
+  $versionFile = Join-Path $snapshot 'VERSION'
+  [IO.File]::WriteAllText($versionFile, '0.45.9')
+  [IO.File]::WriteAllText((Get-CoopLastSeenVersionFile), '0.45.9')
+  [IO.File]::WriteAllText($marker, '0.45.9+' + (Get-CoopStampToolsKey $wantStamp))
+  $stateFile = Get-CoopUpdateStateFile
+  Write-CoopUpdateStateFile $stateFile (New-CoopUpdateState 'waiting: coop is open' '0.45.9' '0.46.0' '0.46.0' '')
+  $ready = Invoke-NoticeLaunch
+  if ($ready -notmatch 'An update to v0\.46\.0 is ready' -or (Invoke-NoticeLaunch) -match 'An update to .* is ready') { Ko 'the waiting release should be announced once' $ready }
+  [IO.File]::WriteAllText($versionFile, '0.46.0')
+  Write-CoopUpdateStateFile $stateFile (New-CoopUpdateState 'updated' '0.46.0' '' '0.46.0' '')
   # The terminal on a release that moved no pin (the marker's hash under an older version, nothing synced for
   # this version): the sync line, no start line, no worker, no record. Before, the launch decided due, printed
   # the start line, started a worker for nothing and suppressed the sync line.
@@ -832,7 +851,19 @@ try {
   $p = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-File', ('"' + (Join-Path $snapshot 'bin\coop.ps1') + '"')) -WorkingDirectory $home2 -PassThru -NoNewWindow -RedirectStandardInput $in -RedirectStandardOutput $so -RedirectStandardError $se
   $null = $p.Handle
   $p.WaitForExit()
-  if ($p.ExitCode -ne 0 -or ([IO.File]::ReadAllText($so) + [IO.File]::ReadAllText($se)) -match 'new coop version: run coop update') { Ko 'another terminal should open quietly on the same no-pin release' }
+  $repeat = [IO.File]::ReadAllText($so) + [IO.File]::ReadAllText($se)
+  if ($p.ExitCode -ne 0 -or $repeat -notmatch 'new coop version: run coop update') { Ko 'each terminal must show the sync hint while setup is pending' $repeat }
+  if (($launchOut + $repeat) -match 'coop updated to v0\.46\.0') { Ko 'the installed release notice should wait for the pending sync' }
+  Set-CoopBundledSyncDone
+  [System.IO.File]::WriteAllText($marker, $wantStamp)
+  $synced = Invoke-NoticeLaunch
+  if ($synced -notmatch 'coop updated to v0\.46\.0 .*releases/tag/v0\.46\.0' -or $synced -match 'new coop version|sessions and settings are unchanged') { Ko 'the first synced launch should show the brief installed release link' $synced }
+  if ((Invoke-NoticeLaunch) -match 'coop updated to v0\.46\.0|new coop version') { Ko 'the next synced launch should be quiet' }
+
+  Remove-Item -LiteralPath $marker -Force
+  foreach ($launch in 1..2) {
+    if ((Invoke-NoticeLaunch) -notmatch 'new tool pins for this coop') { Ko "missing tool setup hint on pending launch $launch" }
+  }
   [System.IO.File]::WriteAllText($marker, $wantStamp)
 
   # E8. the worker script itself, in a fresh process with its real load order (lib/common.ps1 and

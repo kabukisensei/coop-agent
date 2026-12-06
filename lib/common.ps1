@@ -1460,12 +1460,12 @@ function Enable-CoopStartupDefault {
 # The per-account marker of the version this account last launched.
 function Get-CoopLastSeenVersionFile { return (Join-Path (Get-CoopProfileDir) 'last-seen-version') }
 # Claim before printing so two simultaneous launches cannot announce a version
-# twice. Machine notices and a developer clone's nudge use their own directories.
-function New-CoopUpdateNoticeClaim([string]$Directory, [string]$Version) {
+# twice. Each kind of notice has its own per-account claim.
+function New-CoopUpdateNoticeClaim([ValidateSet('ready', 'updated', 'nudge')][string]$Kind, [string]$Version) {
   if ($Version -notmatch '^\d+\.\d+\.\d+$') { return $false }
   try {
-    $dir = [IO.Directory]::CreateDirectory((Join-Path $Directory 'update-notices'))
-    $file = [IO.File]::Open((Join-Path $dir.FullName $Version), 'CreateNew', 'Write', 'None')
+    $dir = [IO.Directory]::CreateDirectory((Join-Path (Get-CoopProfileDir) 'update-notices'))
+    $file = [IO.File]::Open((Join-Path $dir.FullName "$Kind-$Version"), 'CreateNew', 'Write', 'None')
     $file.Dispose()
     return $true
   } catch { return $false }
@@ -1491,6 +1491,7 @@ function Get-CoopUpdateLines {
 # one waiting; then the per-account marker moves to this version. Fail-soft and
 # silent on the account's very first launch (nothing to compare with).
 function Write-CoopUpdateLines {
+  param([switch]$DeferInstalled)
   if (-not (Test-CoopMachineInstall)) { return }
   try {
     $file = Get-CoopLastSeenVersionFile
@@ -1501,13 +1502,15 @@ function Write-CoopUpdateLines {
     if ($state -and ([string]$state.installed_version -eq [string]$script:CoopVersion) -and $state.release_url) { $url = [string]$state.release_url }
     $installed = [string]$script:CoopVersion
     $lines = @(Get-CoopUpdateLines -Installed $installed -LastSeen $seen -State $state -ReleaseUrl $url -Brief)
-    if ($lines.Count) {
-      # If both events happened between launches, prefer the actionable pending release.
-      $version = $installed
-      if ($state -and ([string]$state.last_result -like 'waiting*') -and (Test-CoopVersionNewer ([string]$state.pending_version) $installed)) {
-        $version = [string]$state.pending_version
-      }
-      if (New-CoopUpdateNoticeClaim (Get-CoopProfileDir) $version) { Coop-Notice $lines[-1] }
+    $changed = $seen -and $seen -ne $installed
+    $pending = $state -and ([string]$state.last_result -like 'waiting*') -and (Test-CoopVersionNewer ([string]$state.pending_version) $installed)
+    if ($pending -and (New-CoopUpdateNoticeClaim 'ready' $state.pending_version)) {
+      Coop-Notice $lines[-1]
+      # Keep the installed notice eligible for the next launch.
+      if ($changed) { return }
+    } elseif ($changed) {
+      if ($DeferInstalled) { return }
+      if (New-CoopUpdateNoticeClaim 'updated' $installed) { Coop-Notice $lines[0] }
     }
     if ($seen -ne [string]$script:CoopVersion) {
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
@@ -4588,7 +4591,7 @@ function Invoke-CoopUpdateNudge {
   $tag = Get-CoopRepoNextRelease
   if (-not $tag) { return }
   $behind = Get-CoopRepoBehindCount -Tag $tag
-  if ($behind -gt 0 -and (New-CoopUpdateNoticeClaim (Get-CoopEffectiveAgentDir) $tag.Substring(1))) {
+  if ($behind -gt 0 -and (New-CoopUpdateNoticeClaim 'nudge' $tag.Substring(1))) {
     Coop-Warn "coop-agent is $behind commit(s) behind release $tag — run: coop update"
   }
 }

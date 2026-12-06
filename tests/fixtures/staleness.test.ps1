@@ -28,6 +28,8 @@ try {
   $env:NO_COLOR = '1'
   $env:COOP_SKIP_AZ = '1'
   # The fetch marker lives in the effective agent dir: keep it inside the sandbox.
+  $saved['COOP_DIR'] = $env:COOP_DIR
+  $env:COOP_DIR = $env:HOME
   $env:COOP_AGENT_DIR = Join-Path $t 'agent'
   Remove-Item Env:\PI_CODING_AGENT_DIR -ErrorAction SilentlyContinue
   Remove-Item Env:\COOP_NO_ISOLATE -ErrorAction SilentlyContinue
@@ -75,6 +77,8 @@ try {
   if ($out.Trim()) { Ko 'throttled nudge must stay silent' $out } else { Ok 'throttled nudge stays silent' }
   # Count real release resolutions while keeping the fixture's Git decisions.
   $originalNextRelease = ${function:Get-CoopRepoNextRelease}
+  [void][IO.Directory]::CreateDirectory((Join-Path (Get-CoopProfileDir) 'update-notices'))
+  [IO.File]::WriteAllText((Join-Path (Get-CoopProfileDir) 'update-notices/ready-0.2.0'), '')
   $script:resolutions = 0
   function Get-CoopRepoNextRelease {
     $script:resolutions++
@@ -91,6 +95,7 @@ try {
   $out = Invoke-Captured { Invoke-CoopUpdateNudge }
   if ($out.Trim()) { Ko 'a new daily fetch must not repeat the same release nudge' $out }
 
+  if (-not (Test-Path -LiteralPath (Join-Path (Get-CoopProfileDir) 'update-notices/nudge-0.2.0') -PathType Leaf)) { Ko 'the release nudge needs its own account claim' }
   if ($script:resolutions -ne 2) { Ko "two daily nudges should each resolve the release exactly once (got $script:resolutions)" }
   ${function:Get-CoopRepoNextRelease} = $originalNextRelease
 
