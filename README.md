@@ -759,6 +759,7 @@ sql_targets:
 | `prod` | `ContosoDW` on the prod server |
 | `dev@reporting` | `ContosoReporting` on the dev server |
 | `prod@reporting` | `ContosoReporting` on the prod server |
+| SQL source control | Only the main `dev`, `test` and `prod` entries |
 
 `coop schema compare` on its own compares `dev` to `prod`; `coop schema compare
 --source dev@reporting` compares `dev@reporting` to `prod@reporting`. The comments

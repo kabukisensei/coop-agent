@@ -77,6 +77,7 @@ try {
     assert.match(help.named, /extra database beside the main one/);
     assert.match(help.named, /<env>@<set>, for example dev@reporting/);
     assert.match(help.named, /never the default/);
+    assert.match(help.named, /SQL source control takes only the main dev, test and prod entries/);
     // The Project pane gets the same two sentences with the form's data.
     const root = join(tmp, "pane");
     mkdirSync(join(root, ".git"), { recursive: true });
@@ -118,6 +119,7 @@ try {
     assert.match(section, /main database in each environment/);
     assert.match(section, /extra, named group of databases/);
     assert.match(section, /`<env>@<set>`, for example `dev@reporting`/);
+    assert.match(section, /\| SQL source control \| Only the main `dev`, `test` and `prod` entries \|/);
     const yaml = /```yaml\n(sql_targets:[\s\S]*?)```/.exec(section);
     assert.ok(yaml, "the section has a worked example");
     const path = projectFile("readme", yaml[1]);
