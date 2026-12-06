@@ -6,6 +6,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
+- Developer checkouts reuse the release they just found when checking for an update at launch.
 - Coop shows a release notice once per version, including when several terminals open while an update is waiting.
 
 ### Fixed

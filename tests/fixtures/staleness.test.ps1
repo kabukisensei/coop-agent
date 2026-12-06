@@ -73,6 +73,13 @@ try {
   # 5. The launch nudge warns exactly when it fetches: throttled now -> silent.
   $out = Invoke-Captured { Invoke-CoopUpdateNudge }
   if ($out.Trim()) { Ko 'throttled nudge must stay silent' $out } else { Ok 'throttled nudge stays silent' }
+  # Count real release resolutions while keeping the fixture's Git decisions.
+  $originalNextRelease = ${function:Get-CoopRepoNextRelease}
+  $script:resolutions = 0
+  function Get-CoopRepoNextRelease {
+    $script:resolutions++
+    & $originalNextRelease
+  }
   # Age the marker past the throttle window and it fires with the behind-count.
   [System.IO.File]::SetLastWriteTime($marker, (Get-Date).AddDays(-2))
   $out = Invoke-Captured { Invoke-CoopUpdateNudge }
@@ -83,6 +90,9 @@ try {
   [IO.File]::SetLastWriteTime($marker, (Get-Date).AddDays(-2))
   $out = Invoke-Captured { Invoke-CoopUpdateNudge }
   if ($out.Trim()) { Ko 'a new daily fetch must not repeat the same release nudge' $out }
+
+  if ($script:resolutions -ne 2) { Ko "two daily nudges should each resolve the release exactly once (got $script:resolutions)" }
+  ${function:Get-CoopRepoNextRelease} = $originalNextRelease
 
   # 6. Non-git copy: helpers are silent no-ops (0 behind, fetch not applicable).
   $plain = Join-Path $t 'plain'

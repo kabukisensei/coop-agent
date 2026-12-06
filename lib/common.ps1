@@ -4571,8 +4571,8 @@ function Invoke-CoopRepoFetchThrottled {
 # missing, or the count is unknowable, so a checkout that is ahead, diverged or
 # held is never told to run an update that would not move it.
 function Get-CoopRepoBehindCount {
+  param([string]$Tag = (Get-CoopRepoNextRelease))
   $ErrorActionPreference = 'Continue'
-  $tag = Get-CoopRepoNextRelease
   if (-not $tag) { return 0 }
   $out = Get-CoopRepoGitLine @('rev-list', '--count', "HEAD..refs/tags/$tag")
   if ($out -match '^\d+$') { return [int]$out }
@@ -4587,7 +4587,7 @@ function Invoke-CoopUpdateNudge {
   if (-not (Invoke-CoopRepoFetchThrottled)) { return }
   $tag = Get-CoopRepoNextRelease
   if (-not $tag) { return }
-  $behind = Get-CoopRepoBehindCount
+  $behind = Get-CoopRepoBehindCount -Tag $tag
   if ($behind -gt 0 -and (New-CoopUpdateNoticeClaim (Get-CoopEffectiveAgentDir) $tag.Substring(1))) {
     Coop-Warn "coop-agent is $behind commit(s) behind release $tag — run: coop update"
   }
