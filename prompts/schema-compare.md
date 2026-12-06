@@ -15,9 +15,9 @@ Required steps:
    example `dev@lakehouse`), `snapshot` or `repo[:<name>]`. If a side is not a ready
    entry, the tool says `target_invalid`: offer `/setup-project` (or the Project
    pane) to add it, then `/new`; do not guess ids.
-   When the user says to move or compare something "from here to here" between
-   Azure and Fabric, resolve both sides through the project file's
-   `platform_equivalents` list (the Azure to Fabric equivalents note) and say
+   If the launch context lists Azure to Fabric equivalents and the user asks to
+   move or compare something "from here to here" between Azure and Fabric, resolve both sides through the project file's
+   `platform_equivalents` list and say
    which pair you used: the Azure side is that pair's `sql_targets` entry, and the
    Fabric side is a side only when a `sql_targets` entry names that item; when
    none does, say so and offer to add one. No list, or no pair that fits: ask

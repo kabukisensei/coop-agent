@@ -14,10 +14,10 @@ Required steps:
    marked `(manual)`, `(coop)` or `(check)`, committed under `.coop/runbooks/`.
 2. Show the plan first: the runbook's title, its steps in order with their
    markers, and which `(coop)` steps will touch which targets (from the project
-   file's `sql_targets`). A step that moves something "from here to here"
-   between Azure and Fabric means a pair in the project file's
-   `platform_equivalents` list: resolve both sides through it and name the pair
-   in the plan; if no pair fits, ask instead of guessing. Wait for the user's go
+   file's `sql_targets`). If the launch context lists Azure to Fabric equivalents
+   and a step moves something "from here to here" between Azure and Fabric,
+   resolve both sides through the project file's `platform_equivalents` list and
+   name the pair in the plan. If the sides are unclear, ask. Wait for the user's go
    before the first step.
 3. Walk the steps in the file's order, never skipping or reordering one. A
    `(manual)` step is the user's: state it, wait until they say it is done. A

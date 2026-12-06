@@ -588,6 +588,7 @@ try {
     // /schema-compare and /runbook read "from here to here" through the list.
     for (const prompt of ["schema-compare.md", "runbook.md"]) {
       const body = readFileSync(join(ROOT, "prompts", prompt), "utf8").replace(/\s+/g, " ");
+      assert.match(body, /if the launch context lists Azure to Fabric equivalents/i, prompt);
       assert.match(body, /"from here to here" between Azure and Fabric/, prompt);
       assert.match(body, /resolve both sides through (the project file's `platform_equivalents` list|it)/, prompt);
       assert.match(body, /`platform_equivalents`/, prompt);
