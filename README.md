@@ -664,22 +664,14 @@ command text and should not be shared as sanitized exports.
     configured daily log before the final response.
 11. Commit docs/logs/site **only with approval**; never commit source.
 
-**Shorter lanes for simple work.** A small edit (one file or object, about 20
-changed lines, nothing destructive, not production) takes the skill's *quick lane*:
-one line saying what will change, then the change, with the lineage lookup, backup,
-standards check and diff kept. A simple operation on dev that you named (one object,
-one script run, or a data move of a few named tables between dev databases, with
-nothing dropped or renamed and no model or report change) takes the *dev lane*: no
-plan-and-approve turn, no standards sweep and no separate `standards_check` request;
-coop reads the target, does the work and ends with a short summary (what ran, what
-changed, row counts when data moved, what was not checked). **What never skips:**
-every approval prompt (each dev write still shows its statement and asks), the
-backup of edited files, keeping secrets out, and the full checklist for production,
-test, any drop or rename, work beyond what you named, or a surprise such as an
-error or an unexpected row count. coop also asks fewer questions: it proceeds on a
-stated or obvious default, names the assumption in its summary, and asks only for
-a conflict with the project file or guardrails, an ambiguity that changes behavior
-or safety, or a decision that is yours.
+Small edits keep the quick lane’s standards review. A named operation on
+contract-labelled dev (one object, one script, or one move of up to three named
+tables between dev databases) skips the separate plan turn, standards sweep and
+review request. Coop reads targets first, backs up edited files, protects secrets,
+honors write approvals and reports counts for data moves. Production, test,
+unlabelled targets, a drop, rename or truncate, an unspecified delete, a
+client-facing or semantic-model change, wider scope or an unexpected result
+takes the operation through the full checklist.
 
 On non-trivial work the skill adds a few habits — vertical slices, codifying
 repeated corrections, and applying review feedback as Markdown annotations — with

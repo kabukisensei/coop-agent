@@ -13,10 +13,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Workflow prompts use answers already in the conversation, project or repo.
   Coop records obvious defaults in its summary and asks about conflicts,
   material ambiguity and decisions that need the owner.
-- **The README says what the short lanes skip.** "Workflow & guardrails" has one
-  paragraph on the quick lane and the dev lane: what each skips, and what never
-  skips (approval prompts, backups, secrets, and the full checklist for
-  production, test, drops, renames, extra scope or a surprise).
+- The README explains which dev operations qualify and when the full checklist applies.
 
 ## [0.46.3] — 2026-12-05
 
