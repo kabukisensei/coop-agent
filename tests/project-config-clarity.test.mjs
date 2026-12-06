@@ -249,6 +249,20 @@ try {
     }
   });
 
+  await t("Todo labels are usable and numeric names explain when to quote them", () => {
+    const text = withList(entry("Todo list", "dev", ["workspace: Todo Team", "item: Todo Items", "kind: warehouse", "note: Todo list"]));
+    assert.deepEqual(lib.platformEquivalents(text).problems, []);
+    for (const placeholder of ["TODO: later", "TODO", "TODO later"]) {
+      assert.match(lib.platformEquivalents(withList(entry("pair", "dev", [`workspace: "${placeholder}"`, "item: DW", "kind: warehouse"]))).problems[0], /TODO to fill in/);
+    }
+    for (const [field, value] of [["name", "2024"], ["workspace", "0x10"], ["item", "2.5"]]) {
+      const from = { name: "warehouse", workspace: "Contoso Dev", item: "Contoso_DW" }[field];
+      const pair = entry("warehouse").replace(`${field}: ${from}`, `${field}: ${value} # label`);
+      assert.match(lib.platformEquivalents(withList(pair)).problems[0], new RegExp(`${field}.*must be quoted`));
+      assert.deepEqual(lib.platformEquivalents(withList(pair.replace(value, JSON.stringify(value)))).problems, []);
+    }
+  });
+
   await t("empty optional notes keep a migration pair usable", () => {
     for (const note of ["note:", "note:   # later"]) {
       const pair = entry("warehouse").replace("    fabric:", `      ${note}\n    fabric:`) + `\n      ${note}`;

@@ -29,6 +29,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the section itself changed.
 
 ### Fixed
+- Migration pairs accept names such as “Todo Items”. Doctor asks you to quote a numeric name so YAML reads it as text.
 - Doctor shortens long migration target and kind values and tells you when a configured SQL target needs a valid kind.
 - Migration notes are quoted in the launch context. Coop removes invisible formatting controls and identifies names and notes as project labels.
 - An empty note or a comment after `note:` now leaves an Azure to Fabric pair usable.
