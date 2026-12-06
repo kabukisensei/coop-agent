@@ -383,15 +383,6 @@ try {
   Write-CoopUpdateLines
   if ($script:CoopWarnSink.Count) { Ko 'repeat launch repeated the pending release' }
   $script:CoopVersion = '0.38.0'
-  Write-CoopUpdateLines
-  if ($script:CoopWarnSink.Count -or [IO.File]::ReadAllText($seenFile) -ne '0.38.0') { Ko 'a release announced while pending must advance the installed marker quietly' }
-
-  # Another account last launched the old package and missed the pending notice.
-  $env:COOP_DIR = Join-Path $t 'second-account'
-  $seenFile = Get-CoopLastSeenVersionFile
-  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $seenFile))
-  [IO.File]::WriteAllText($seenFile, '0.37.0')
-  $script:CoopVersion = '0.38.0'
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   Write-CoopUpdateLines
   $second = @($script:CoopWarnSink)
@@ -401,7 +392,29 @@ try {
   $script:CoopWarnSink.Clear()
   Write-CoopUpdateLines
   if ($script:CoopWarnSink.Count) { Ko 'the installed release should be announced once' }
-  $env:COOP_DIR = $home2
+  # A second account missed the ready notice and last ran the preceding version.
+  $env:COOP_DIR = Join-Path $t 'second-account'
+  $seenFile = Get-CoopLastSeenVersionFile
+  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $seenFile))
+  [IO.File]::WriteAllText($seenFile, '0.37.0')
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'coop updated to v0.38.0*') { Ko 'an account that missed ready still gets the installed release link' }
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count) { Ko 'the second account repeated the installed notice' }
+
+  # Two events between launches: show ready first and keep the installed link eligible.
+  $env:COOP_DIR = Join-Path $t 'third-account'
+  $seenFile = Get-CoopLastSeenVersionFile
+  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $seenFile))
+  [IO.File]::WriteAllText($seenFile, '0.36.0')
+  $script:CoopVersion = '0.37.0'
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'An update to v0.38.0 is ready*') { Ko 'two release events should show just the waiting release first' }
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'coop updated to v0.37.0*') { Ko 'the installed release link was lost when a newer release was waiting' }
+  Remove-Item Env:\COOP_DIR -ErrorAction SilentlyContinue
   $script:CoopWarnSink = $null
   $script:CoopVersion = '0.37.0'
 
