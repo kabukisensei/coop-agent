@@ -76,7 +76,9 @@ full sequence. Check the whole request against these conditions before the first
   SQL, called procedure bodies, three-part names and linked-server names.
 - The user asks to run one named script, create or alter one live dev object
   from the user's own script text, or move up to three named tables between dev
-  databases in one data move. A named setup script for that same move
+  databases in one data move. Every data move, including one run by a named
+  script, requires the request to name every table. A move of four or more
+  tables takes the full sequence. A named setup script for that same move
   fits only if all its effects serve that move. Independent operations need the
   full sequence.
 - The work has no client-facing, report or semantic-model change. A delete must

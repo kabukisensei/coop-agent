@@ -209,6 +209,7 @@ for (const requirement of [
   /If coop creates or changes SQL, DAX or model source or object definitions, use the quick lane above for a small source edit that meets its conditions, or use the full sequence/,
   /run one named script, create or alter one live dev object from the user's own script text, or move up to three named tables between dev databases in one data move/,
   /setup script for that same move .* all its effects serve that move/,
+  /Every data move, including one run by a named script, requires the request to name every table\. A move of four or more tables takes the full sequence/,
   /Independent operations need the full sequence/,
   /no client-facing, report or semantic-model change/,
   /delete must name the exact data to delete in the user's request/,
