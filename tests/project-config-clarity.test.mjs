@@ -21,15 +21,22 @@ const tmp = mkdtempSync(join(tmpdir(), "coop-config-clarity-"));
 mkdirSync(join(tmp, "home"), { recursive: true });
 process.env.HOME = join(tmp, "home");
 process.env.USERPROFILE = join(tmp, "home");
-for (const name of ["COOP_DIR", "COOP_AGENT_DIR", "PI_CODING_AGENT_DIR", "COOP_PROJECT_YML"]) delete process.env[name];
+// The standards status path goes too: the in-process /schema-compare capture below
+// fails its offline standards lookup, and that failure is written to the status file.
+// Without the variable it lands under the capture's temporary standards root.
+for (const name of ["COOP_DIR", "COOP_AGENT_DIR", "PI_CODING_AGENT_DIR", "COOP_PROJECT_YML", "COOP_STANDARDS_STATE"]) delete process.env[name];
 const lib = await import("../lib/project-contract.mjs");
 const { loadProject } = await import("../desktop/lib/project-form.mjs");
 const dist = process.env.COOP_TEST_DIST;
 assert.ok(dist, "COOP_TEST_DIST names the folder with the bundled coop-tools.mjs (tests/run.sh sets it)");
 const { runProjectWizard } = await import(pathToFileURL(`${dist}/coop-tools.mjs`).href);
 
+// `--only <test name>` runs that one test. The direct-run test below starts this file
+// again that way; an argument cannot leak in from the caller's shell as a variable can.
+const only = process.argv[2] === "--only" ? process.argv[3] : "";
 let n = 0;
 const t = async (name, fn) => {
+  if (only && name !== only) return;
   await fn();
   n++;
   console.log(`  ✓ ${name}`);
@@ -734,6 +741,21 @@ try {
         else process.env[key] = saved[key];
       }
     }
+  });
+
+  await t("this file run by hand leaves the caller's standards status file alone", () => {
+    // tests/run.sh clears COOP_STANDARDS_STATE before it runs this file. A direct run
+    // inherits the shell's, and the in-process /schema-compare capture above records a
+    // failed offline standards lookup. Run that test alone in a second process, as a
+    // direct run with the variable set.
+    const sentinel = join(tmp, "direct-run-standards-status.json");
+    const status = '{"ok":true,"state":"fresh","revision":"sentinel"}\n';
+    writeFileSync(sentinel, status);
+    const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--only", "expanded commands without a migration list match v0.46.3"],
+      { cwd: ROOT, encoding: "utf8", env: { ...process.env, COOP_TEST_DIST: dist, COOP_STANDARDS_STATE: sentinel } });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /^project-config-clarity: 1 test\(s\) passed$/m, "the capture test ran in the second process");
+    assert.equal(readFileSync(sentinel, "latin1"), status, "the caller's status file keeps its bytes");
   });
 
   await t("the standalone schema compare capture leaves the caller's standards status file alone", () => {
