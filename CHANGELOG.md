@@ -11,7 +11,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Operators see who will own the schedule after a write and approve enabling it after a warning about past start times. The runbook checks recent pipeline runs and compares the writable settings after resume.
 - A refused schedule update stops the runbook.
 - Runbook authors identify the schedule by ID and specify the five deployment steps. Before pausing, operators see other enabled schedules, check active runs and confirm the unlock lasts through verification.
-- The baseline is saved in the client's backups folder and read again at restore and verification. Unverified restoration leads the final summary with the outstanding schedule state.
+- The baseline is saved in the client's backups folder and read again at restore and verification. If restoration cannot be verified, the summary opens with “Schedule restoration unverified” and gives the last observation and the failed check.
 - Delete/recreate requires confirmation that this schedule cannot be updated in place, then separate authorization from the committed runbook or the operator. An invalid request body must be corrected first.
 
 ### Fixed

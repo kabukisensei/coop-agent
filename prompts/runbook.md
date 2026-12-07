@@ -95,5 +95,7 @@ Tell the operator before pausing that pause and resume each set the owner to the
 After any failure or interruption, stop the deployment, read and report the schedule's
 current state and identify the outstanding restoration step. Ask the operator how
 to recover before resuming a failed deployment's schedule.
-If restoration is unverified, lead the final summary with "schedule still paused / deleted".
-State the last confirmed condition, what is unknown, the baseline location and the next recovery step.
+If restoration is unverified, lead the final summary with "Schedule restoration unverified".
+Give the last observed state and when it was observed, then the failed check.
+Describe the current schedule as paused or deleted only when a read confirms it.
+If the current state is unknown, say so. Give the baseline location and the next recovery step.

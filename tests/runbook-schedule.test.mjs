@@ -73,7 +73,10 @@ test("failure or interruption leads with the outstanding recovery and waits for 
   const instructions = prose(failure);
   assert.match(instructions, /After any failure or interruption, stop the deployment, read and report the schedule's current state and identify the outstanding restoration step/);
   assert.match(instructions, /Ask the operator how to recover before resuming a failed deployment's schedule/);
-  assert.match(instructions, /If restoration is unverified, lead the final summary with "schedule still paused \/ deleted"/);
+  assert.match(instructions, /last observed state and when it was observed, then the failed check/i);
+  assert.match(instructions, /current schedule as paused or deleted only when a read confirms it/i);
+  assert.match(instructions, /If the current state is unknown, say so/);
+  assert.match(instructions, /If restoration is unverified, lead the final summary with "Schedule restoration unverified"/);
 });
 
 test("authors see the fixed schedule identity and required sequence", () => {
