@@ -351,6 +351,22 @@ try {
     assert.deepEqual(lib.platformEquivalentsDoctorLines(text), [["ok", "platform_equivalents: 3 Azure to Fabric pairs (warehouse, Lake views, prod.warehouse)", ""]]);
   });
 
+  await t("doctor stops reading migration item bodies at the twenty-first dash", () => {
+    const first = Array.from({ length: 20 }, (_, i) => entry(`pair ${i + 1}`));
+    const ignored = "  - name: overflow\n stray: outside the item\n" + entry("later");
+    const rows = lib.platformEquivalentsDoctorLines(withList(...first, ignored));
+    assert.equal(rows[0][0], "ok");
+    assert.match(rows[0][1], /20 Azure to Fabric pairs .*pair 20\)$/);
+    assert.deepEqual(rows.slice(1).map(([level, message]) => [level, message]), [
+      ["warn", "platform_equivalents holds more than 20 entries; the first 20 are read"],
+    ]);
+    // An invalid entry among the first twenty still consumes its slot.
+    first[0] = "  - name: incomplete";
+    const parsed = lib.platformEquivalents(withList(...first, entry("overflow")));
+    assert.deepEqual(parsed.entries.map((e) => e.name), first.slice(1).map((_, i) => `pair ${i + 2}`));
+    assert.equal(parsed.problems.length, 2);
+  });
+
   const malformedLists = [];
   await t("platform_equivalents: a malformed entry is named and left out, the others still load, nothing throws", () => {
     const long = "x".repeat(161);
