@@ -122,3 +122,10 @@ test("the skill scopes the session-start workspace check to a prod workspace", (
   assert.doesNotMatch(skill, /(?<!For a prod workspace, )verify the workspace ID was labelled prod/i);
   assert.match(preflight, /For prod, check the workspace GUID before every write\. Verify the workspace ID was labelled prod/);
 });
+
+test("session-start evidence is a native SQL read that returned without contract_changed", () => {
+  for (const instructions of [preflight, skill]) {
+    assert.match(instructions, /The current file alone cannot prove this\. Acceptable evidence is a native SQL read earlier in this session, after you read the contract file, that returned without `contract_changed`\./);
+    assert.match(instructions, /The guardrails build their snapshot at the first governed call, not at session start\./);
+  }
+});

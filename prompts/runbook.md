@@ -54,7 +54,10 @@ For an approved DELETE or POST, likewise put the relative path directly after th
 DELETE addresses the schedule ID. POST addresses the collection and uses a reviewed body file.
 
 For prod, check the workspace GUID before every write. Verify the workspace ID was labelled prod in the contract loaded at session start.
-The current file alone cannot prove this. If the contract changed since session start
+The current file alone cannot prove this. Acceptable evidence is a native SQL read earlier in this session,
+after you read the contract file, that returned without `contract_changed`.
+The guardrails build their snapshot at the first governed call, not at session start.
+If the contract changed since session start
 or the snapshot cannot be established, hand the exact command to the operator or ask for a fresh session.
 Expect a PRODUCTION confirmation at the desk for each write only if the workspace GUID matches `sql_targets.prod.workspace_id` or
 `sql_targets.named.<set>.prod.workspace_id` in the session's frozen contract

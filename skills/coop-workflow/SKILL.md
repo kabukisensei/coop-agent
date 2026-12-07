@@ -65,7 +65,10 @@ permissions error or timeout is a stop. [Delete Item Schedule](https://learn.mic
 [Create Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/create-item-schedule)
 
 For a prod workspace, verify the workspace ID was labelled prod in the contract loaded at session start.
-The current file alone cannot prove this. If the contract changed since session start
+The current file alone cannot prove this. Acceptable evidence is a native SQL read earlier in this session,
+after you read the contract file, that returned without `contract_changed`.
+The guardrails build their snapshot at the first governed call, not at session start.
+If the contract changed since session start
 or the snapshot cannot be established, hand the exact command to the operator or ask for a fresh session.
 
 ## Quick lane (small tasks)
