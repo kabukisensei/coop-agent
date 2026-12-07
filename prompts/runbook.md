@@ -72,11 +72,13 @@ Tell the operator before pausing that pause and resume each set the owner to the
 
 1. **Pause.** Follow the coop-workflow schedule procedure. If already disabled, leave
    it disabled. Otherwise change only `enabled` to false and GET to verify the paused
-   definition. If the PATCH is refused, stop. Stop on permission failure or timeout.
+   definition. If the operator declines the PATCH, stop. Stop on permission failure or timeout.
    Correct an invalid request body first and seek approval for the corrected PATCH.
    Confirm that in-place update is unsupported for this schedule before considering delete/recreate.
+   Unsupported means the service's error for a valid body says the update is not supported.
+   Show that error verbatim to the operator.
    Check the named fallback in the committed revision with `git show HEAD:.coop/runbooks/<name>.md` in the runbook repository.
-   Use delete/recreate only if the committed
+   Use delete/recreate only after that error, and only if the committed
    runbook names it or the operator authorizes it after seeing the PATCH failure.
    Follow the skill's recreation checks and verify absence after deletion.
 2. **Deploy.** After confirming the schedule is disabled or absent, list the pipeline's job

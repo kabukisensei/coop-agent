@@ -14,9 +14,9 @@ const [pause, , , resume, verify] = steps;
 test("workflow uses an in-place toggle and scopes the destructive fallback", () => {
   assert.match(skill, /PATCH https:\/\/api\.fabric\.microsoft\.com\/v1\/workspaces\/\{workspaceId\}\/items\/\{itemId\}\/jobs\/\{jobType\}\/schedules\/\{scheduleId\}/);
   assert.match(skill, /saved `configuration` object in full, `enabled` as a boolean \(false to pause, the saved value to restore\), and `executionData` verbatim when present/);
-  assert.match(skill, /If the PATCH is refused, stop/);
+  assert.match(skill, /If the operator declines the PATCH, stop/);
   assert.doesNotMatch(skill, /as with interval-based schedules/i);
-  assert.match(pause, /If the PATCH is refused, stop/);
+  assert.match(pause, /If the operator declines the PATCH, stop/);
   for (const instructions of [pause, skill]) {
     assert.match(instructions, /only if the committed runbook names it or the operator authorizes it after seeing the PATCH failure/i);
   }
@@ -127,5 +127,14 @@ test("session-start evidence is a native SQL read that returned without contract
   for (const instructions of [preflight, skill]) {
     assert.match(instructions, /The current file alone cannot prove this\. Acceptable evidence is a native SQL read earlier in this session, after you read the contract file, that returned without `contract_changed`\./);
     assert.match(instructions, /The guardrails build their snapshot at the first governed call, not at session start\./);
+  }
+});
+
+test("a declined PATCH stops and unsupported means the service's verbatim error", () => {
+  for (const instructions of [pause, skill]) {
+    assert.match(instructions, /If the operator declines the PATCH, stop\./);
+    assert.doesNotMatch(instructions, /PATCH is refused/i);
+    assert.match(instructions, /before considering delete\/recreate\. Unsupported means the service's error for a valid body says the update is not supported\. Show that error verbatim to the operator\./);
+    assert.match(instructions, /Use delete\/recreate only after that error, and only if the committed runbook names it or the operator authorizes it after seeing the PATCH failure\./);
   }
 });

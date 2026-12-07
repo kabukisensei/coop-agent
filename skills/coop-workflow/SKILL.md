@@ -50,11 +50,13 @@ with a past start time can trigger an immediate run. [Update Item Schedule](http
 
 Taking over the pipeline leaves its existing schedules with their owners. [Job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
 
-If the PATCH is refused, stop. Stop on permission failure or timeout.
+If the operator declines the PATCH, stop. Stop on permission failure or timeout.
 Correct an invalid request body first and seek approval for the corrected PATCH.
 Confirm that in-place update is unsupported for this schedule before considering delete/recreate.
+Unsupported means the service's error for a valid body says the update is not supported.
+Show that error verbatim to the operator.
 Check the named fallback in the committed revision with `git show HEAD:.coop/runbooks/<name>.md` in the runbook repository.
-Use delete/recreate only if the committed runbook names it
+Use delete/recreate only after that error, and only if the committed runbook names it
 or the operator authorizes it after seeing the PATCH failure. Each write still needs
 its own approval. Before DELETE, establish that
 the available create operation can reproduce the complete saved settings and that
