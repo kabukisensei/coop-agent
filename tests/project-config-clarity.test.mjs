@@ -614,6 +614,87 @@ try {
     assert.deepEqual(run.stdout.trim().split(/\r?\n/), paths.flatMap(() => expected));
   });
 
+  await t("a value the Python reader cannot convert costs its own pair only, inside or past the 20-entry cap", () => {
+    // Python 3.11+ refuses to convert a decimal of more than 4,300 digits (ValueError).
+    // The limit is set here in case the caller's shell turned it off.
+    const env = { ...process.env, PYTHONINTMAXSTRDIGITS: "4300" };
+    const py = (args) => {
+      const run = spawnSync(PYTHON, args, { encoding: "utf8", env });
+      assert.equal(run.status, 0, run.stderr);
+      return run.stdout;
+    };
+    const load = (file) => JSON.parse(py(["-c",
+      "import json, sys; sys.path.insert(0, sys.argv[1]); import _yaml; print(json.dumps(_yaml.load(sys.argv[2])))",
+      join(ROOT, "lib"), file]));
+    const sql = (file, command) => py([join(ROOT, "lib", "sql_targets.py"), "--project", file, command]);
+    assert.equal(Number(py(["-c", "import sys; sys.path.insert(0, sys.argv[1]); import _yaml; print(_yaml._MAX_EQUIVALENTS)", join(ROOT, "lib")])), lib.MAX_PLATFORM_EQUIVALENTS, "both readers stop at the same entry");
+    const huge = "9".repeat(5000);
+    const tools = "tools:\n  fabric_cli:\n    enabled: true\n";
+    const clean = TARGETS + tools;
+    const show = sql(projectFile("oversized-none", clean), "show");
+    const rows = sql(projectFile("oversized-none", clean), "doctor-lines");
+    assert.equal(JSON.parse(show).configured, true);
+    assert.equal(JSON.parse(show).targets.dev.database, "contoso_dw");
+    assert.match(rows, /^ok\tsql_targets\.dev \(default\): Azure SQL Database contoso-dev\.database\.windows\.net \/ contoso_dw\t$/m);
+    // The list before the targets and after them: the sections on both sides still load.
+    const around = (list) => [`profile:\n  client: Contoso\n${list}${TARGETS.slice("profile:\n  client: Contoso\n".length)}${tools}`, TARGETS + list + tools];
+    const pairs = (count, bad, field) => "platform_equivalents:\n" + Array.from({ length: count }, (_, i) => (i + 1 === bad ? field(entry(`pair ${i + 1}`)) : entry(`pair ${i + 1}`))).join("\n") + "\n";
+    const fields = {
+      "a note": (text) => `${text}\n      note: ${huge}`,
+      "the name": (text) => text.replace(/- name: .*/, `- name: ${huge}`),
+      "an inline mapping": (text) => text.replace("    azure:\n      target: dev", `    azure: { target: ${huge} }`),
+      "a field on the dash line": (text) => text.replace(/- name: (.*)/, `- size: ${huge}\n    name: $1`),
+    };
+    for (const [what, field] of Object.entries(fields)) {
+      for (const [where, count, bad] of [["inside the cap", 5, 3], ["at the cap", 25, 20], ["just past the cap", 25, 21], ["well past the cap", 25, 24]]) {
+        for (const [i, text] of around(pairs(count, bad, field)).entries()) {
+          const label = `${what}, ${where}, ${i ? "list last" : "list first"}`;
+          const file = projectFile("oversized", text);
+          assert.equal(sql(file, "show"), show, `${label}: sql_targets show`);
+          if (i) assert.equal(sql(file, "doctor-lines"), rows, `${label}: sql_targets doctor-lines`);
+          const data = load(file);
+          assert.deepEqual(Object.keys(data).sort(), ["platform_equivalents", "profile", "sql_targets", "tools"], label);
+          assert.equal(data.profile.client, "Contoso", label);
+          assert.equal(data.tools.fabric_cli.enabled, true, label);
+          // The pair with the value is unread (null); no pair past the cap is decoded.
+          const read = Math.min(count, lib.MAX_PLATFORM_EQUIVALENTS);
+          assert.deepEqual(data.platform_equivalents.map((e) => e && e.name),
+            Array.from({ length: read }, (_, n) => (n + 1 === bad ? null : `pair ${n + 1}`)), label);
+          if (i) assert.equal(py([join(ROOT, "lib", "_yaml.py"), "get", file, "sql_targets.dev.database"]).trim(), "contoso_dw", label);
+          assert.deepEqual(lib.sqlTargetEntries(text), lib.sqlTargetEntries(clean), label);
+          assert.doesNotThrow(() => { lib.platformEquivalents(text); lib.platformEquivalentsNote(text); lib.platformEquivalentsDoctorLines(text); }, label);
+        }
+      }
+    }
+    // The same value where the list is not a block list of entries: the key is unread.
+    for (const [shape, value] of [
+      ["an inline list", `platform_equivalents: [${huge}]\n`],
+      ["an inline mapping", `platform_equivalents: { name: ${huge} }\n`],
+      ["a scalar", `platform_equivalents: ${huge}\n`],
+      ["a mapping block", `platform_equivalents:\n  size: ${huge}\n`],
+    ]) {
+      for (const [i, text] of around(value).entries()) {
+        const label = `${shape}, ${i ? "list last" : "list first"}`;
+        const file = projectFile("oversized-shape", text);
+        assert.equal(sql(file, "show"), show, `${label}: sql_targets show`);
+        assert.equal(sql(file, "doctor-lines"), rows, `${label}: sql_targets doctor-lines`);
+        const data = load(file);
+        assert.equal(data.platform_equivalents, null, label);
+        assert.equal(data.tools.fabric_cli.enabled, true, label);
+      }
+    }
+    // Entries under a line that is not one (`pairs:`), one with the value: the sections still load.
+    for (const [i, text] of around(pairs(3, 2, fields["a note"]).replace("platform_equivalents:\n", "platform_equivalents:\n  pairs:\n")).entries()) {
+      const file = projectFile("oversized-nested", text);
+      assert.equal(sql(file, "show"), show, `under pairs:, ${i}`);
+      assert.equal(load(file).tools.fabric_cli.enabled, true, `under pairs:, ${i}`);
+    }
+    // A well-formed list of more than 20 entries: the Python reader keeps the first 20.
+    const many = load(projectFile("oversized-many", TARGETS + pairs(23, 0) + tools));
+    assert.deepEqual(many.platform_equivalents.map((e) => e.name), Array.from({ length: 20 }, (_, n) => `pair ${n + 1}`));
+    assert.equal(many.tools.fabric_cli.enabled, true);
+  });
+
   await t("platform_equivalents absent: nothing is read, no doctor row, and the rest of the file reads the same with or without the list", async () => {
     assert.deepEqual(lib.platformEquivalents(TARGETS), { present: false, entries: [], problems: [] });
     assert.equal(lib.platformEquivalentsNote(TARGETS), null);

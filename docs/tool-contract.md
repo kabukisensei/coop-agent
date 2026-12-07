@@ -1120,7 +1120,11 @@ prints an `ok` row (`no entries yet`) and no warning. A value that is neither
 block with no `- name:` entry) is ignored with one warning. When
 other lines come before the first `- name:` entry (for example the list nested
 under a `pairs:` key), those lines get one warning and the entries after them are
-read. More than 20 entries: the first 20 are read.
+read. More than 20 entries: the first 20 are read. The Python reader of the
+project file (`lib/_yaml.py`, which `sql_targets` and `coop doctor` load through)
+keeps to the same 20 and decodes nothing past them. A value it cannot convert,
+such as an unquoted number thousands of digits long, leaves that one entry
+unread; `sql_targets` and every other section load as they do without the list.
 
 **What the model sees.** Only when the file has the key and at least one usable
 entry, the `coop-tools` `before_agent_start` hook adds one hidden note, once per

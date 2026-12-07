@@ -214,6 +214,11 @@ def _parse_value(s):
     return _parse_scalar(s)
 
 
+# The most entries of the optional platform_equivalents list that are decoded:
+# MAX_PLATFORM_EQUIVALENTS in lib/project-contract.mjs, whose reader stops there too.
+_MAX_EQUIVALENTS = 20
+
+
 def _is_seq(content):
     return content == '-' or content.startswith('- ')
 
@@ -265,6 +270,13 @@ def _load_fallback(text):
             pos[0] += 1
             if indent == 0 and key == 'platform_equivalents' and v == '':
                 d[key] = parse_equivalents()
+            elif indent == 0 and key == 'platform_equivalents' and not _is_block_scalar(v):
+                # An inline value is not a list of entries. One that cannot be
+                # decoded is unread; it does not stop the file from loading.
+                try:
+                    d[key] = _parse_value(v)
+                except Exception:
+                    d[key] = None
             elif v == '':
                 d[key] = parse_child(indent)
             elif _is_block_scalar(v):
@@ -282,9 +294,16 @@ def _load_fallback(text):
     def parse_equivalents():
         # Only this optional list recovers after a misplaced line. A root key
         # ends the block even when its list uses column-zero dashes.
+        # Entries are decoded one at a time and only up to _MAX_EQUIVALENTS: the
+        # lines of a later entry are passed over without converting a value. A
+        # value that cannot be converted (an unquoted decimal past Python's digit
+        # limit raises ValueError) leaves its own entry unread, as None, and the
+        # entries and sections after it load. Each call below moves past at least
+        # one line before it can raise, so the loop always ends.
         items = []
         item_indent = None
         fallback = None
+        tried = False
         while pos[0] < n:
             indent, content = lines[pos[0]]
             dash = _is_seq(content)
@@ -292,16 +311,27 @@ def _load_fallback(text):
                 break
             if dash and (item_indent is None or indent == item_indent):
                 item_indent = indent
-                items.extend(parse_seq(indent))
-            elif item_indent is None and fallback is None and indent > 0:
-                fallback = parse_child(0)
+                if len(items) >= _MAX_EQUIVALENTS:
+                    pos[0] += 1
+                    continue
+                try:
+                    items.extend(parse_seq(indent, 1))
+                except Exception:
+                    items.append(None)
+            elif item_indent is None and not tried and indent > 0:
+                tried = True
+                try:
+                    fallback = parse_child(0)
+                except Exception:
+                    fallback = None
             else:
                 pos[0] += 1
         return items if item_indent is not None else fallback
 
-    def parse_seq(seq_indent):
+    def parse_seq(seq_indent, limit=None):
+        # `limit` stops after that many items (parse_equivalents reads one at a time).
         lst = []
-        while pos[0] < n:
+        while pos[0] < n and (limit is None or len(lst) < limit):
             indent, content = lines[pos[0]]
             if indent != seq_indent or not _is_seq(content):
                 break

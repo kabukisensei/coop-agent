@@ -35,6 +35,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the section itself changed.
 
 ### Fixed
+- A migration list with an unquoted number thousands of digits long in one of its entries no longer makes every SQL target in the project file disappear. Only that entry is left unread. The reader behind `sql_targets` now stops at the first 20 migration entries, as doctor and the launch note do, so a bad value in a later entry is never read at all.
 - Rebuilding the schema compare launch fixture by hand no longer overwrites the standards status file that `COOP_STANDARDS_STATE` names in the maintainer's shell.
 - Running `tests/project-config-clarity.test.mjs` by hand no longer overwrites that status file either. The test file now clears the variable itself and no longer relies on `tests/run.sh` to do it.
 - A stray line in the migration list whose colon sits in a comment, in quotes or in brackets, such as `stray # detail: here`, no longer ends the list for doctor and the launch note. The pairs after it are read, as the other project readers read them.
