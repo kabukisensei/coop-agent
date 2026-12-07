@@ -1113,8 +1113,11 @@ colon in a comment, in quotes or inside `[...]` or `{...}` does not make it one)
 | `azure.note`, `fabric.note` | Optional text of up to 160 characters. |
 | any of the above | A value starting with uppercase `TODO` at a word boundary is a placeholder (for example, `TODO: fill in`). Names such as `Todo Items` and `TODO_1` are usable. |
 
-The list itself must be a block list (`- name:` entries on their own lines, or
-`[]`). A value that holds no `- name:` entry is ignored with one warning. When
+The list itself must be a block list (`- name:` entries on their own lines).
+`[]`, `~`, `null` or the key with nothing after it is an empty list: doctor
+prints an `ok` row (`no entries yet`) and no warning. A value that is neither
+(a scalar such as `yes`, an inline `[warehouse]` or `{ name: x }`, or a mapping
+block with no `- name:` entry) is ignored with one warning. When
 other lines come before the first `- name:` entry (for example the list nested
 under a `pairs:` key), those lines get one warning and the entries after them are
 read. More than 20 entries: the first 20 are read.

@@ -787,6 +787,13 @@ try {
       assert.deepEqual([parsed.problems, parsed.entries.map((e) => `${e.name}: ${e.azure.target} -> ${e.fabric.kind} ${e.fabric.item} in ${e.fabric.workspace}`)], [[], ["warehouse: dev -> warehouse Contoso_DW in Contoso Dev"]], name);
       assert.match(doc.slice(start, start + 6000), /grants\s+nothing/, `${name} says the list grants nothing`);
     }
+    // The contract tells an empty list (an `ok` row, no warning) from a value that is not a list (one warning).
+    const shapes = toolContract.slice(toolContract.indexOf("The list itself must be a block list"), toolContract.indexOf("**What the model sees.**")).replace(/\s+/g, " ");
+    assert.match(shapes, /`\[\]`, `~`, `null` or the key with nothing after it is an empty list: doctor prints an `ok` row \(`no entries yet`\) and no warning\./);
+    assert.match(shapes, /A value that is neither \(a scalar such as `yes`, an inline `\[warehouse\]` or `\{ name: x \}`, or a mapping block with no `- name:` entry\) is ignored with one warning\./);
+    for (const [value, rows] of [["[]", ["ok"]], ["~", ["ok"]], ["null", ["ok"]], ["", ["ok"]], ["yes", ["warn"]], ["[warehouse]", ["warn"]], ["{ name: x }", ["warn"]], ["\n  warehouse:\n    azure:\n      target: dev", ["warn"]]]) {
+      assert.deepEqual(lib.platformEquivalentsDoctorLines(`${TARGETS}platform_equivalents:${value && !value.startsWith("\n") ? " " : ""}${value}\n`).map((row) => row[0]), rows, JSON.stringify(value));
+    }
     assert.match(toolContract, /own cap of 4,000 UTF-8 bytes/);
     assert.equal(lib.PLATFORM_EQUIVALENTS_NOTE_CAP, 4000);
     const guidance = lib.platformEquivalentsNote(TARGETS + "\nplatform_equivalents:\n" + entry("warehouse"));
