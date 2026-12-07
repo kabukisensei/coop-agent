@@ -371,6 +371,27 @@ await check("welcome: a cached Azure failure keeps the tenant login command on t
   assert.equal(item.detail, notice);
 });
 
+await check("welcome: a first failed Azure check gets the same set-up item and command as its repeat", () => {
+  // The launch's first line ends "; continuing." where the repeat says "; not re-checked."
+  const login = "az login --tenant dev.example --allow-no-subscriptions";
+  const token = "az account get-access-token --tenant dev.example --resource https://api.fabric.microsoft.com";
+  const tenantFix = "fix the tenant id: run coop onboard --config-only (or fabric.tenant_id in the project's .coop/project.yml)";
+  const first = [
+    [`Azure: not signed in to tenant dev.example; continuing. — run: ${login}`, "azure", "Azure sign-in needs verification.", login],
+    [`Azure sign-in for tenant dev.example is not verified; continuing. — run: ${login}`, "azure", "Azure sign-in needs verification.", login],
+    [`Azure token check timed out for tenant dev.example (network or VPN?); continuing. — run: ${token}`, "azure-timeout", "The Azure token check timed out.", token],
+    [`Azure token check failed for tenant dev.example (not an auth error): HTTPSConnectionPool: connection reset by proxy; continuing. — run: ${token}`, "azure-token", "The Azure token check failed.", token],
+    [`Azure token check failed for tenant dev.example (not an auth error): this tenant id does not exist (AADSTS90002); the configured tenant id is wrong; continuing. — ${tenantFix}`, "azure-tenant", "Check the configured Azure tenant ID.", "coop onboard --config-only"],
+  ];
+  for (const [notice, id, text, command] of first) assert.deepEqual(setupItem(notice), { id, text, command, detail: notice });
+  // The Warehouse sign-in notice that follows a signed-out launch is the same item: the tenant command stays.
+  const items = setupItems({ loginPresent: true, notices: [first[0][0], "live SQL sign-in unavailable: Azure authentication is required; run az login"] });
+  assert.deepEqual(items.map((item) => [item.id, item.command]), [["azure", login]]);
+  // A timeout says nothing about the sign-in, so the Warehouse notice keeps its own item.
+  const both = setupItems({ loginPresent: true, notices: [first[2][0], "live SQL sign-in unavailable: Azure authentication is required; run az login"] });
+  assert.deepEqual(both.map((item) => [item.id, item.command]), [["azure-timeout", token], ["azure", "az login"]]);
+});
+
 await check("welcome: update, startup and default-profile notices are quiet notes, never set-up items", () => {
   // What a client VM showed after auto-updating (2026-11-12): the update line sat
   // in "Before coop can do everything here" with Restart, though the window

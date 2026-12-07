@@ -107,6 +107,16 @@ try {
       Ko "desktop classified cached $Id incorrectly" ($item | ConvertTo-Json -Compress)
     }
   }
+  # The first failed check's line gets the same set-up card as its repeat.
+  function Assert-FirstNotice([string]$Out, [string]$Id, [string]$Command) {
+    $notice = [string](@($Out -split "`r?`n" | Where-Object { $_.StartsWith('! ') })[0]) -replace '^! ', ''
+    $renderer = Join-Path $root 'desktop/renderer/welcome.mjs'
+    $js = "import {pathToFileURL} from 'node:url'; const {setupItem} = await import(pathToFileURL(process.argv[1])); console.log(JSON.stringify(setupItem(process.argv[2])));"
+    $item = (& $node --input-type=module -e $js $renderer $notice) | ConvertFrom-Json
+    if (-not $notice.Contains('; continuing.') -or $item.id -ne $Id -or $item.command -ne $Command -or $item.text -match 'missing or expired|reads .* are off') {
+      Ko "desktop classified the first $Id warning incorrectly" "$notice`n$($item | ConvertTo-Json -Compress)"
+    }
+  }
   function Assert-CachedInteractive([string]$Reason, [string]$Id, [string]$Command) {
     $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
     try {
@@ -171,6 +181,7 @@ try {
   elseif ((Get-WarnCount $r.Out) -ne 1 -or -not $r.Out.Contains("not signed in to tenant $T2") -or -not $r.Out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'non-interactive: one line naming az login expected' $r.Out }
   elseif ($r.Out.Contains('[y/N]') -or $r.Out.Contains('refusing')) { Ko 'no prompt and no refusal expected' $r.Out }
   else { Ok 'signed out, non-interactive: one probe, no sign-in, one line naming az login' }
+  Assert-FirstNotice $r.Out 'azure' "az login --tenant $T2 --allow-no-subscriptions"
 
   $repeat = Invoke-PreflightRedirected
   if ($repeat.Rc -ne 0 -or (Get-WarnCount $repeat.Out) -ne 1 -or -not $repeat.Out.Contains('not verified at the last check; not re-checked') -or -not $repeat.Out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'cached failure needs one warning with the tenant login command' $repeat.Out }
@@ -218,6 +229,7 @@ try {
   elseif (Test-Path -LiteralPath $marker) { Ko 'a failed sign-in must not leave a marker' }
   elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains('not verified') -or -not $out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'failed sign-in: one line naming az login expected' $out }
   else { Ok 'failed sign-in: one attempt, one line naming az login, launch continues' }
+  Assert-FirstNotice $out 'azure' "az login --tenant $T2 --allow-no-subscriptions"
 
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   try {
@@ -253,6 +265,7 @@ try {
     elseif (Test-Path -LiteralPath $marker) { Ko 'a timed-out check must not leave a marker' }
     elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains("timed out for tenant $T2 (network or VPN?)") -or -not $out.Contains("az account get-access-token --tenant $T2 --resource $Fabric")) { Ko 'timeout line mismatch' $out }
     else { Ok 'timed-out check: no sign-in, one line naming the token command' }
+    Assert-FirstNotice $out 'azure-timeout' "az account get-access-token --tenant $T2 --resource $Fabric"
     Assert-CachedInteractive 'timed out' 'azure-timeout' "az account get-access-token --tenant $T2 --resource $Fabric"
     $null = Invoke-Preflight -AssumeYes
     if ((Get-AzLines).Count -ne 1) { Ko 'reopening after a timeout should start no az process' }
@@ -267,6 +280,7 @@ try {
   elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains('(not an auth error)') -or $out.Contains('not signed in') -or $out.Contains('az login')) { Ko 'non-auth line mismatch' $out }
   elseif (-not $out.Contains('(not an auth error): HTTPSConnectionPool: connection reset by proxy')) { Ko "non-auth line does not carry az's reason" $out }
   else { Ok "non-auth failure: no sign-in, 'not an auth error' line with az's reason" }
+  Assert-FirstNotice $out 'azure-token' "az account get-access-token --tenant $T2 --resource $Fabric"
 
   Assert-CachedInteractive '(not an auth error)' 'azure-token' "az account get-access-token --tenant $T2 --resource $Fabric"
   $null = Invoke-Preflight -AssumeYes
@@ -293,6 +307,7 @@ try {
   if ((Get-Logins) -ne 0) { Ko 'missing tenant: no sign-in expected' ((Get-AzLines) -join "`n") }
   elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains('this tenant id does not exist (AADSTS90002)') -or -not $out.Contains('coop onboard --config-only') -or $out.Contains('Traceback')) { Ko 'missing tenant line mismatch' $out }
   else { Ok 'missing tenant: says the tenant id does not exist and names coop onboard --config-only' }
+  Assert-FirstNotice $out 'azure-tenant' 'coop onboard --config-only'
 
   Assert-CachedInteractive 'AADSTS90002' 'azure-tenant' 'coop onboard --config-only'
   if ((Get-AzLines).Count -ne 1) { Ko 'reopening after an invalid tenant should start no az process' }
