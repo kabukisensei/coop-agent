@@ -259,6 +259,7 @@ try {
     }
     for (const targets of [
       "sql_targets:\n  dev:\n    kind:",
+      "sql_targets:\n  dev:\n    kind: AZURE_SQL",
       "sql_targets:\n  dev: { kind: misspelled }",
       "sql_targets: { named: { reporting: { dev: { database: Contoso } } } }",
     ]) {
