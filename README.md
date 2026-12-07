@@ -569,7 +569,7 @@ the Fabric and Power BI tokens for the client tenant: the project's
 an authentication failure opens `az login --tenant <id> --allow-no-subscriptions`
 once, with no question and a 5-minute limit. Any failure prints one line with the
 exact command, and the launch continues. A success is cached for 30 minutes.
-After a failure, reopening within ten minutes shows the tenant login hint and skips a
+After a failure, reopening within ten minutes repeats the remedy for the last failure and skips a
 repeat check while the sign-in context and watched Azure CLI files are unchanged.
 Run `coop onboard` to clear the failure and retry. `coop doctor` has a matching **Azure sign-in** row (signed in to tenant X / not signed in,
 with the command / no client tenant configured). The row only probes: doctor never
