@@ -818,7 +818,7 @@ try {
       assert.deepEqual([parsed.problems, parsed.entries.map((e) => `${e.name}: ${e.azure.target} -> ${e.fabric.kind} ${e.fabric.item} in ${e.fabric.workspace}`)], [[], ["warehouse: dev -> warehouse Contoso_DW in Contoso Dev"]], name);
       assert.match(doc.slice(start, start + 6000), /grants\s+nothing/, `${name} says the list grants nothing`);
     }
-    // The contract tells an empty list (an `ok` row, no warning) from a value that is not a list (one warning).
+    // The contract tells an empty list (an `ok` row, no warning) from an unsupported list or scalar value (one warning).
     const shapes = toolContract.slice(toolContract.indexOf("The list itself must be a block list"), toolContract.indexOf("**What the model sees.**")).replace(/\s+/g, " ");
     assert.match(shapes, /`\[\]`, `~`, `null` or the key with nothing after it is an empty list: doctor prints an `ok` row \(`no entries yet`\) and no warning\./);
     assert.match(shapes, /A value that is neither \(a scalar such as `yes`, an inline `\[warehouse\]` or `\{ name: x \}`, or a mapping block with no `- name:` entry\) is ignored with one warning\./);
