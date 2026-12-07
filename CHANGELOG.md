@@ -6,6 +6,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
+- The workflow links to Microsoft’s PATCH endpoint, required `enabled` and `configuration` fields, optional `executionData`, and past-start warning. The schedule owner is its creator or last modifier, even when someone takes over the pipeline. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule) · [Job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
 - Regression tests now check that recreation requires acceptance of a new schedule ID and owner, and that an uncertain create result is reconciled before a retry.
 - Deployment runbooks can pause a fixed Fabric pipeline schedule in place. Recreating a schedule requires separate approval and a complete copy of its settings.
 - `/runbook` records the original schedule before pausing and checks its settings again after deployment. A failed step reports what still needs restoring.

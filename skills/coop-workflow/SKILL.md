@@ -44,7 +44,11 @@ Schedule writes use `fab api` in bash. Use `az rest` for reads only.
 GET that same resource first. Send the saved `configuration` object in full,
 `enabled` as a boolean (false to pause, the saved value to restore), and
 `executionData` verbatim when present. Omit response metadata such as owner, id
-and creation time. Tell the operator that each write sets the owner to its caller. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule)
+and creation time. A successful PATCH returns the updated schedule (HTTP 200). Its owner is
+the identity that created or last modified it. Tell the operator that enabling a schedule
+with a past start time can trigger an immediate run. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule)
+
+Taking over the pipeline leaves its existing schedules with their owners. [Job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
 
 If the PATCH is refused, stop. Stop on permission failure or timeout.
 Correct an invalid request body first and seek approval for the corrected PATCH.
