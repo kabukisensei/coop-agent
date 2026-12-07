@@ -8,12 +8,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ### Changed
 - On contract-labelled dev, run a named script, create or alter one live object
   from the user's own script text, or move up to three named tables between dev
-  databases. These live-only operations skip the PLAN approval turn and the
+  databases. A named script that moves tables has the same limit of three
+  explicitly named tables. These live-only operations skip the PLAN approval turn and the
   standards self-check. They edit no SQL, DAX or model file, so there is no
   `standards_check` request to skip. With SQL source control on, a live object
   change is a source edit: it takes the quick lane when eligible or the full
   sequence. Coop still appends the task log when required.
-  It can write the copy and count queries for a qualifying move. When coop authors
+  It can write the copy and count queries for a qualifying move. A live object
+  change uses the shortcut only after an impact check on that object's database.
+  When coop authors
   or rewrites SQL, DAX or model source or an object definition, anything beyond
   the user's own script text, it takes the quick lane when eligible or the full
   sequence. Write approvals are unchanged, including a
@@ -36,10 +39,6 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ### Fixed
 - Workflow checks now catch a missing quick-or-full instruction for authored changes in the Start menu’s dev edit guide.
-- Moving tables with a named script has the same limit of three explicitly named tables.
-- A live dev object change requires an impact check on that object's database to use the shortcut.
-- `/annotate` waits for plan approval even for a one-line change to a test-scoped file.
-- The planning step now lets a qualifying live-only dev operation proceed without a separate plan approval.
 - Workflow checks now catch missing instructions about source-row deletion, checking the whole request,
   Start-menu write approvals, dev-only cleanup and when coop can proceed on a named task.
 
