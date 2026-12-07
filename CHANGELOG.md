@@ -6,6 +6,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
+- Regression tests now check that recreation requires acceptance of a new schedule ID and owner, and that an uncertain create result is reconciled before a retry.
 - Deployment runbooks can pause a fixed Fabric pipeline schedule in place. Recreating a schedule requires separate approval and a complete copy of its settings.
 - `/runbook` records the original schedule before pausing and checks its settings again after deployment. A failed step reports what still needs restoring.
 - Operators see who will own the schedule after a write and approve enabling it after a warning about past start times. The runbook checks recent pipeline runs and compares the writable settings after resume.

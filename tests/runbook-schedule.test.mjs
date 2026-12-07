@@ -108,3 +108,11 @@ test("deploy rechecks job instances and waits for an overlap decision", () => {
   assert.match(deploy, /If any run is active, wait for completion or ask the operator how to proceed/i);
   assert.match(deploy, /other enabled schedules on this pipeline\. If one can fire during deployment, ask the operator whether to proceed with the overlap and wait for their decision\. Run the named deployment step/i);
 });
+
+test("destructive fallback requires acceptance of a new ID and owner before DELETE", () => {
+  assert.match(skill, /Before DELETE, establish that [^.]*a new schedule ID and owner are acceptable\./);
+});
+
+test("uncertain creation requires reconciliation before retry", () => {
+  assert.match(skill, /On an uncertain POST result, list and reconcile before retrying\./);
+});
