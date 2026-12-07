@@ -55,7 +55,8 @@ Correct an invalid request body first and seek approval for the corrected PATCH.
 Confirm that in-place update is unsupported for this schedule before considering delete/recreate.
 Unsupported means the service's error for a valid body says the update is not supported.
 Show that error verbatim to the operator.
-Check the named fallback in the committed revision with `git show HEAD:.coop/runbooks/<name>.md` in the runbook repository.
+Take the named fallback from the committed revision `/runbook` read in its preflight.
+Do not read the committed revision a second time: `HEAD` may have moved since.
 Use delete/recreate only after that error, and only if the committed runbook names it
 or the operator authorizes it after seeing the PATCH failure. Each write still needs
 its own approval. Before DELETE, establish that

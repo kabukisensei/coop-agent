@@ -25,6 +25,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - The production schedule check now names its evidence for the session-start contract file: a native SQL read in the same session, made after the contract file was read, that came back without a contract-changed result. It also says the guardrails read the contract at their first governed call, not at session start.
 - That SQL read shows only that the contract file is unchanged since session start. It does not show which production workspaces the shell guardrail loaded, so for a production workspace `/runbook` now leaves schedule writes to the operator by default: coop runs the read-only steps, prepares and shows the exact `fab api` command and body file, and the operator runs each write. coop runs one itself only with independent evidence that the shell guardrail holds the workspace ID. None is visible to the model today; showing the model what the shell guardrail loaded is a guardrail follow-up.
 - Before a schedule pause, `/runbook` compares the runbook file on disk with the committed one and stops if the workspace, pipeline or schedule ID differs, so an uncommitted edit cannot change the target.
+- The workflow skill takes the delete/recreate fallback from the committed runbook that `/runbook` already read before the pause, instead of reading the committed runbook a second time. A commit made during the deployment can no longer change whether recreating the schedule is authorized.
 
 ## [0.46.3] — 2026-12-05
 

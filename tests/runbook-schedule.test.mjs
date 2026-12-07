@@ -99,7 +99,7 @@ test("fallback needs a confirmed unsupported update before separate authorizatio
     assert.match(instructions, /Correct an invalid request body first and seek approval for the corrected PATCH/i);
     assert.match(instructions, /Confirm that in-place update is unsupported for this schedule before considering delete\/recreate\..*only if the committed runbook names it or the operator authorizes it/i);
   }
-  assert.match(skill, /committed revision with `git show HEAD:\.coop\/runbooks\/<name>\.md` in the runbook repository/);
+  assert.match(skill, /Show that error verbatim to the operator\. Take the named fallback from the committed revision `\/runbook` read in its preflight\./);
 });
 
 test("deploy rechecks job instances and waits for an overlap decision", () => {
@@ -158,4 +158,10 @@ test("a SQL read proves the session-start file only and the operator runs prod s
   assert.match(preflight, /The shell guardrail builds its own, and a failed contract read leaves it with no prod labels\./);
   assert.match(preflight, /have the operator run it\. Wait for their report, then verify the result by GET before the next step\./);
   assert.match(preflight, /is a guardrail follow-up\. With that evidence, two prerequisites still apply\. Expect a PRODUCTION confirmation at the desk for each write only if/);
+});
+
+test("the skill reuses the preflight's committed revision for the fallback and never reads HEAD again", () => {
+  assert.match(skill, /Take the named fallback from the committed revision `\/runbook` read in its preflight\. Do not read the committed revision a second time: `HEAD` may have moved since\./);
+  assert.doesNotMatch(skill, /git show/i);
+  assert.equal(schedule.match(/git show HEAD:/g).length, 1, "the runbook reads the committed revision once, in the preflight");
 });
