@@ -669,9 +669,10 @@ Small edits keep the quick lane’s standards review. On contract-labelled dev, 
 named script, create or alter one live object from the user's own script text,
 or move up to three named tables between dev databases in one operation. These
 live-only runs skip the PLAN approval turn and the rule-by-rule self-check. They
-edit no file, so there is no `standards_check` request to skip. Coop can compose
-the copy and count queries for a qualifying move. Creating or changing SQL, DAX
-or model source or object definitions takes the quick lane when eligible or the full sequence.
+edit no SQL, DAX or model file, so there is no `standards_check` request to skip.
+Coop still appends the task log when required. It can compose the copy and count
+queries for a qualifying move. When coop authors SQL, DAX or model source or
+object definitions, it takes the quick lane when eligible or the full sequence.
 Coop reads targets first, protects secrets and reports counts for data moves.
 Write approvals are unchanged, including a session approval already given. Production, test,
 unlabelled targets, a drop, rename or truncate, an unspecified delete, a

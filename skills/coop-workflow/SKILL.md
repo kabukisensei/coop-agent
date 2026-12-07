@@ -98,7 +98,7 @@ For an eligible move, coop may compose and run a transient `INSERT ... SELECT`
 and before/after count queries for each table.
 
 Skip the separate PLAN approval turn and the step 7 rule-by-rule self-check.
-A live-only run changes no file, so there is no `standards_check` request to skip.
+A live-only run changes no SQL, DAX or model file, so there is no `standards_check` request to skip.
 Keep secrets out and use the usual governed write path with every required approval. Keep the configured task log.
 
 **Exits.** Stop and use the full sequence for production, test or an unlabelled
