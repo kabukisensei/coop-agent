@@ -1048,9 +1048,9 @@ Manager: the `warehouse_manager` block, a section of its own. It is not part of
 Azure SQL": `/setup-project` (the "Schema Manager" part) and the Project pane (the
 "Schema Manager" section) ask for it for every client, an Azure SQL client and a
 Fabric client alike, and the block's own `platform` field says where the pipelines
-run (`fabric` for Fabric pipelines, `adf` for Azure Data Factory). A client without
-a Schema Manager answers No and the file has no such block. `coop doctor` has no
-row for it.
+run (`fabric` for Fabric pipelines, `adf` for Azure Data Factory). When creating a project, answer No to omit the block.
+When editing a project, answering No keeps any existing block. `coop doctor` has
+no row for the Schema Manager.
 
 The client's setup lives in the optional `warehouse_manager` block of
 `.coop/project.yml` (see `.coop/project.example.yml`): the Bronze database and view

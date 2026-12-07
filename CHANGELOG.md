@@ -6,6 +6,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
+- The project guide explains what answering No does to an existing Schema Manager block. The tool contract documents line-ending normalization and the exact migration name and placeholder rules.
 - The example project file shows working dev and prod entries for both a reporting database and a Lakehouse SQL endpoint, using made-up values.
 - The target table and setup help now say which environment names SQL source control accepts.
 - Schema compare and runbook receive migration guidance only when the project has a usable pair. Projects without a list get the same command text as in v0.46.3.

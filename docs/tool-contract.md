@@ -1097,18 +1097,19 @@ platform_equivalents:
 
 `lib/project-contract.mjs` is the one reader (`platformEquivalents`,
 `platformEquivalentsNote`, `platformEquivalentsDoctorLines`); nothing writes the
-list, so `/setup-project` and the Project pane leave it byte for byte. It is read
+list. When `/setup-project` or the Project pane saves another setting, the list
+keeps its contents. Saving normalizes CRLF line endings to LF. It is read
 **fail-soft**: an entry that breaks a rule below is left out with one doctor
 warning, the other entries still load, and nothing here stops a launch or a turn.
 
 | Field | Rule |
 | --- | --- |
-| `name` | Required, unique (case-insensitive): letters, digits, spaces, `_`, `.` or `-`, up to 64 characters. |
+| `name` | Required and unique regardless of case. Start with an ASCII letter or digit. Use up to 64 ASCII letters, digits, spaces, `_`, `.` or `-` in total. |
 | `azure.target` | Required: `dev`, `test`, `prod` or `<env>@<set>`. The entry must exist under `sql_targets` (with a known `kind`), and its kind must be an Azure one (`azure_sql` or `synapse_serverless`); a Fabric kind there is refused. |
 | `fabric.workspace`, `fabric.item` | Required display names, up to 128 characters. |
 | `fabric.kind` | Required: `warehouse`, `lakehouse` or `sql_database`. |
 | `azure.note`, `fabric.note` | Optional text of up to 160 characters. |
-| any of the above | A value that still starts with `TODO` makes the entry unused. |
+| any of the above | A value starting with uppercase `TODO` at a word boundary is a placeholder (for example, `TODO: fill in`). Names such as `Todo Items` and `TODO_1` are usable. |
 
 The list itself must be a block list (`- name:` entries on their own lines, or
 `[]`); any other shape is ignored with one warning. More than 20 entries: the
