@@ -5,6 +5,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **The window's Docs pane no longer shows an old read as the current one (#653).**
+  "read from dev ..." took its date from any snapshot folder under `live/`, so after
+  a live source was pointed at another database the pane still showed the previous
+  database's read. The date now comes from each configured live source's own repo
+  folder (wherever the config puts it) and counts only when the snapshot names the
+  server and database the config names now. Until every configured source has such
+  a read the pane says "dev not read yet".
+
 ## [0.46.3] — 2026-12-05
 
 ### Changed
