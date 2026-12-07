@@ -12,7 +12,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - A refused schedule update stops the runbook.
 - Runbook authors identify the schedule by ID and specify the five deployment steps. Before pausing, operators see other enabled schedules, check active runs and confirm the unlock lasts through verification.
 - The baseline is saved in the client's backups folder and read again at restore and verification. Unverified restoration leads the final summary with the outstanding schedule state.
-- Delete/recreate requires a named runbook fallback or an operator decision after reviewing the failed update.
+- Delete/recreate requires confirmation that this schedule cannot be updated in place, then separate authorization from the committed runbook or the operator. An invalid request body must be corrected first.
 
 ### Fixed
 - Before a production schedule write, a changed or uncertain session-start contract sends the command to the operator or requires a fresh session.

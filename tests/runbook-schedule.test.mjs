@@ -89,3 +89,12 @@ test("production workspace evidence must come from session start", () => {
     assert.match(instructions, /contract changed since session start or the snapshot cannot be established, hand the exact command to the operator or ask for a fresh session/i);
   }
 });
+
+test("fallback needs a confirmed unsupported update before separate authorization", () => {
+  for (const instructions of [pause, skill]) {
+    assert.match(instructions, /Stop on permission failure or timeout/i);
+    assert.match(instructions, /Correct an invalid request body first and seek approval for the corrected PATCH/i);
+    assert.match(instructions, /Confirm that in-place update is unsupported for this schedule before considering delete\/recreate\..*only if the committed runbook names it or the operator authorizes it/i);
+    assert.match(instructions, /committed revision with `git show HEAD:\.coop\/runbooks\/<name>\.md` in the runbook repository/);
+  }
+});

@@ -46,7 +46,11 @@ GET that same resource first. Send the saved `configuration` object in full,
 `executionData` verbatim when present. Omit response metadata such as owner, id
 and creation time. Tell the operator that each write sets the owner to its caller. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule)
 
-If the PATCH is refused, stop. Use delete/recreate only if the committed runbook names it
+If the PATCH is refused, stop. Stop on permission failure or timeout.
+Correct an invalid request body first and seek approval for the corrected PATCH.
+Confirm that in-place update is unsupported for this schedule before considering delete/recreate.
+Check the named fallback in the committed revision with `git show HEAD:.coop/runbooks/<name>.md` in the runbook repository.
+Use delete/recreate only if the committed runbook names it
 or the operator authorizes it after seeing the PATCH failure. Each write still needs
 its own approval. Before DELETE, establish that
 the available create operation can reproduce the complete saved settings and that
