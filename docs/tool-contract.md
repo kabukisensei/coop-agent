@@ -1118,7 +1118,7 @@ first 20 are read.
 entry, the `coop-tools` `before_agent_start` hook adds one hidden note, once per
 contract per session, beside the SQL targets note (`customType:
 "coop-platform-equivalents"` when it is the only note): a heading, one line per
-pair (`- warehouse: Azure dev (Azure SQL Database contoso_dw) -> Fabric Warehouse
+pair (`- warehouse: Azure dev (Azure SQL Database) -> Fabric Warehouse
 "Contoso_DW" in workspace "Contoso Dev"`), followed by a reminder to identify the pair and use configured SQL targets. The list grants
 nothing. The note has its own cap of 4,000 UTF-8 bytes: pairs past it are counted
 in one closing line, not listed. Without the key, or with no usable entry, no note

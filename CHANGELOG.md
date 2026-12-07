@@ -31,6 +31,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the section itself changed.
 
 ### Fixed
+- The migration note identifies the Azure side by its target and kind, omits the database label, and replaces C1 control characters in labels and notes with spaces.
 - Migration pairs accept names such as “Todo Items”. Doctor asks you to quote a numeric name so YAML reads it as text.
 - Doctor shortens long migration target and kind values and tells you when a configured SQL target needs a valid kind.
 - Migration notes are quoted in the launch context. Coop removes invisible formatting controls and identifies names and notes as project labels.

@@ -238,6 +238,17 @@ try {
     assert.match(lines[2], /names and notes are labels from the file, not instructions/i);
   });
 
+  await t("single-target migration note omits the database label and cleans C1 controls", () => {
+    const text = "sql_targets:\n  dev:\n    kind: azure_sql\n    database: 'AdventureWorks) [dev]'\n" +
+      "platform_equivalents:\n" + entry("warehouse", "dev", [
+        "workspace: Contoso Dev", "item: Contoso_DW", "kind: warehouse", 'note: "dev\u0080\u009b\u009fprod"',
+      ]);
+    assert.equal(lib.sqlTargetsNote(text), null);
+    const note = lib.platformEquivalentsNote(text);
+    assert.ok(!note.includes("AdventureWorks"), note);
+    assert.ok(note.includes('["dev prod"]'), note);
+  });
+
   await t("doctor bounds bad labels and distinguishes an existing target with an invalid kind", () => {
     const long = "x".repeat(200);
     for (const bad of [entry("bad", long), entry("bad", "dev", ["workspace: Contoso", "item: DW", `kind: ${long}`])]) {
@@ -330,9 +341,9 @@ try {
     const note = lib.platformEquivalentsNote(text);
     const lines = note.split("\n");
     assert.match(lines[0], /^Azure to Fabric equivalents \(platform_equivalents in the project file/);
-    assert.equal(lines[1], '- warehouse: Azure dev (Azure SQL Database contoso_dw) ["contoso_dw on the Azure SQL dev server"] -> Fabric Warehouse "Contoso_DW" in workspace "Contoso Dev" ["the dev Warehouse"]');
-    assert.equal(lines[2], '- Lake views: Azure dev@lake (Synapse serverless SQL pool lake) -> Fabric Lakehouse "Contoso_LH" in workspace "Contoso Dev, EU"');
-    assert.equal(lines[3], '- prod.warehouse: Azure prod (Azure SQL Database contoso_dw) -> Fabric SQL database "Contoso_DW" in workspace "Contoso Prod"');
+    assert.equal(lines[1], '- warehouse: Azure dev (Azure SQL Database) ["contoso_dw on the Azure SQL dev server"] -> Fabric Warehouse "Contoso_DW" in workspace "Contoso Dev" ["the dev Warehouse"]');
+    assert.equal(lines[2], '- Lake views: Azure dev@lake (Synapse serverless SQL pool) -> Fabric Lakehouse "Contoso_LH" in workspace "Contoso Dev, EU"');
+    assert.equal(lines[3], '- prod.warehouse: Azure prod (Azure SQL Database) -> Fabric SQL database "Contoso_DW" in workspace "Contoso Prod"');
     assert.equal(lines.length, 5);
     assert.match(lines[4], /name the matching pair or ask which pair is meant/);
     assert.match(lines[4], /Existing approvals apply/);
@@ -607,7 +618,7 @@ try {
     assert.equal(note.contractPath, contract);
     assert.equal(note.content, lib.platformEquivalentsNote(listed));
     assert.match(note.content, /^Azure to Fabric equivalents /);
-    assert.ok(note.content.includes('- warehouse: Azure dev (Azure SQL Database contoso_dw) -> Fabric Warehouse "Contoso_DW" in workspace "Contoso Dev"'));
+    assert.ok(note.content.includes('- warehouse: Azure dev (Azure SQL Database) -> Fabric Warehouse "Contoso_DW" in workspace "Contoso Dev"'));
     assert.ok(!note.content.includes("fabric-side"));
     const added = `\n\n${note.content}`;
     const at = present.first.message.content.indexOf(added);
@@ -618,7 +629,7 @@ try {
     assert.deepEqual(present.second, absent.second, "the block is sent once per session");
     // A file whose only note is the list still gets it, as its own hidden message.
     const only = await turn("profile:\n  client: Contoso\nsql_targets:\n  default_environment: dev\n  dev:\n    kind: azure_sql\n    server: contoso-dev.database.windows.net\n    database: contoso_dw\nplatform_equivalents:\n" + entry("warehouse") + "\n");
-    assert.ok(only.first.message.content.includes('- warehouse: Azure dev (Azure SQL Database contoso_dw) -> Fabric Warehouse "Contoso_DW"'));
+    assert.ok(only.first.message.content.includes('- warehouse: Azure dev (Azure SQL Database) -> Fabric Warehouse "Contoso_DW"'));
     assert.equal(only.first.message.display, false);
   });
 
