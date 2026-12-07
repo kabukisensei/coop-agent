@@ -116,3 +116,9 @@ test("destructive fallback requires acceptance of a new ID and owner before DELE
 test("uncertain creation requires reconciliation before retry", () => {
   assert.match(skill, /On an uncertain POST result, list and reconcile before retrying\./);
 });
+
+test("the skill scopes the session-start workspace check to a prod workspace", () => {
+  assert.match(skill, /For a prod workspace, verify the workspace ID was labelled prod in the contract loaded at session start\./);
+  assert.doesNotMatch(skill, /(?<!For a prod workspace, )verify the workspace ID was labelled prod/i);
+  assert.match(preflight, /For prod, check the workspace GUID before every write\. Verify the workspace ID was labelled prod/);
+});

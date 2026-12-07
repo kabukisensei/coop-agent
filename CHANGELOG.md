@@ -21,6 +21,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Before a production schedule write, a changed or uncertain session-start contract sends the command to the operator or requires a fresh session.
 - For production schedule writes, `/runbook` checks the workspace ID against the session's project contract. An unlabelled ID or missing unlock sends the exact command to the operator.
 - Schedule writes use the Fabric CLI so the approval card shows the full schedule ID. The operator sees the JSON body before the write.
+- The workflow skill asks for the production workspace check only for a prod workspace, so a dev run is no longer told to verify a prod label.
 
 ## [0.46.3] — 2026-12-05
 

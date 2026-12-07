@@ -64,7 +64,7 @@ On an uncertain POST result, list and reconcile before retrying. An approval ref
 permissions error or timeout is a stop. [Delete Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/delete-item-schedule)
 [Create Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/create-item-schedule)
 
-Verify the workspace ID was labelled prod in the contract loaded at session start.
+For a prod workspace, verify the workspace ID was labelled prod in the contract loaded at session start.
 The current file alone cannot prove this. If the contract changed since session start
 or the snapshot cannot be established, hand the exact command to the operator or ask for a fresh session.
 
