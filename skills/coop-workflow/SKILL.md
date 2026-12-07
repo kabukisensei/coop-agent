@@ -90,8 +90,11 @@ request against these conditions before the first write.
 
 Read the target first. Inspect the script and its effects before running it.
 Keep step 3's lineage and source-control rules, including `sql_impact` before
-a live object change and `data_doc` lineage when built docs exist. Before taking
-the shortcut for a live object change, verify that the default connection used by
+a live object change and `data_doc` lineage when built docs exist. With SQL
+source control on, a live object change is a source edit, also when a named
+script makes it: use the quick lane when its conditions hold, or the full
+sequence. Before taking the shortcut for a live object change, verify that the
+default connection used by
 `sql_impact` reaches the intended dev object's database. If the tool cannot
 address that database or the match is uncertain, use the full sequence before
 any write. For a move, read both sides and establish the expected row-count change for each table.
@@ -99,7 +102,7 @@ For an eligible move, coop may compose and run a transient `INSERT ... SELECT`
 and before/after count queries for each table.
 
 Skip the separate PLAN approval turn and the step 7 rule-by-rule self-check.
-A live-only run changes no SQL, DAX or model file, so there is no `standards_check` request to skip.
+A run that stays in this lane changes no SQL, DAX or model file, so there is no `standards_check` request to skip.
 Keep secrets out and use the usual governed write path with every required approval. Keep the configured task log.
 
 **Exits.** Stop and use the full sequence for production, test or an unlabelled

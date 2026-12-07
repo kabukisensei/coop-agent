@@ -670,6 +670,8 @@ named script, create or alter one live object from the user's own script text,
 or move up to three named tables between dev databases in one operation. These
 live-only runs skip the PLAN approval turn and the rule-by-rule self-check. They
 edit no SQL, DAX or model file, so there is no `standards_check` request to skip.
+With SQL source control on, a live object change is a source edit: it takes the
+quick lane when eligible or the full sequence.
 Coop still appends the task log when required. It can compose the copy and count
 queries for a qualifying move. When coop authors or rewrites SQL, DAX or model
 source or an object definition, anything beyond the user's own script text, it

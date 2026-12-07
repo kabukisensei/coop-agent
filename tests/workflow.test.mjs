@@ -220,7 +220,8 @@ for (const requirement of [
   /If the tool cannot address that database or the match is uncertain, use the full sequence before any write/,
   /read both sides and establish the expected row-count change for each table/,
   /Skip the separate PLAN approval turn and the step 7 rule-by-rule self-check/,
-  /A live-only run changes no SQL, DAX or model file, so there is no `standards_check` request to skip/,
+  /With SQL source control on, a live object change is a source edit, also when a named script makes it: use the quick lane when its conditions hold, or the full sequence/,
+  /A run that stays in this lane changes no SQL, DAX or model file, so there is no `standards_check` request to skip/,
   /Keep secrets out and use the usual governed write path with every required approval/,
   /Keep the configured task log/,
   /summary of what ran, what changed and anything not checked/,
@@ -302,6 +303,7 @@ assert.match(overview, /reports counts for data moves/);
 const devReleaseNote = flat(readFileSync(join(ROOT, "CHANGELOG.md"), "utf8").split("- On contract-labelled dev,")[1]?.split(/\n- |\n##/)[0] || "");
 for (const summary of [overview, devReleaseNote]) {
   assert.match(summary, /edit no SQL, DAX or model file, so there is no `standards_check` request to skip/);
+  assert.match(summary, /With SQL source control on, a live object change is a source edit: it takes the quick lane when eligible or the full sequence/);
   assert.match(summary, /Coop still appends the task log when required/);
   assert.match(summary, /Write approvals are unchanged, including a session approval already given/);
   assert.match(summary, /When coop authors or rewrites SQL, DAX or model source or an object definition, anything beyond the user's own script text, it takes the quick lane when eligible or the full sequence/);
