@@ -235,6 +235,9 @@ assert.match(exits, /before executing any statement/);
 assert.match(exits, /report what completed before planning the remainder/);
 
 const full = flat(skill.split("## The default sequence")[1].split("## Slice by default")[0]);
+const planStep = full.split("4. **Plan the first slice + get approval.**")[1].split("5. **Back up.**")[0];
+assert.match(planStep, /Skip this step for a live-only operation that meets every dev-lane condition/);
+assert.match(planStep, /Outside the quick lane, write a short PLAN even for one file edit/);
 for (const [i, title] of [
   "Read context.", "Locate + scope.", "Read the target + lineage.", "Plan the first slice + get approval.",
   "Back up.", "Smallest safe edit.", "Self-check.", "Diff + summarize.", "Document.", "Log.", "Commit policy.",

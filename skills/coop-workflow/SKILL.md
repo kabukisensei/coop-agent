@@ -164,10 +164,11 @@ partial, or connected project without requiring the user to edit YAML.
    missing or partial, use read-only dev/test live metadata/schema/code to fill
    gaps. Mark each fact's provenance (repo or live
    environment) and report drift. Use **Microsoft Learn** for current Microsoft docs.
-4. **Plan the first slice + get approval.** For multi-step work, write a short PLAN
+4. **Plan the first slice + get approval.** Skip this step for a live-only operation
+   that meets every dev-lane condition. For other multi-step work, write a short PLAN
    for the first vertical slice (what, why, failing check before, passing check after,
    blast radius, rollback). Outside the quick lane, write a short
-   PLAN even for one edit. **Do not edit anything until the user approves the slice
+   PLAN even for one file edit. **Do not edit anything until the user approves the slice
    or plan** (the quick lane above is the only file-edit exception). That approval
    covers the complete stated slice; do not seek approval again at its internal steps.
 5. **Back up.** Copy every file you will change to this client's backups folder

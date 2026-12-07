@@ -27,6 +27,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.
 
 ### Fixed
+- The planning step now lets a qualifying live-only dev operation proceed without a separate plan approval.
 - Workflow checks now catch missing instructions about source-row deletion, checking the whole request,
   Start-menu write approvals, dev-only cleanup and when coop can proceed on a named task.
 
