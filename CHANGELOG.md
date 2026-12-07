@@ -6,15 +6,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
-- The launch notes explain when a Windows account or broker change can leave Azure sign-in unverified for ten minutes and how to check it on the VM.
-- The release cadence table links each tag to its GitHub release page and lists the approximate Windows installer size.
 - Developer checkouts reuse the release they just found when checking for an update at launch.
 - Each account sees the update-ready notice, the installed release link and the developer checkout reminder once each per version. If two machine release notices are due together, Coop shows the waiting release first and keeps the installed link for a later launch.
 - The installed release line ends at the link. Coop has dropped the sentence “Your client's sessions and settings are unchanged.”
 - The window’s set-up card gives the exact command for an Azure warning from the first failed check, not only on a repeat: the tenant sign-in command, the token command after a timeout or other token error, or `coop onboard --config-only` for an invalid tenant ID. For these warnings it replaces the general “missing or expired” line and the plain `az login`.
 
 ### Fixed
-- The Windows sync-hint test now runs its second launch with the same execution policy as the first.
 - Coop announces an installation only after a recorded older release. A waiting release still appears when Coop cannot read the account’s version history.
 - A launch that cannot read the account’s version history leaves it in place. The installed release link then appears at a later launch that can read it.
 - The installed update notice links to the version on this machine even when a newer release is waiting.
