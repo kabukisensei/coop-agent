@@ -98,8 +98,8 @@ test("fallback needs a confirmed unsupported update before separate authorizatio
     assert.match(instructions, /Stop on permission failure or timeout/i);
     assert.match(instructions, /Correct an invalid request body first and seek approval for the corrected PATCH/i);
     assert.match(instructions, /Confirm that in-place update is unsupported for this schedule before considering delete\/recreate\..*only if the committed runbook names it or the operator authorizes it/i);
-    assert.match(instructions, /committed revision with `git show HEAD:\.coop\/runbooks\/<name>\.md` in the runbook repository/);
   }
+  assert.match(skill, /committed revision with `git show HEAD:\.coop\/runbooks\/<name>\.md` in the runbook repository/);
 });
 
 test("deploy rechecks job instances and waits for an overlap decision", () => {
@@ -137,4 +137,12 @@ test("a declined PATCH stops and unsupported means the service's verbatim error"
     assert.match(instructions, /before considering delete\/recreate\. Unsupported means the service's error for a valid body says the update is not supported\. Show that error verbatim to the operator\./);
     assert.match(instructions, /Use delete\/recreate only after that error, and only if the committed runbook names it or the operator authorizes it after seeing the PATCH failure\./);
   }
+});
+
+test("preflight compares the working runbook with the committed revision before any step", () => {
+  assert.match(preflight, /Read the committed revision with `git show HEAD:\.coop\/runbooks\/<name>\.md` in the runbook repository and compare it with the working file\./);
+  assert.match(preflight, /Stop if that revision cannot be read, or if the working file's workspace, pipeline or schedule ID differs from the committed one\./);
+  assert.ok(preflight.indexOf("git show HEAD:") < preflight.indexOf("Resolve the workspace and item by read-only lookup"), "the committed-revision check precedes target resolution");
+  assert.doesNotMatch(pause, /git show HEAD:/);
+  assert.match(pause, /Take the named fallback from the committed revision read in the preflight\./);
 });

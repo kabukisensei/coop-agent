@@ -34,6 +34,9 @@ Required steps:
 
 Proceed only when the committed client runbook gives one literal workspace name,
 DataPipeline name and schedule ID and includes the five steps below in order.
+Read the committed revision with `git show HEAD:.coop/runbooks/<name>.md` in the runbook repository
+and compare it with the working file. Stop if that revision cannot be read, or if the working file's
+workspace, pipeline or schedule ID differs from the committed one.
 Resolve the workspace and item by read-only lookup. Match names exactly, including
 case and whitespace. List the pipeline's schedules and select by the specified schedule ID.
 Bind the workspace, item, job type and schedule IDs for the entire run. Stop on
@@ -77,7 +80,7 @@ Tell the operator before pausing that pause and resume each set the owner to the
    Confirm that in-place update is unsupported for this schedule before considering delete/recreate.
    Unsupported means the service's error for a valid body says the update is not supported.
    Show that error verbatim to the operator.
-   Check the named fallback in the committed revision with `git show HEAD:.coop/runbooks/<name>.md` in the runbook repository.
+   Take the named fallback from the committed revision read in the preflight.
    Use delete/recreate only after that error, and only if the committed
    runbook names it or the operator authorizes it after seeing the PATCH failure.
    Follow the skill's recreation checks and verify absence after deletion.

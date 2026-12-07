@@ -23,6 +23,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Schedule writes use the Fabric CLI so the approval card shows the full schedule ID. The operator sees the JSON body before the write.
 - The workflow skill asks for the production workspace check only for a prod workspace, so a dev run is no longer told to verify a prod label.
 - The production schedule check now names its evidence: a native SQL read in the same session, made after the contract file was read, that came back without a contract-changed result. It also says the guardrails read the contract at their first governed call, not at session start.
+- Before a schedule pause, `/runbook` compares the runbook file on disk with the committed one and stops if the workspace, pipeline or schedule ID differs, so an uncommitted edit cannot change the target.
 
 ## [0.46.3] — 2026-12-05
 
