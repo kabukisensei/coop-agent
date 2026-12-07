@@ -519,6 +519,27 @@ try {
       assert.equal(data.sql_targets.dev.database, "contoso_dw");
       assert.equal(data.tools.fabric_cli.enabled, true);
     }
+    // Pinned boundary: a line at column 0 that reads as `key:` ends the list, even
+    // when it was meant as a field of an entry. No reader resumes at a later pair.
+    for (const [cut, names, problems, pythonNames, pythonKeys] of [
+      // A pair field outdented to column 0. The Python reader takes it as a section
+      // and stops at the next dash, so the sections after the list are not read.
+      ["  - name: second\nazure:\n      target: dev\n    fabric:\n      workspace: W\n      item: I\n      kind: warehouse",
+        ["first"], [/entry 2 \(second\): it has no azure\.target/], ["first", "second"], ["platform_equivalents", "azure"]],
+    ]) {
+      const text = `platform_equivalents:\n${entry("first")}\n${cut}\n${entry("last")}\n${TARGETS}tools:\n  fabric_cli:\n    enabled: true\n`;
+      const read = lib.platformEquivalents(text);
+      assert.deepEqual(read.entries.map((e) => e.name), names, cut);
+      assert.equal(read.problems.length, problems.length, read.problems.join("\n"));
+      for (const [i, why] of problems.entries()) assert.match(read.problems[i], why, cut);
+      const run = spawnSync(PYTHON, ["-c",
+        "import json, sys; sys.path.insert(0, sys.argv[1]); import _yaml; print(json.dumps(_yaml.load(sys.argv[2])))",
+        join(ROOT, "lib"), projectFile("list-boundary", text)], { encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      const data = JSON.parse(run.stdout);
+      assert.deepEqual(data.platform_equivalents.map((e) => e.name), pythonNames, cut);
+      assert.deepEqual(Object.keys(data), pythonKeys, cut);
+    }
   });
 
   await t("malformed lists preserve the surrounding sections for the runtime readers", () => {

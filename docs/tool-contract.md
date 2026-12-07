@@ -1100,7 +1100,8 @@ platform_equivalents:
 list. When `/setup-project` or the Project pane saves another setting, the list
 keeps its contents. Saving normalizes CRLF line endings to LF. It is read
 **fail-soft**: an entry that breaks a rule below is left out with one doctor
-warning, the other entries still load, and nothing here stops a launch or a turn.
+warning, the other entries still load, and nothing here stops a launch or a turn;
+a line at column 0 that reads as `key:` ends the list, even inside an entry.
 
 | Field | Rule |
 | --- | --- |
