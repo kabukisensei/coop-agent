@@ -402,11 +402,11 @@ try {
       assert.match(r.problems[0], /; it is ignored$/, bad);
       assert.equal(lib.platformEquivalentsNote(TARGETS + bad), null, bad);
     }
-    // A stray line ends the list: what came before it is still read.
+    // A stray line warns and the preceding pair is still read.
     const stray = lib.platformEquivalents(`${TARGETS}platform_equivalents:\n    - name: warehouse\n      azure:\n        target: dev\n      fabric:\n        workspace: W\n        item: I\n        kind: warehouse\n  stray: 1\n`);
     malformedLists.push("platform_equivalents:\n    - name: warehouse\n      azure: { target: dev }\n      fabric: { workspace: W, item: I, kind: warehouse }\n  stray: 1\n    - name: last\n");
     assert.deepEqual(stray.entries.map((e) => e.name), ["warehouse"]);
-    assert.match(stray.problems[0], /\(line \d+ is not part of one\); the entries before it are read$/);
+    assert.match(stray.problems[0], /\(line \d+ is not part of one\); the well-formed entries are read$/);
     // An empty list is a list with nothing in it.
     for (const empty of ["platform_equivalents: []\n", "platform_equivalents:\n", "platform_equivalents: ~\n", "platform_equivalents:   # later\n"]) {
       assert.deepEqual(lib.platformEquivalents(TARGETS + empty), { present: true, entries: [], problems: [] }, empty);
@@ -461,6 +461,35 @@ try {
     assert.match(lib.platformEquivalentsNote(valid), /"123" in workspace "Contoso  Dev"/);
     const unicode = withList(...Array.from({ length: 20 }, (_, i) => entry(`pair ${i}`, "dev", [`workspace: ${"界".repeat(100)}`, "item: DW", "kind: warehouse"])));
     assert.ok(Buffer.byteLength(lib.platformEquivalentsNote(unicode)) <= lib.PLATFORM_EQUIVALENTS_NOTE_CAP);
+  });
+
+  await t("legacy stray dash without equivalents keeps the v0.46.3 reader bytes", () => {
+    const file = projectFile("legacy-stray", "profile: {}\n  - leftover\nsql_targets:\n  dev:\n    kind: azure_sql\n");
+    const run = spawnSync(PYTHON, ["-c",
+      "import json, sys; sys.path.insert(0, sys.argv[1]); import _yaml; sys.stdout.write(json.dumps(_yaml.load(sys.argv[2])))",
+      join(ROOT, "lib"), file]);
+    assert.equal(run.status, 0, run.stderr.toString());
+    // Captured from v0.46.3 on the same input, including the end of output.
+    assert.deepEqual(run.stdout, Buffer.from('{"profile": {}}'));
+  });
+
+  await t("a stray line in the equivalents list leaves later pairs and settings readable", () => {
+    for (const stray of ["- name: wrong-column\n  azure: { target: prod }", " stray: line", "stray line"]) {
+      const block = `platform_equivalents:\n${entry("first")}\n${stray}\n${entry("last")}\n`;
+      malformedLists.push(block); // Exercise these same settings through PowerShell below.
+      const text = block + TARGETS + "tools:\n  fabric_cli:\n    enabled: true\n";
+      assert.deepEqual(lib.platformEquivalents(text).entries.map((e) => e.name), ["first", "last"]);
+      assert.equal(lib.projectYamlScalar(text, ["tools", "fabric_cli", "enabled"]), "true");
+      const file = projectFile("surviving-pair", text);
+      const run = spawnSync(PYTHON, ["-c",
+        "import json, sys; sys.path.insert(0, sys.argv[1]); import _yaml; print(json.dumps(_yaml.load(sys.argv[2])))",
+        join(ROOT, "lib"), file], { encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      const data = JSON.parse(run.stdout);
+      assert.deepEqual(data.platform_equivalents.map((e) => e.name), ["first", "last"]);
+      assert.equal(data.sql_targets.dev.database, "contoso_dw");
+      assert.equal(data.tools.fabric_cli.enabled, true);
+    }
   });
 
   await t("malformed lists preserve the surrounding sections for the runtime readers", () => {

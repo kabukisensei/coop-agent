@@ -240,7 +240,7 @@ def _load_fallback(text):
         d = {}
         while pos[0] < n:
             indent, content = lines[pos[0]]
-            if indent < map_indent or (indent == map_indent and _is_seq(content)):
+            if indent < map_indent or _is_seq(content):
                 break
             if indent > map_indent:
                 pos[0] += 1                   # stray deeper line without a parent key
@@ -251,7 +251,9 @@ def _load_fallback(text):
                 continue
             key, v = _unquote(kv[0]), kv[1]
             pos[0] += 1
-            if v == '':
+            if indent == 0 and key == 'platform_equivalents' and v == '':
+                d[key] = parse_equivalents()
+            elif v == '':
                 d[key] = parse_child(indent)
             elif _is_block_scalar(v):
                 # Collect the deeper-indented body as text so its lines don't leak
@@ -264,6 +266,26 @@ def _load_fallback(text):
             else:
                 d[key] = _parse_value(v)
         return d
+
+    def parse_equivalents():
+        # Only this optional list recovers after a misplaced line. A root key
+        # ends the block even when its list uses column-zero dashes.
+        items = []
+        item_indent = None
+        fallback = None
+        while pos[0] < n:
+            indent, content = lines[pos[0]]
+            dash = _is_seq(content)
+            if not dash and indent == 0 and _split_first_colon(content):
+                break
+            if dash and (item_indent is None or indent == item_indent):
+                item_indent = indent
+                items.extend(parse_seq(indent))
+            elif item_indent is None and fallback is None and indent > 0:
+                fallback = parse_child(0)
+            else:
+                pos[0] += 1
+        return items if item_indent is not None else fallback
 
     def parse_seq(seq_indent):
         lst = []
