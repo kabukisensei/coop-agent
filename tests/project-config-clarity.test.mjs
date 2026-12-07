@@ -715,6 +715,22 @@ try {
     }
   });
 
+  await t("the standalone schema compare capture leaves the caller's standards status file alone", () => {
+    // tests/run.sh clears COOP_STANDARDS_STATE for every test; a capture run by hand inherits the shell's.
+    const sentinel = join(tmp, "caller-standards-status.json");
+    const status = '{"ok":true,"state":"fresh","revision":"sentinel"}\n';
+    writeFileSync(sentinel, status);
+    const fixture = readFileSync(join(ROOT, "tests", "fixtures", "project-config-schema-compare-absent.json"), "utf8");
+    // Rewrite a copy of the fixture with the command its header names.
+    const out = join(tmp, "schema-compare-capture.json");
+    writeFileSync(out, fixture);
+    const run = spawnSync(process.execPath, [join(ROOT, "tests", "project-config-capture.mjs"), "--write", out, join(ROOT, "prompts", "schema-compare.md")],
+      { cwd: ROOT, encoding: "utf8", env: { ...process.env, COOP_TEST_DIST: dist, COOP_STANDARDS_STATE: sentinel } });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), JSON.parse(fixture), "the written transcript is the fixture, header included");
+    assert.equal(readFileSync(sentinel, "latin1"), status, "the caller's status file keeps its bytes");
+  });
+
   await t("example file and docs: the commented entry is one the readers accept, and the docs say the same", () => {
     // As shipped the list is a comment: nothing is read from the example file.
     assert.deepEqual(lib.platformEquivalents(example), { present: false, entries: [], problems: [] });

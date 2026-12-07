@@ -6,7 +6,8 @@
 // tests/run.sh bundles it:
 // COOP_TEST_DIST=<bundle directory> node tests/project-config-capture.mjs --write tests/fixtures/project-config-schema-compare-absent.json prompts/schema-compare.md
 // The capture runs offline in a temporary home with the three variables the command
-// test sets. A `_note` header already in the output file is kept.
+// test sets, and never writes the standards status file the caller's
+// COOP_STANDARDS_STATE names. A `_note` header already in the output file is kept.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,6 +58,8 @@ if (process.argv[2] === "--write") {
     process.env.GIT_ALLOW_PROTOCOL = "file";
     process.env.COOP_STANDARDS_ROOT = join(root, "commands-standards", "canonical");
     process.env.COOP_STANDARDS_BUNDLE = join(root, "no-bundle");
+    // The failed offline lookup records its status under the temporary standards root.
+    delete process.env.COOP_STANDARDS_STATE;
     const prompt = process.argv[4] ? readFileSync(process.argv[4], "utf8").replace(/\r\n/g, "\n") : "hello";
     let header = {};
     try {
