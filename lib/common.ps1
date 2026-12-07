@@ -1476,12 +1476,17 @@ function New-CoopUpdateNoticeClaim([ValidateSet('ready', 'updated', 'nudge')][st
     return (-not [IO.File]::Exists($claim))
   }
 }
+# Only a recorded release followed by a newer release is an installed update.
+function Test-CoopInstalledUpdate([string]$Installed, [string]$LastSeen) {
+  $release = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+  return ($LastSeen -match $release -and $Installed -match $release -and (Test-CoopVersionNewer $Installed $LastSeen))
+}
 # The launch lines about updates, pure: the installed version changed since this
 # account's last launch, and an update waiting for coop to close. @() otherwise.
 function Get-CoopUpdateLines {
   param([string]$Installed, [string]$LastSeen, $State, [string]$ReleaseUrl = '', [switch]$Brief)
   $lines = @()
-  if ($LastSeen -and $Installed -and ($LastSeen -ne $Installed)) {
+  if (Test-CoopInstalledUpdate $Installed $LastSeen) {
     $url = if ($ReleaseUrl) { $ReleaseUrl } else { "https://github.com/kabukisensei/coop-agent/releases/tag/v$Installed" }
     $line = "coop updated to v$Installed (this machine): $url."
     if (-not $Brief) { $line += " Your client's sessions and settings are unchanged." }
@@ -1502,7 +1507,7 @@ function Write-CoopUpdateLines {
   try {
     $file = Get-CoopLastSeenVersionFile
     $seen = ''
-    if (Test-Path -LiteralPath $file -PathType Leaf) { $seen = ([System.IO.File]::ReadAllText($file)).Trim() }
+    try { $seen = ([IO.File]::ReadAllText($file)).Trim() } catch { }
     $state = Get-CoopUpdateState
     $url = ''
     $installed = [string]$script:CoopVersion
@@ -1512,7 +1517,7 @@ function Write-CoopUpdateLines {
       $url = [string]$state.release_url
     }
     $lines = @(Get-CoopUpdateLines -Installed $installed -LastSeen $seen -State $state -ReleaseUrl $url -Brief)
-    $changed = $seen -and $seen -ne $installed
+    $changed = Test-CoopInstalledUpdate $installed $seen
     $pending = $state -and ([string]$state.last_result -like 'waiting*') -and (Test-CoopVersionNewer ([string]$state.pending_version) $installed)
     if ($pending -and (New-CoopUpdateNoticeClaim 'ready' $state.pending_version)) {
       Coop-Notice $lines[-1]

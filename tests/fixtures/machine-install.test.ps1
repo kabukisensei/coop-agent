@@ -422,6 +422,27 @@ try {
   $script:CoopWarnSink.Clear()
   Write-CoopUpdateLines
   if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'An update to v0.38.0 is ready*') { Ko 'claim I/O failure hid the waiting release' }
+  foreach ($history in @('garbage', '0.36', '0.39.0')) {
+    $env:COOP_DIR = Join-Path $t "history-$history"
+    $seenFile = Get-CoopLastSeenVersionFile
+    [void][IO.Directory]::CreateDirectory((Get-CoopProfileDir))
+    [IO.File]::WriteAllText($seenFile, $history)
+    $script:CoopWarnSink.Clear()
+    Write-CoopUpdateLines
+    Write-CoopUpdateLines
+    $claimFile = Join-Path (Get-CoopProfileDir) 'update-notices/updated-0.37.0'
+    if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'An update to v0.38.0 is ready*' -or [IO.File]::Exists($claimFile)) {
+      Ko "history '$history' must allow the ready notice without claiming an installed update" ($script:CoopWarnSink -join ' | ')
+    }
+  }
+  $env:COOP_DIR = Join-Path $t 'locked-history'
+  [void][IO.Directory]::CreateDirectory((Get-CoopProfileDir))
+  $locked = [IO.File]::Open((Get-CoopLastSeenVersionFile), 'CreateNew', 'Write', 'None')
+  try {
+    $script:CoopWarnSink.Clear()
+    Write-CoopUpdateLines
+    if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'An update to v0.38.0 is ready*') { Ko 'unreadable history hid the waiting release' }
+  } finally { $locked.Dispose() }
   Remove-Item Env:\COOP_DIR -ErrorAction SilentlyContinue
   $script:CoopWarnSink = $null
   $script:CoopVersion = '0.37.0'
