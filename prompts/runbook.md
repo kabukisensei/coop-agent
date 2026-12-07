@@ -59,9 +59,17 @@ DELETE addresses the schedule ID. POST addresses the collection and uses a revie
 For prod, check the workspace GUID before every write. Verify the workspace ID was labelled prod in the contract loaded at session start.
 The current file alone cannot prove this. Acceptable evidence is a native SQL read earlier in this session,
 after you read the contract file, that returned without `contract_changed`.
+That read is evidence for the session-start file only. It does not prove that the shell guardrail's snapshot holds the bound workspace GUID.
 The guardrails build their snapshot at the first governed call, not at session start.
+The shell guardrail builds its own, and a failed contract read leaves it with no prod labels.
 If the contract changed since session start
 or the snapshot cannot be established, hand the exact command to the operator or ask for a fresh session.
+The operator handoff is the default for prod schedule writes. Run every read-only step yourself.
+For each write, prepare and show the exact `fab api` command and its body file, and have the operator run it.
+Wait for their report, then verify the result by GET before the next step.
+Run a prod schedule write yourself only with independent evidence that the shell guardrail's snapshot holds the bound workspace GUID.
+No such evidence is visible to you today: exposing the shell snapshot to the model is a guardrail follow-up.
+With that evidence, two prerequisites still apply.
 Expect a PRODUCTION confirmation at the desk for each write only if the workspace GUID matches `sql_targets.prod.workspace_id` or
 `sql_targets.named.<set>.prod.workspace_id` in the session's frozen contract
 and the user has unlocked prod.

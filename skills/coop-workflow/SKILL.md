@@ -69,9 +69,14 @@ permissions error or timeout is a stop. [Delete Item Schedule](https://learn.mic
 For a prod workspace, verify the workspace ID was labelled prod in the contract loaded at session start.
 The current file alone cannot prove this. Acceptable evidence is a native SQL read earlier in this session,
 after you read the contract file, that returned without `contract_changed`.
+That read is evidence for the session-start file only. It does not prove that the shell guardrail's snapshot holds the bound workspace GUID.
 The guardrails build their snapshot at the first governed call, not at session start.
 If the contract changed since session start
 or the snapshot cannot be established, hand the exact command to the operator or ask for a fresh session.
+The operator handoff is the default for prod schedule writes. Run every read-only step yourself.
+For each write, prepare and show the exact `fab api` command and its body file, and have the operator run it.
+Run a prod schedule write yourself only with independent evidence that the shell guardrail's snapshot holds the bound workspace GUID.
+No such evidence is visible to you today: exposing the shell snapshot to the model is a guardrail follow-up.
 
 ## Quick lane (small tasks)
 

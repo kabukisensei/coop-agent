@@ -146,3 +146,16 @@ test("preflight compares the working runbook with the committed revision before 
   assert.doesNotMatch(pause, /git show HEAD:/);
   assert.match(pause, /Take the named fallback from the committed revision read in the preflight\./);
 });
+
+test("a SQL read proves the session-start file only and the operator runs prod schedule writes by default", () => {
+  for (const instructions of [preflight, skill]) {
+    assert.match(instructions, /that returned without `contract_changed`\. That read is evidence for the session-start file only\. It does not prove that the shell guardrail's snapshot holds the bound workspace GUID\./);
+    assert.match(instructions, /The operator handoff is the default for prod schedule writes\. Run every read-only step yourself\. For each write, prepare and show the exact `fab api` command and its body file, and have the operator run it\./);
+    assert.match(instructions, /Run a prod schedule write yourself only with independent evidence that the shell guardrail's snapshot holds the bound workspace GUID\. No such evidence is visible to you today: exposing the shell snapshot to the model is a guardrail follow-up\./);
+    assert.equal(instructions.match(/prod schedule write yourself/g).length, 1, "one sentence, and only one, lets the model run a prod schedule write");
+    assert.doesNotMatch(instructions, /SQL read (is|as) (enough|sufficient)|SQL read (suffices|proves the shell|establishes the (shell )?snapshot)/i);
+  }
+  assert.match(preflight, /The shell guardrail builds its own, and a failed contract read leaves it with no prod labels\./);
+  assert.match(preflight, /have the operator run it\. Wait for their report, then verify the result by GET before the next step\./);
+  assert.match(preflight, /is a guardrail follow-up\. With that evidence, two prerequisites still apply\. Expect a PRODUCTION confirmation at the desk for each write only if/);
+});
