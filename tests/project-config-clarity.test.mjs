@@ -7,6 +7,7 @@
 // note, and that a file without the list sends the model what it sent before.
 import { strict as assert } from "node:assert";
 import { captureTurns, normalizeTranscript, TARGETS } from "./project-config-capture.mjs";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -621,6 +622,34 @@ try {
     assert.equal(only.first.message.display, false);
   });
 
+  await t("expanded commands without a migration list match v0.46.3", async () => {
+    const { default: coopTools } = await import(pathToFileURL(`${dist}/coop-tools.mjs`).href);
+    const contract = projectFile("commands", TARGETS + "tools:\n  fabric_cli:\n    enabled: true\n");
+    // Replay the baseline's offline first run. Keep ambient standards and Git remotes out.
+    const saved = { ...process.env };
+    try {
+      process.env.GIT_ALLOW_PROTOCOL = "file";
+      process.env.COOP_STANDARDS_ROOT = join(tmp, "commands-standards", "canonical");
+      process.env.COOP_STANDARDS_BUNDLE = join(tmp, "no-bundle");
+      for (const [name, sha, fixture] of [
+        ["runbook", "2845ceb417c1b02cb2a465539b0bc9064642ba89827ee11bf84e51f62d5cb089", "project-config-absent.json"],
+        ["schema-compare", "9b19ec96a112180b1202d447f8f03b99d09478cf1ec9c67065a35e4940f82b93", "project-config-schema-compare-absent.json"],
+      ]) {
+        // Neither template has frontmatter or argument slots. Pi expands each to its LF body.
+        const prompt = readFileSync(join(ROOT, "prompts", name + ".md"), "utf8").replace(/\r\n/g, "\n");
+        assert.equal(createHash("sha256").update(prompt).digest("hex"), sha, name);
+        const turns = await captureTurns(coopTools, dirname(dirname(contract)), prompt);
+        const golden = JSON.parse(readFileSync(join(ROOT, "tests", "fixtures", fixture), "utf8"));
+        assert.deepEqual(normalizeTranscript(turns, contract), golden, name);
+      }
+    } finally {
+      for (const key of ["GIT_ALLOW_PROTOCOL", "COOP_STANDARDS_ROOT", "COOP_STANDARDS_BUNDLE"]) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    }
+  });
+
   await t("example file and docs: the commented entry is one the readers accept, and the docs say the same", () => {
     // As shipped the list is a comment: nothing is read from the example file.
     assert.deepEqual(lib.platformEquivalents(example), { present: false, entries: [], problems: [] });
@@ -658,14 +687,9 @@ try {
     }
     assert.match(toolContract, /own cap of 4,000 UTF-8 bytes/);
     assert.equal(lib.PLATFORM_EQUIVALENTS_NOTE_CAP, 4000);
-    // /schema-compare and /runbook read "from here to here" through the list.
-    for (const prompt of ["schema-compare.md", "runbook.md"]) {
-      const body = readFileSync(join(ROOT, "prompts", prompt), "utf8").replace(/\s+/g, " ");
-      assert.match(body, /if the launch context lists Azure to Fabric equivalents/i, prompt);
-      assert.match(body, /"from here to here" between Azure and Fabric/, prompt);
-      assert.match(body, /resolve both sides through (the project file's `platform_equivalents` list|it)/, prompt);
-      assert.match(body, /`platform_equivalents`/, prompt);
-    }
+    const guidance = lib.platformEquivalentsNote(TARGETS + "\nplatform_equivalents:\n" + entry("warehouse"));
+    assert.match(guidance, /\/runbook.*name the pair in the plan/);
+    assert.match(guidance, /\/schema-compare.*configured SQL target for the Fabric item.*offer to add one/);
   });
 } finally {
   rmSync(tmp, { recursive: true, force: true });

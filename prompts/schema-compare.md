@@ -10,18 +10,10 @@ Required steps:
 1. Settle the sides before calling the tool. The source is the environment the
    changes were made in (the project file's default dev/test entry unless the user
    names one); the target is where they go (`prod` by default). A side is `dev`,
-   `test`, `prod` (the client's main database in that environment), `<env>@<set>`
-   for a `sql_targets.named` set (an extra database beside the main one, for
-   example `dev@lakehouse`), `snapshot` or `repo[:<name>]`. If a side is not a ready
+   `test`, `prod`, `<env>@<set>` for a `sql_targets.named` set (for example
+   `dev@lakehouse`), `snapshot` or `repo[:<name>]`. If a side is not a ready
    entry, the tool says `target_invalid`: offer `/setup-project` (or the Project
    pane) to add it, then `/new`; do not guess ids.
-   If the launch context lists Azure to Fabric equivalents and the user asks to
-   move or compare something "from here to here" between Azure and Fabric, resolve both sides through the project file's
-   `platform_equivalents` list and say
-   which pair you used: the Azure side is that pair's `sql_targets` entry, and the
-   Fabric side is a side only when a `sql_targets` entry names that item; when
-   none does, say so and offer to add one. No list, or no pair that fits: ask
-   which two sides they mean.
 2. Call `schema_compare` with the project file's defaults. Add `exclude`,
    `schemas` or `rebuild` only when the user asks for this run. When the result's
    notes say this run's choices differ from the project file's, tell the user

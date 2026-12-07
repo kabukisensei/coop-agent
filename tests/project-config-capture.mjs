@@ -20,11 +20,11 @@ export const TARGETS = [
   "",
 ].join("\n");
 
-export async function captureTurns(coopTools, project) {
+export async function captureTurns(coopTools, project, prompt = "hello") {
   const handlers = {};
   coopTools({ registerTool() {}, registerCommand() {}, on: (name, fn) => { handlers[name] = fn; }, sendMessage() {}, appendEntry() {} });
   const ctx = { cwd: project, ui: { setStatus() {}, notify() {} }, hasUI: false };
-  const first = await handlers.before_agent_start({ prompt: "hello" }, ctx);
+  const first = await handlers.before_agent_start({ prompt }, ctx);
   const second = await handlers.before_agent_start({ prompt: "again" }, ctx);
   return { first, second };
 }

@@ -1,0 +1,12 @@
+{
+  "first": {
+    "message": {
+      "customType": "coop-sql-targets",
+      "display": false,
+      "content": "SQL targets in the project file: dev (default): Azure SQL Database contoso_dw; test: Fabric Warehouse Contoso_DW; prod: Azure SQL Database contoso_dw; dev@lake: Synapse serverless SQL pool lake; dev@fabric: Fabric Warehouse Contoso_DW. fabric_sql_query reads any of them: pass environment=\"<name>\" exactly as listed (omit it for the default). To compare two of them, run the same bounded SELECT against each. Reads never ask, production included; only writes ask.\n\nNo committed catalog snapshot exists yet (it would live under .coop/catalog/dev). When the user wants SQL written or changed and no SQL source is at hand, offer the catalog_snapshot tool (command=\"snapshot\"): it reads the dev target's tables, columns and object definitions read-only and writes them as files the user commits, so coop knows what exists before it writes.\n\nCooptimize standards apply automatically to this task. Follow: identify domain → resolve authority → use only the relevant sections below → perform work → validate SQL/DAX with the same immutable authority record.\n\n[sql] authority=formal_standard state=unavailable source=cooptimize-formal-standards path=(unavailable) revision=(none) sha256=(none)\n\n[fabric] authority=formal_standard state=unavailable source=cooptimize-formal-standards path=(unavailable) revision=(none) sha256=(none)\n\nThe project file <contract> predates sections this coop reads: schema_compare (the shared compare defaults (exclude_schemas, rebuild_tables_in, destructive), so everyone on the team gets the same differences). Nothing is filled in on its own. When the user does SQL, schema compare or semantic-model work that one of them governs, say so once and offer /setup-project (or the Project pane in the coop window), which asks for them and keeps everything else in the file; the team then commits the file.",
+      "details": {
+        "contractPath": "<contract>"
+      }
+    }
+  }
+}

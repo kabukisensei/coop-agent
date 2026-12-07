@@ -8,7 +8,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ### Changed
 - The example project file shows working dev and prod entries for both a reporting database and a Lakehouse SQL endpoint, using made-up values.
 - The target table and setup help now say which environment names SQL source control accepts.
-- The schema compare and runbook prompts use migration pairs when the launch context lists them.
+- Schema compare and runbook receive migration guidance only when the project has a usable pair. Projects without a list get the same command text as in v0.46.3.
 - Projects without Azure to Fabric pairs receive the same launch context as in v0.46.3.
 - Add `platform_equivalents` to a project file to pair an Azure SQL target with its Fabric workspace and item. Coop names the pair during migration work, and `coop doctor` warns about unusable entries.
 - **SQL targets explained in plain words.** The project file has two kinds of
