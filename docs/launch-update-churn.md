@@ -25,6 +25,10 @@ A same-tenant account switch or a change in the Windows authentication broker ca
 
 On Windows, start with a failed check. Use the packaged Azure CLI to sign in successfully outside Coop, then reopen Coop. Repeat from a fresh failure for a same-tenant account switch and a broker sign-in change. Compare the watched file stamps before and after each action and check whether reopening probes immediately. Also compare stamps across two failed probes to see whether the CLI’s own writes invalidate the cache. For an unchanged key, check the cached remedy on reopening and the fresh probe after ten minutes. Record file names, sizes and timestamps only.
 
+A restored network is not part of the cache key. After a cached timeout or proxy error, reconnecting the network or VPN changes none of the watched files. The failed check stays cached for up to ten minutes after the network returns, and each launch in that time repeats the cached remedy without probing. Running `coop onboard` clears the failure and allows an immediate check.
+
+To check it, disconnect the network or VPN, open Coop and note the timeout or token warning. Reconnect and reopen within ten minutes. The warning should end with “not re-checked”. Run the token command it names and compare the watched file stamps to see whether that command alone invalidates the cache. Then confirm that a launch after `coop onboard`, or one more than ten minutes after the failure, probes again and reports no warning.
+
 ## Release cadence
 
 The changelog lists eight releases in the ten calendar days from November 27 through December 6, 2026. For each eligible machine update, the workflow publishes a full Windows x64 installer and an acceptance report (.github/workflows/release.yml:37,214,225). The task picks the latest release when it runs, so a machine may skip intermediate versions. The installer sizes come from the linked GitHub release pages at the time of writing. Each page shows 385 MB, which GitHub counts in binary units: 385 MiB, about 404 million bytes.
