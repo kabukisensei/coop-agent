@@ -526,6 +526,9 @@ try {
       // and stops at the next dash, so the sections after the list are not read.
       ["  - name: second\nazure:\n      target: dev\n    fabric:\n      workspace: W\n      item: I\n      kind: warehouse",
         ["first"], [/entry 2 \(second\): it has no azure\.target/], ["first", "second"], ["platform_equivalents", "azure"]],
+      // A section whose name has a space, holding its own aligned list of mappings:
+      // both readers end the list there, and that section's items are not pairs.
+      ["my notes:", ["first"], [], ["first"], ["platform_equivalents", "my notes", "profile", "sql_targets", "tools"]],
     ]) {
       const text = `platform_equivalents:\n${entry("first")}\n${cut}\n${entry("last")}\n${TARGETS}tools:\n  fabric_cli:\n    enabled: true\n`;
       const read = lib.platformEquivalents(text);

@@ -32,6 +32,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the section itself changed.
 
 ### Fixed
+- A top-level section whose name contains a space, such as `my notes:`, now ends the migration list for doctor and the launch note, as it does for the other project readers. Its own list items are no longer read as migration pairs.
 - Coop stops reading migration entries after the first 20. Doctor reports the limit once when more entries follow.
 - Doctor now flags a migration pair whose SQL target kind uses the wrong case, such as `AZURE_SQL`.
 - The migration note identifies the Azure side by its target and kind, omits the database label, and replaces C1 control characters in labels and notes with spaces.
