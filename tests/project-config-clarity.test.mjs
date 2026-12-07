@@ -34,6 +34,11 @@ const { runProjectWizard } = await import(pathToFileURL(`${dist}/coop-tools.mjs`
 // `--only <test name>` runs that one test. The direct-run test below starts this file
 // again that way; an argument cannot leak in from the caller's shell as a variable can.
 const only = process.argv[2] === "--only" ? process.argv[3] : "";
+// `--only` with no name after it is a mistake, not a request to run every test.
+if (process.argv[2] === "--only" && !only) {
+  rmSync(tmp, { recursive: true, force: true });
+  throw new Error("project-config-clarity: --only needs a test name after it");
+}
 let n = 0;
 const t = async (name, fn) => {
   if (only && name !== only) return;
@@ -843,6 +848,23 @@ try {
     assert.equal(readFileSync(sentinel, "latin1"), status, "the caller's status file keeps its bytes");
   });
 
+  await t("--only with a name that matches no test fails instead of reporting 0 passed", () => {
+    // A mistyped name used to skip every test, print `0 test(s) passed` and exit 0.
+    for (const [args, said] of [[["--only", "no test has this name"], '--only "no test has this name" matched no test'], [["--only"], "--only needs a test name after it"]]) {
+      const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...args],
+        { cwd: ROOT, encoding: "utf8", env: { ...process.env, COOP_TEST_DIST: dist } });
+      assert.notEqual(run.status, 0, `${args.join(" ")}: the exit code is not 0`);
+      assert.equal(run.signal, null, args.join(" "));
+      assert.ok(run.stderr.includes(`project-config-clarity: ${said}`), run.stderr);
+      assert.doesNotMatch(run.stdout, /test\(s\) passed/, `${args.join(" ")}: no success line`);
+    }
+    // A name that does match still runs that one test and exits 0.
+    const one = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--only", "legacy stray dash without equivalents keeps the v0.46.3 reader bytes"],
+      { cwd: ROOT, encoding: "utf8", env: { ...process.env, COOP_TEST_DIST: dist } });
+    assert.equal(one.status, 0, one.stderr);
+    assert.match(one.stdout, /^project-config-clarity: 1 test\(s\) passed$/m);
+  });
+
   await t("the standalone schema compare capture leaves the caller's standards status file alone", () => {
     // tests/run.sh clears COOP_STANDARDS_STATE for every test; a capture run by hand inherits the shell's.
     const sentinel = join(tmp, "caller-standards-status.json");
@@ -915,4 +937,6 @@ try {
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }
+// A supplied name that matched nothing ran nothing: that is a failure, not a pass.
+if (only && n === 0) throw new Error(`project-config-clarity: --only ${JSON.stringify(only)} matched no test`);
 console.log(`project-config-clarity: ${n} test(s) passed`);
