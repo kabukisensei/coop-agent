@@ -848,11 +848,8 @@ try {
   elseif ($launchOut -notmatch 'new coop version: run coop update   \(refreshes the extensions and settings; no reinstall\)') { Ko 'the launch on a no-pin release printed no sync line' $launchOut }
   elseif ($launchOut -match 'coop tools' -or $launchOut -match 'new tool pins' -or @(Get-WorkerCalls -NoWait).Count -ne 0 -or (Test-Path -LiteralPath $record)) { Ko 'the launch on a no-pin release said the tools were behind, started a worker or wrote a record' $launchOut }
   else { Ok 'a real `coop` launch on a release that moved no pin says "new coop version: run coop update" and nothing about the tools, starts no worker and writes no record' }
-  $p = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-File', ('"' + (Join-Path $snapshot 'bin\coop.ps1') + '"')) -WorkingDirectory $home2 -PassThru -NoNewWindow -RedirectStandardInput $in -RedirectStandardOutput $so -RedirectStandardError $se
-  $null = $p.Handle
-  $p.WaitForExit()
-  $repeat = [IO.File]::ReadAllText($so) + [IO.File]::ReadAllText($se)
-  if ($p.ExitCode -ne 0 -or $repeat -notmatch 'new coop version: run coop update') { Ko 'each terminal must show the sync hint while setup is pending' $repeat }
+  $repeat = Invoke-NoticeLaunch
+  if ($repeat -notmatch 'new coop version: run coop update') { Ko 'each terminal must show the sync hint while setup is pending' $repeat }
   if (($launchOut + $repeat) -match 'coop updated to v0\.46\.0') { Ko 'the installed release notice should wait for the pending sync' }
   Set-CoopBundledSyncDone
   [System.IO.File]::WriteAllText($marker, $wantStamp)
