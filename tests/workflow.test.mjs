@@ -207,7 +207,7 @@ for (const requirement of [
   /Compare primary and named entries as well: a lakehouse `sql_endpoint_id` shared between dev and test or prod excludes the dev target/,
   /A target you cannot resolve from the script text counts as unlabelled\. Check dynamic SQL, called procedure bodies, three-part names and linked-server names/,
   /only for live operations that edit no repository source/,
-  /If coop creates or changes SQL, DAX or model source or object definitions, use the quick lane above for a small source edit that meets its conditions, or use the full sequence/,
+  /If coop authors or rewrites SQL, DAX or model source or an object definition, anything beyond the user's own script text, use the quick lane above for a small source edit that meets its conditions, or use the full sequence/,
   /run one named script, create or alter one live dev object from the user's own script text, or move up to three named tables between dev databases in one data move/,
   /setup script for that same move .* all its effects serve that move/,
   /Every data move, including one run by a named script, requires the request to name every table\. A move of four or more tables takes the full sequence/,
@@ -228,6 +228,7 @@ for (const requirement of [
 ]) assert.match(dev, requirement);
 
 assert.ok(dev.includes("“Move” alone does not authorize deleting source rows."));
+assert.doesNotMatch(dev, /If coop creates or changes/, "running the user's own script text is not excluded as an authored change");
 assert.match(dev, /For an eligible move, coop may compose and run a transient `INSERT \.\.\. SELECT` and before\/after count queries for each table/, "copying two named tables between labelled dev databases needs no prewritten copy or count queries");
 assert.ok(dev.includes("Check the whole request against these conditions before the first write."));
 const exits = dev.split("**Exits.**")[1] || "";
@@ -302,6 +303,7 @@ for (const summary of [overview, devReleaseNote]) {
   assert.match(summary, /edit no SQL, DAX or model file, so there is no `standards_check` request to skip/);
   assert.match(summary, /Coop still appends the task log when required/);
   assert.match(summary, /Write approvals are unchanged, including a session approval already given/);
+  assert.match(summary, /When coop authors or rewrites SQL, DAX or model source or an object definition, anything beyond the user's own script text, it takes the quick lane when eligible or the full sequence/);
 }
 assert.match(overview, /Production, test, unlabelled targets, a drop, rename or truncate, an unspecified delete, a client-facing or semantic-model change, wider scope or an unexpected result.*full checklist/);
 

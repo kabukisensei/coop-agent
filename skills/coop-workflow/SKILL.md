@@ -65,9 +65,10 @@ production approvals, and desk-only production approvals never change.
 ## Dev lane (simple operations on dev)
 
 Use this lane only for live operations that edit no repository source. If coop
-creates or changes SQL, DAX or model source or object definitions, use the
-quick lane above for a small source edit that meets its conditions, or use the
-full sequence. Check the whole request against these conditions before the first write.
+authors or rewrites SQL, DAX or model source or an object definition, anything
+beyond the user's own script text, use the quick lane above for a small source
+edit that meets its conditions, or use the full sequence. Check the whole
+request against these conditions before the first write.
 
 - The project contract labels every target dev, including both databases in a
   move and every target the script uses. A dev entry that shares its server,

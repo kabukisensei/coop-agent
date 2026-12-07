@@ -12,8 +12,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   standards self-check. They edit no SQL, DAX or model file, so there is no
   `standards_check` request to skip. Coop still appends the task log when required.
   It can write the copy and count queries for a qualifying move. When coop authors
-  SQL, DAX or model source or object definitions, it takes the quick lane when
-  eligible or the full sequence. Write approvals are unchanged, including a
+  or rewrites SQL, DAX or model source or an object definition, anything beyond
+  the user's own script text, it takes the quick lane when eligible or the full
+  sequence. Write approvals are unchanged, including a
   session approval already given. Moves report counts. Any drop, rename, truncate,
   wider scope or unexpected result returns to the full checklist.
 - Workflow prompts use answers already in the conversation, project or repo.
