@@ -101,3 +101,10 @@ test("fallback needs a confirmed unsupported update before separate authorizatio
     assert.match(instructions, /committed revision with `git show HEAD:\.coop\/runbooks\/<name>\.md` in the runbook repository/);
   }
 });
+
+test("deploy rechecks job instances and waits for an overlap decision", () => {
+  const deploy = steps[1];
+  assert.match(deploy, /After confirming the schedule is disabled or absent, list the pipeline's job instances again before deploying/i);
+  assert.match(deploy, /If any run is active, wait for completion or ask the operator how to proceed/i);
+  assert.match(deploy, /other enabled schedules on this pipeline\. If one can fire during deployment, ask the operator whether to proceed with the overlap and wait for their decision\. Run the named deployment step/i);
+});

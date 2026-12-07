@@ -15,6 +15,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Delete/recreate requires confirmation that this schedule cannot be updated in place, then separate authorization from the committed runbook or the operator. An invalid request body must be corrected first.
 
 ### Fixed
+- After confirming the pause, the runbook rechecks active pipeline runs and asks whether to deploy if another schedule could fire during the work.
 - Before a production schedule write, a changed or uncertain session-start contract sends the command to the operator or requires a fresh session.
 - For production schedule writes, `/runbook` checks the workspace ID against the session's project contract. An unlabelled ID or missing unlock sends the exact command to the operator.
 - Schedule writes use the Fabric CLI so the approval card shows the full schedule ID. The operator sees the JSON body before the write.

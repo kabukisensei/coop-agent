@@ -76,7 +76,11 @@ Tell the operator before pausing that pause and resume each set the owner to the
    Use delete/recreate only if the committed
    runbook names it or the operator authorizes it after seeing the PATCH failure.
    Follow the skill's recreation checks and verify absence after deletion.
-2. **Deploy.** Run the named deployment step under its existing approvals.
+2. **Deploy.** After confirming the schedule is disabled or absent, list the pipeline's job
+   instances again before deploying. If any run is active, wait for completion or ask the
+   operator how to proceed. Check the other enabled schedules on this pipeline. If one can
+   fire during deployment, ask the operator whether to proceed with the overlap and wait for
+   their decision. Run the named deployment step under its existing approvals.
 3. **Verify deployment.** Run the runbook's deployment checks and record the results.
 4. **Resume.** Re-read the baseline file. GET the bound schedule and compare its
    writable fields with the expected paused definition. For an approved recreation,
