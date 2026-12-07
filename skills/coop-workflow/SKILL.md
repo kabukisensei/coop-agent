@@ -65,8 +65,9 @@ production approvals, and desk-only production approvals never change.
 ## Dev lane (simple operations on dev)
 
 Use this lane only for live operations that edit no repository source. If coop
-authors SQL, DAX or a model change, use the quick lane above for a small source
-edit that meets its conditions, or use the full sequence. Check the whole request against these conditions before the first write.
+creates or changes SQL, DAX or model source or object definitions, use the
+quick lane above for a small source edit that meets its conditions, or use the
+full sequence. Check the whole request against these conditions before the first write.
 
 - The project contract labels every target dev, including both databases in a
   move and every target the script uses. A dev entry that shares its server,
@@ -86,6 +87,8 @@ Read the target first. Inspect the script and its effects before running it.
 Keep step 3's lineage and source-control rules, including `sql_impact` before
 a live object change and `data_doc` lineage when built docs exist. For a move,
 read both sides and establish the expected row-count change for each table.
+For an eligible move, coop may compose and run a transient `INSERT ... SELECT`
+and before/after count queries for each table.
 
 Skip the separate PLAN approval turn and the step 7 rule-by-rule self-check.
 A live-only run changes no file, so there is no `standards_check` request to skip.

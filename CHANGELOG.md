@@ -10,8 +10,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   from the user's own script text, or move up to three named tables between dev
   databases. These live-only operations skip the PLAN approval turn and the
   standards self-check. They edit no file, so there is no `standards_check`
-  request to skip. Authored SQL, DAX and model changes use the quick lane when
-  eligible or the full sequence. Write approvals are unchanged, including a
+  request to skip. Coop can write the copy and count queries for a qualifying move.
+  Creating or changing SQL, DAX or model source or object definitions takes the quick
+  lane when eligible or the full sequence. Write approvals are unchanged, including a
   session approval already given. Moves report counts. Any drop, rename, truncate,
   wider scope or unexpected result returns to the full checklist.
 - Workflow prompts use answers already in the conversation, project or repo.
