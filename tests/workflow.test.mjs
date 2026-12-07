@@ -203,7 +203,8 @@ const dev = flat(skill.split("## Dev lane (simple operations on dev)")[1]?.split
 for (const requirement of [
   /quick lane above for a small source edit/,
   /contract labels every target dev, including both databases .* every target the script uses/,
-  /A dev entry that shares its server, database or item ID with a test or prod entry is outside the lane/,
+  /A dev entry is outside the lane when a test or prod entry has the same server and database together, or the same item ID or SQL endpoint ID\./,
+  /A different database on the same server is a different target\./,
   /Compare primary and named entries as well: a lakehouse `sql_endpoint_id` shared between dev and test or prod excludes the dev target/,
   /A target you cannot resolve from the script text counts as unlabelled\. Check dynamic SQL, called procedure bodies, three-part names and linked-server names/,
   /only for live operations that edit no repository source/,
@@ -230,6 +231,7 @@ for (const requirement of [
 
 assert.ok(dev.includes("“Move” alone does not authorize deleting source rows."));
 assert.doesNotMatch(dev, /If coop creates or changes/, "running the user's own script text is not excluded as an authored change");
+assert.doesNotMatch(dev, /shares its server, database or item ID/, "a shared server alone does not make dev and test the same target");
 assert.match(dev, /For an eligible move, coop may compose and run a transient `INSERT \.\.\. SELECT` and before\/after count queries for each table/, "copying two named tables between labelled dev databases needs no prewritten copy or count queries");
 assert.ok(dev.includes("Check the whole request against these conditions before the first write."));
 const exits = dev.split("**Exits.**")[1] || "";
@@ -309,5 +311,8 @@ for (const summary of [overview, devReleaseNote]) {
   assert.match(summary, /When coop authors or rewrites SQL, DAX or model source or an object definition, anything beyond the user's own script text, it takes the quick lane when eligible or the full sequence/);
 }
 assert.match(overview, /Production, test, unlabelled targets, a drop, rename or truncate, an unspecified delete, a client-facing or semantic-model change, wider scope or an unexpected result.*full checklist/);
+const sharedTargetNote = flat(readFileSync(join(ROOT, "CHANGELOG.md"), "utf8").split("## [0.46.3]")[0]);
+assert.match(sharedTargetNote, /outside the dev lane when a test or prod entry has the same server and database together, or the same item ID or lakehouse SQL endpoint ID/);
+assert.match(sharedTargetNote, /A different database on the same server is a different target\./);
 
 console.log("✓ workflow slice tests passed");

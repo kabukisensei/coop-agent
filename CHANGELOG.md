@@ -24,8 +24,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   material ambiguity and decisions that need the owner. When required facts
   have no stated or obvious default, coop asks for them together in one message.
 - `/spec-first` asks once about an open audience, scope or finish line and identifies assumptions as its own.
-- A shared dev/test or dev/prod server, database, item ID or lakehouse SQL endpoint ID rules out the dev lane,
-  including when a named target shares the primary target's endpoint.
+- A dev target is outside the dev lane when a test or prod entry has the same
+  server and database together, or the same item ID or lakehouse SQL endpoint ID,
+  including when a named target shares the primary target's endpoint. A
+  different database on the same server is a different target.
   A script target that cannot be resolved from its text takes the full sequence.
 - `/runbook` shows every step and target up front. It waits for the initial go-ahead outside the dev lane.
 - The Start menu guide now explains how coop uses the details already provided
