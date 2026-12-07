@@ -19,6 +19,12 @@ The first window resolves the project once. A new tab reads the current project 
 
 Record cold and warm launches separately for a current install, a pending update, and the first launch after installation. Record shortcut click, task start/download/install completion, PowerShell account setup, shared checks, Warehouse token mint, Electron handoff, first paint, Pi start, first state reply and prompt focus. Repeat the last four timestamps for a new tab and a resumed conversation in the same window. Use launch timings, the machine update log, the account launch log and Electron tracing. Compare the first window with a second tab before changing the ordering of setup or session ownership. A shortcut during installation polls every two seconds and stops waiting after 90 minutes (desktop/lib/bootstrap.mjs:224).
 
+## What only the Windows VM can prove
+
+A same-tenant account switch or a change in the Windows authentication broker can leave the watched Azure CLI file sizes and modification times unchanged. If the cache key stays the same, the new sign-in can remain unverified by Coop for ten minutes after the failed check.
+
+On Windows, start with a failed check. Use the packaged Azure CLI to sign in successfully outside Coop, then reopen Coop. Repeat from a fresh failure for a same-tenant account switch and a broker sign-in change. Compare the watched file stamps before and after each action and check whether reopening probes immediately. Also compare stamps across two failed probes to see whether the CLI’s own writes invalidate the cache. For an unchanged key, check the cached remedy on reopening and the fresh probe after ten minutes. Record file names, sizes and timestamps only.
+
 ## Release cadence
 
 The changelog lists eight releases in the ten calendar days from November 27 through December 6, 2026. For each eligible machine update, the workflow publishes a full Windows x64 installer and an acceptance report (.github/workflows/release.yml:37,214,225). The task picks the latest release when it runs, so a machine may skip intermediate versions. The approximate installer sizes are the rounded figures shown on the linked GitHub release pages at the time of writing.
