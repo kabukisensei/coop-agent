@@ -6,6 +6,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
+- The release cadence table links each tag to its GitHub release page and lists the approximate Windows installer size.
 - Developer checkouts reuse the release they just found when checking for an update at launch.
 - Each account sees the update-ready notice, the installed release link and the developer checkout reminder once each per version. If two machine release notices are due together, Coop shows the waiting release first and keeps the installed link for a later launch.
 - The installed release line ends at the link. Coop has dropped the sentence “Your client's sessions and settings are unchanged.”
