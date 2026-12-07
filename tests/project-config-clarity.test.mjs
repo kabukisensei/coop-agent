@@ -768,13 +768,18 @@ try {
     const status = '{"ok":true,"state":"fresh","revision":"sentinel"}\n';
     writeFileSync(sentinel, status);
     const fixture = readFileSync(join(ROOT, "tests", "fixtures", "project-config-schema-compare-absent.json"), "utf8");
-    // Rewrite a copy of the fixture with the command its header names.
+    // Rebuild the fixture with the command its header names. The output starts as the
+    // `_note` header alone, so a transcript in it afterwards is one this run wrote.
     const out = join(tmp, "schema-compare-capture.json");
-    writeFileSync(out, fixture);
+    const seed = JSON.stringify({ _note: JSON.parse(fixture)._note }, null, 2) + "\n";
+    writeFileSync(out, seed);
     const run = spawnSync(process.execPath, [join(ROOT, "tests", "project-config-capture.mjs"), "--write", out, join(ROOT, "prompts", "schema-compare.md")],
       { cwd: ROOT, encoding: "utf8", env: { ...process.env, COOP_TEST_DIST: dist, COOP_STANDARDS_STATE: sentinel } });
     assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), JSON.parse(fixture), "the written transcript is the fixture, header included");
+    const written = readFileSync(out, "utf8");
+    assert.notEqual(written, seed, "the command wrote the output file");
+    assert.ok(JSON.parse(written).first, "it wrote the first launch turn under the kept header");
+    assert.deepEqual(JSON.parse(written), JSON.parse(fixture), "the written transcript is the fixture, header included");
     assert.equal(readFileSync(sentinel, "latin1"), status, "the caller's status file keeps its bytes");
   });
 
