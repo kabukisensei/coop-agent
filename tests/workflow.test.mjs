@@ -289,6 +289,7 @@ const toolsSource = readFileSync(join(ROOT, "extensions/coop-tools/index.ts"), "
 assert.match(agentDocs[0][1], /Before presenting authored SQL,/);
 const shortcuts = toolsSource.slice(toolsSource.indexOf("export const TASK_GUIDES"), toolsSource.indexOf("export function shouldOpenFirstRunMenu"));
 const devMenuItem = shortcuts.split("Fix or edit an object on dev, with approval")[1].split('label:')[0];
+assert.ok(devMenuItem.includes("For authored SQL, DAX or model changes, use the quick lane if eligible or the full lane."), "the dev menu item routes authored changes through standards review");
 assert.ok(devMenuItem.includes("Honor every write approval."));
 assert.doesNotMatch(shortcuts, /ask me (?:the|what|which)|Ask whether it's/i);
 assert.match(shortcuts, /In the full lane use \/spec-first and \/slice-next with plan approval/);

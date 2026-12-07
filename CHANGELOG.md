@@ -30,6 +30,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.
 
 ### Fixed
+- Workflow checks now catch a missing quick-or-full instruction for authored changes in the Start menu’s dev edit guide.
 - Moving tables with a named script has the same limit of three explicitly named tables.
 - A live dev object change requires an impact check on that object's database to use the shortcut.
 - `/annotate` waits for plan approval even for a one-line change to a test-scoped file.
