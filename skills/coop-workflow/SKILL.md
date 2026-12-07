@@ -71,7 +71,9 @@ full sequence. Check the whole request against these conditions before the first
 
 - The project contract labels every target dev, including both databases in a
   move and every target the script uses. A dev entry that shares its server,
-  database or item ID with a test or prod entry is outside the lane. A target
+  database or item ID with a test or prod entry is outside the lane. Compare
+  primary and named entries as well: a lakehouse `sql_endpoint_id` shared
+  between dev and test or prod excludes the dev target. A target
   you cannot resolve from the script text counts as unlabelled. Check dynamic
   SQL, called procedure bodies, three-part names and linked-server names.
 - The user asks to run one named script, create or alter one live dev object

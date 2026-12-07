@@ -204,6 +204,7 @@ for (const requirement of [
   /quick lane above for a small source edit/,
   /contract labels every target dev, including both databases .* every target the script uses/,
   /A dev entry that shares its server, database or item ID with a test or prod entry is outside the lane/,
+  /Compare primary and named entries as well: a lakehouse `sql_endpoint_id` shared between dev and test or prod excludes the dev target/,
   /A target you cannot resolve from the script text counts as unlabelled\. Check dynamic SQL, called procedure bodies, three-part names and linked-server names/,
   /only for live operations that edit no repository source/,
   /If coop creates or changes SQL, DAX or model source or object definitions, use the quick lane above for a small source edit that meets its conditions, or use the full sequence/,
