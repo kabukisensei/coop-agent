@@ -28,6 +28,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.
 
 ### Fixed
+- A live dev object change requires an impact check on that object's database to use the shortcut.
 - `/annotate` waits for plan approval even for a one-line change to a test-scoped file.
 - The planning step now lets a qualifying live-only dev operation proceed without a separate plan approval.
 - Workflow checks now catch missing instructions about source-row deletion, checking the whole request,

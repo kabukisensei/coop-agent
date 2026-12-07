@@ -85,8 +85,11 @@ full sequence. Check the whole request against these conditions before the first
 
 Read the target first. Inspect the script and its effects before running it.
 Keep step 3's lineage and source-control rules, including `sql_impact` before
-a live object change and `data_doc` lineage when built docs exist. For a move,
-read both sides and establish the expected row-count change for each table.
+a live object change and `data_doc` lineage when built docs exist. Before taking
+the shortcut for a live object change, verify that the default connection used by
+`sql_impact` reaches the intended dev object's database. If the tool cannot
+address that database or the match is uncertain, use the full sequence before
+any write. For a move, read both sides and establish the expected row-count change for each table.
 For an eligible move, coop may compose and run a transient `INSERT ... SELECT`
 and before/after count queries for each table.
 

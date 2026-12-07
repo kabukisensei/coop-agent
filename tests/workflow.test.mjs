@@ -214,6 +214,8 @@ for (const requirement of [
   /delete must name the exact data to delete in the user's request/,
   /Read the target first.*Inspect the script and its effects before running it/,
   /`sql_impact` before a live object change and `data_doc` lineage when built docs exist/,
+  /Before taking the shortcut for a live object change, verify that the default connection used by `sql_impact` reaches the intended dev object's database/,
+  /If the tool cannot address that database or the match is uncertain, use the full sequence before any write/,
   /read both sides and establish the expected row-count change for each table/,
   /Skip the separate PLAN approval turn and the step 7 rule-by-rule self-check/,
   /A live-only run changes no file, so there is no `standards_check` request to skip/,
