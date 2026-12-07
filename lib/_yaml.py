@@ -119,14 +119,26 @@ def _split_top(s, sep):
     return parts
 
 
-def _split_first_colon(s):
+def _split_first_colon(s, escapes=False):
     """Split on the first TOP-LEVEL mapping colon (outside quotes/brackets, followed
-    by whitespace or end-of-string). Returns (key, value) or None if not a map entry."""
-    depth, q = 0, None
+    by whitespace or end-of-string). Returns (key, value) or None if not a map entry.
+
+    With escapes=True a quote is closed as _strip_comment closes it: the second ' of
+    '' in '...' and the character after a backslash in "..." stay inside the scalar.
+    Only the boundary check of the optional platform_equivalents list asks for that;
+    every other caller reads as before."""
+    depth, q, skip = 0, None, False
     for i, c in enumerate(s):
         if q:
-            if c == q:
-                q = None
+            if skip:
+                skip = False
+            elif escapes and q == '"' and c == '\\':
+                skip = True
+            elif c == q:
+                if escapes and q == "'" and s[i + 1:i + 2] == "'":
+                    skip = True
+                else:
+                    q = None
         elif c in ('"', "'") and _opens_quote(s, i):
             q = c
         elif c in '[{':
@@ -276,7 +288,7 @@ def _load_fallback(text):
         while pos[0] < n:
             indent, content = lines[pos[0]]
             dash = _is_seq(content)
-            if not dash and indent == 0 and _split_first_colon(content):
+            if not dash and indent == 0 and _split_first_colon(content, escapes=True):
                 break
             if dash and (item_indent is None or indent == item_indent):
                 item_indent = indent

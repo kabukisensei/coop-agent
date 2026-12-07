@@ -38,6 +38,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Rebuilding the schema compare launch fixture by hand no longer overwrites the standards status file that `COOP_STANDARDS_STATE` names in the maintainer's shell.
 - Running `tests/project-config-clarity.test.mjs` by hand no longer overwrites that status file either. The test file now clears the variable itself and no longer relies on `tests/run.sh` to do it.
 - A stray line in the migration list whose colon sits in a comment, in quotes or in brackets, such as `stray # detail: here`, no longer ends the list for doctor and the launch note. The pairs after it are read, as the other project readers read them.
+- A stray quoted line in the migration list with an escaped quote before its colon, such as `'it''s: detail'` or `"it\"s: detail"`, no longer ends the list. The pairs after it are read, and so are the project sections that follow the list.
 - A top-level section whose name contains a space, such as `my notes:`, now ends the migration list for doctor and the launch note, as it does for the other project readers. Its own list items are no longer read as migration pairs.
 - Coop stops reading migration entries after the first 20. Doctor reports the limit once when more entries follow.
 - Doctor now flags a migration pair whose SQL target kind uses the wrong case, such as `AZURE_SQL`.

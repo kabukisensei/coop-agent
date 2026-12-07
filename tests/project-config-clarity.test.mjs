@@ -547,6 +547,9 @@ try {
       // A section whose name has a space, holding its own aligned list of mappings:
       // both readers end the list there, and that section's items are not pairs.
       ["my notes:", ["first"], [], ["first"], ["platform_equivalents", "my notes", "profile", "sql_targets", "tools"]],
+      // A quoted key with an escaped quote in it is still a key: the quote closes at
+      // its real end and the colon after it is a mapping colon.
+      ["'it''s': detail", ["first"], [], ["first"], ["platform_equivalents", "it's"]],
     ]) {
       const text = `platform_equivalents:\n${entry("first")}\n${cut}\n${entry("last")}\n${TARGETS}tools:\n  fabric_cli:\n    enabled: true\n`;
       const read = lib.platformEquivalents(text);
@@ -563,8 +566,9 @@ try {
     }
     // A colon that is not a mapping colon does not end the list: one in a comment, in a
     // quoted scalar or in a flow collection. Both readers pass over the line and read the
-    // pair after it, so doctor and the launch note keep that pair.
-    for (const stray of ["stray # detail: here", '"stray: detail"', "'stray: detail'", "[stray, detail: here]"]) {
+    // pair after it, so doctor and the launch note keep that pair. An escaped quote does
+    // not close the scalar: the doubled ' of '...' and the \" of "..." stay inside it.
+    for (const stray of ["stray # detail: here", '"stray: detail"', "'stray: detail'", "[stray, detail: here]", "'it''s: detail'", '"it\\"s: detail"']) {
       const block = `platform_equivalents:\n${entry("first")}\n${stray}\n${entry("last")}\n`;
       malformedLists.push(block);
       const text = block + TARGETS + "tools:\n  fabric_cli:\n    enabled: true\n";
