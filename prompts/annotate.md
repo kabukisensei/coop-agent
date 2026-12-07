@@ -12,7 +12,7 @@ Apply **only** the changes I annotate. For each one:
 2. Make the smallest edit that satisfies the annotation — nothing beyond it.
 3. Note anything an annotation would break, and pause instead of guessing.
 
-Stay read-only until I've given the annotations. The annotations are the
-instruction: when they meet every quick-lane condition, apply them
-without asking again; otherwise present a PLAN of the edits and get approval
-before writing. Use the workflow’s “When to ask” rule for unclear annotations. Never commit source.
+Stay read-only until I've given the annotations; then present a PLAN of the
+edits and get approval before writing. This includes a one-line annotation on a
+test-scoped file. Use the workflow’s “When to ask” rule for unclear annotations.
+Never commit source.

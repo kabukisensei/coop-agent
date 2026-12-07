@@ -265,7 +265,7 @@ for (const name of ["new-fact", "new-dimension", "new-load", "dax-measure", "mod
                     "annotate", "spec-first", "fabric-architecture-review", "runbook"]) {
   assert.match(loadPrompt(name), /“When to ask” rule/, `/${name} uses the common question rule`);
 }
-assert.match(loadPrompt("annotate"), /meet every quick-lane condition.*without asking again; otherwise present a PLAN/);
+assert.match(loadPrompt("annotate"), /present a PLAN of the edits and get approval before writing\. This includes a one-line annotation on a test-scoped file/);
 assert.match(loadPrompt("fabric-architecture-review"), /report its environment/);
 assert.ok(loadPrompt("clean-unused").includes("Use only a contract-labelled dev target."));
 const runbook = loadPrompt("runbook");
