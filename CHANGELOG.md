@@ -11,6 +11,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - The installed release line ends at the link. Coop has dropped the sentence “Your client's sessions and settings are unchanged.”
 
 ### Fixed
+- The installed update notice links to the version on this machine even when a newer release is waiting.
 - A terminal shows the tool setup or version sync hint at every launch while action is needed. Once setup finishes, the installed release link can appear even if the account already saw that the update was ready.
 - If Coop cannot save a release notice in the account profile, it still shows the notice.
 - Reopening Coop within ten minutes of a failed Azure check skips another probe and sign-in attempt, including after timeouts and other CLI errors. The terminal and window repeat the matching remedy for a sign-in failure, timeout, invalid tenant or other token error. A change to the watched Azure CLI profile or running `coop onboard` allows an immediate check.

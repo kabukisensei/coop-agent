@@ -414,6 +414,7 @@ try {
   $script:CoopWarnSink.Clear()
   Write-CoopUpdateLines
   if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'coop updated to v0.37.0*') { Ko 'the installed release link was lost when a newer release was waiting' }
+  if ($script:CoopWarnSink[0] -ne 'coop updated to v0.37.0 (this machine): https://github.com/kabukisensei/coop-agent/releases/tag/v0.37.0.') { Ko 'the deferred notice must link to the installed release' ($script:CoopWarnSink -join ' | ') }
   # An account with a file in place of the claims directory can still see a notice.
   $env:COOP_DIR = Join-Path $t 'blocked-claims'
   [void][IO.Directory]::CreateDirectory((Get-CoopProfileDir))

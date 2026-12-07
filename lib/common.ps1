@@ -1505,8 +1505,12 @@ function Write-CoopUpdateLines {
     if (Test-Path -LiteralPath $file -PathType Leaf) { $seen = ([System.IO.File]::ReadAllText($file)).Trim() }
     $state = Get-CoopUpdateState
     $url = ''
-    if ($state -and ([string]$state.installed_version -eq [string]$script:CoopVersion) -and $state.release_url) { $url = [string]$state.release_url }
     $installed = [string]$script:CoopVersion
+    # The task may already be linking to the next release while it waits.
+    if ($state -and ([string]$state.installed_version -eq $installed) -and
+        ([string]$state.release_url).EndsWith("/releases/tag/v$installed", [StringComparison]::Ordinal)) {
+      $url = [string]$state.release_url
+    }
     $lines = @(Get-CoopUpdateLines -Installed $installed -LastSeen $seen -State $state -ReleaseUrl $url -Brief)
     $changed = $seen -and $seen -ne $installed
     $pending = $state -and ([string]$state.last_result -like 'waiting*') -and (Test-CoopVersionNewer ([string]$state.pending_version) $installed)
