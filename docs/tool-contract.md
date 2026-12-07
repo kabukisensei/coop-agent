@@ -1113,8 +1113,10 @@ a line at column 0 that reads as `key:` ends the list, even inside an entry.
 | any of the above | A value starting with uppercase `TODO` at a word boundary is a placeholder (for example, `TODO: fill in`). Names such as `Todo Items` and `TODO_1` are usable. |
 
 The list itself must be a block list (`- name:` entries on their own lines, or
-`[]`); any other shape is ignored with one warning. More than 20 entries: the
-first 20 are read.
+`[]`). A value that holds no `- name:` entry is ignored with one warning. When
+other lines come before the first `- name:` entry (for example the list nested
+under a `pairs:` key), those lines get one warning and the entries after them are
+read. More than 20 entries: the first 20 are read.
 
 **What the model sees.** Only when the file has the key and at least one usable
 entry, the `coop-tools` `before_agent_start` hook adds one hidden note, once per

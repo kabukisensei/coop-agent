@@ -436,6 +436,17 @@ try {
     malformedLists.push("platform_equivalents:\n    - name: warehouse\n      azure: { target: dev }\n      fabric: { workspace: W, item: I, kind: warehouse }\n  stray: 1\n    - name: last\n");
     assert.deepEqual(stray.entries.map((e) => e.name), ["warehouse"]);
     assert.match(stray.problems[0], /\(line \d+ is not part of one\); the well-formed entries are read$/);
+    // A block that starts with a line that is not an entry: that line warns once,
+    // and the `- name:` entries after it are read (here the list sits under `pairs:`).
+    const nested = `${TARGETS}platform_equivalents:\n  pairs:\n${[entry("warehouse"), entry("fabric-side", "test")].join("\n").replace(/^/gm, "  ")}\n`;
+    const late = lib.platformEquivalents(nested);
+    assert.deepEqual(late.entries.map((e) => e.name), ["warehouse"]);
+    assert.equal(late.problems.length, 2, late.problems.join("\n"));
+    assert.match(late.problems[0], shape);
+    assert.match(late.problems[0], /`- name:`; the well-formed entries are read$/);
+    assert.match(late.problems[1], /entry 2 \(fabric-side\): azure\.target test is a Fabric Warehouse/);
+    assert.match(lib.platformEquivalentsNote(nested), /\n- warehouse: Azure dev \(Azure SQL Database\) -> Fabric Warehouse "Contoso_DW" in workspace "Contoso Dev"\n/);
+    assert.deepEqual(lib.platformEquivalentsDoctorLines(nested).map((row) => row[0]), ["ok", "warn", "warn"]);
     // An empty list is a list with nothing in it.
     for (const empty of ["platform_equivalents: []\n", "platform_equivalents:\n", "platform_equivalents: ~\n", "platform_equivalents:   # later\n"]) {
       assert.deepEqual(lib.platformEquivalents(TARGETS + empty), { present: true, entries: [], problems: [] }, empty);
