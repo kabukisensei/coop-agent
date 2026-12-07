@@ -554,6 +554,27 @@ try {
       assert.deepEqual(data.platform_equivalents.map((e) => e.name), pythonNames, cut);
       assert.deepEqual(Object.keys(data), pythonKeys, cut);
     }
+    // A colon that is not a mapping colon does not end the list: one in a comment, in a
+    // quoted scalar or in a flow collection. Both readers pass over the line and read the
+    // pair after it, so doctor and the launch note keep that pair.
+    for (const stray of ["stray # detail: here", '"stray: detail"', "'stray: detail'", "[stray, detail: here]"]) {
+      const block = `platform_equivalents:\n${entry("first")}\n${stray}\n${entry("last")}\n`;
+      malformedLists.push(block);
+      const text = block + TARGETS + "tools:\n  fabric_cli:\n    enabled: true\n";
+      const read = lib.platformEquivalents(text);
+      assert.deepEqual(read.entries.map((e) => e.name), ["first", "last"], stray);
+      assert.equal(read.problems.length, 1, read.problems.join("\n"));
+      assert.match(read.problems[0], /\(line \d+ is not part of one\); the well-formed entries are read$/, stray);
+      assert.deepEqual(lib.platformEquivalentsDoctorLines(text).map((row) => row[0] === "ok" ? row[1] : row[0]), ["platform_equivalents: 2 Azure to Fabric pairs (first, last)", "warn"], stray);
+      assert.match(lib.platformEquivalentsNote(text), /\n- last: Azure dev \(Azure SQL Database\) -> Fabric Warehouse "Contoso_DW" in workspace "Contoso Dev"\n/, stray);
+      const run = spawnSync(PYTHON, ["-c",
+        "import json, sys; sys.path.insert(0, sys.argv[1]); import _yaml; print(json.dumps(_yaml.load(sys.argv[2])))",
+        join(ROOT, "lib"), projectFile("list-colon", text)], { encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      const data = JSON.parse(run.stdout);
+      assert.deepEqual(data.platform_equivalents.map((e) => e.name), ["first", "last"], stray);
+      assert.deepEqual(Object.keys(data), ["platform_equivalents", "profile", "sql_targets", "tools"], stray);
+    }
   });
 
   await t("malformed lists preserve the surrounding sections for the runtime readers", () => {
