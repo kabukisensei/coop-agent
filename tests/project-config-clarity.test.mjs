@@ -703,6 +703,8 @@ try {
         assert.equal(createHash("sha256").update(prompt).digest("hex"), sha, name);
         const turns = await captureTurns(coopTools, dirname(dirname(contract)), prompt);
         const golden = JSON.parse(readFileSync(join(ROOT, "tests", "fixtures", fixture), "utf8"));
+        // A fixture's `_note` header says where it and the pinned hashes came from; it is not part of the transcript.
+        delete golden._note;
         assert.deepEqual(normalizeTranscript(turns, contract), golden, name);
       }
     } finally {

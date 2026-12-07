@@ -6,6 +6,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
+- Maintainers can rebuild the schema compare launch fixture with the command named in `tests/project-config-capture.mjs`. The fixture records where its pinned prompt hashes came from.
 - The tool contract now says what happens when the migration list starts with a line that is not an entry, such as a `pairs:` key above the entries: that line gets one doctor warning and the entries after it are read.
 - The project guide explains what answering No does to an existing Schema Manager block. The tool contract documents line-ending normalization and the exact migration name and placeholder rules.
 - The example project file shows working dev and prod entries for both a reporting database and a Lakehouse SQL endpoint, using made-up values.

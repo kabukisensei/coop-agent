@@ -1,6 +1,13 @@
 // Capture the two launch turns from a bundle of v0.46.3:
 // COOP_TEST_DIST=<bundle directory> node tests/project-config-capture.mjs --write tests/fixtures/project-config-absent.json
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// A prompt file after the output path replaces the "hello" prompt of the first turn
+// (read with LF line endings, as Pi expands a command template). The /schema-compare
+// transcript, with <bundle directory> holding v0.46.3's coop-tools.mjs bundled as
+// tests/run.sh bundles it:
+// COOP_TEST_DIST=<bundle directory> node tests/project-config-capture.mjs --write tests/fixtures/project-config-schema-compare-absent.json prompts/schema-compare.md
+// The capture runs offline in a temporary home with the three variables the command
+// test sets. A `_note` header already in the output file is kept.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -46,9 +53,19 @@ if (process.argv[2] === "--write") {
     process.env.HOME = home;
     process.env.USERPROFILE = home;
     for (const key of ["COOP_DIR", "COOP_AGENT_DIR", "PI_CODING_AGENT_DIR", "COOP_PROJECT_YML"]) delete process.env[key];
+    // The offline first run of the command test: no ambient standards, no Git remotes.
+    process.env.GIT_ALLOW_PROTOCOL = "file";
+    process.env.COOP_STANDARDS_ROOT = join(root, "commands-standards", "canonical");
+    process.env.COOP_STANDARDS_BUNDLE = join(root, "no-bundle");
+    const prompt = process.argv[4] ? readFileSync(process.argv[4], "utf8").replace(/\r\n/g, "\n") : "hello";
+    let header = {};
+    try {
+      const note = JSON.parse(readFileSync(process.argv[3], "utf8"))._note;
+      if (typeof note === "string") header = { _note: note };
+    } catch { /* a new file has no header to keep */ }
     const { default: coopTools } = await import(pathToFileURL(join(process.env.COOP_TEST_DIST, "coop-tools.mjs")).href);
-    const transcript = normalizeTranscript(await captureTurns(coopTools, project), contract);
-    writeFileSync(process.argv[3], JSON.stringify(transcript, null, 2) + "\n");
+    const transcript = normalizeTranscript(await captureTurns(coopTools, project, prompt), contract);
+    writeFileSync(process.argv[3], JSON.stringify({ ...header, ...transcript }, null, 2) + "\n");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

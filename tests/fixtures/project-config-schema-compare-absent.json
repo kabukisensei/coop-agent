@@ -1,4 +1,5 @@
 {
+  "_note": "Launch-hook transcript of a v0.46.3 bundle for the /schema-compare prompt, on the project file in tests/project-config-capture.mjs; that file's header names the command that rewrites this one. The two SHA-256 values pinned beside the fixture names in tests/project-config-clarity.test.mjs are those of prompts/runbook.md and prompts/schema-compare.md as tagged v0.46.3, with LF line endings: git show v0.46.3:prompts/<name>.md | sha256sum. When one stops matching, git diff v0.46.3 -- prompts/<name>.md shows what changed.",
   "first": {
     "message": {
       "customType": "coop-sql-targets",
