@@ -243,7 +243,8 @@ assert.match(exits, /report what completed before planning the remainder/);
 const full = flat(skill.split("## The default sequence")[1].split("## Slice by default")[0]);
 const planStep = full.split("4. **Plan the first slice + get approval.**")[1].split("5. **Back up.**")[0];
 assert.match(planStep, /Skip this step for a live-only operation that meets every dev-lane condition/);
-assert.match(planStep, /Outside the quick lane, write a short PLAN even for one file edit/);
+assert.match(planStep, /Outside the quick lane, write a short PLAN even for one edit\. \*\*Do not edit anything until the user approves the slice or plan\*\* \(the quick lane and a qualifying dev-lane operation are the only exceptions\)/);
+assert.doesNotMatch(planStep, /one file edit|file-edit exception/, "the plan rule covers a live edit as well as a file edit");
 for (const [i, title] of [
   "Read context.", "Locate + scope.", "Read the target + lineage.", "Plan the first slice + get approval.",
   "Back up.", "Smallest safe edit.", "Self-check.", "Diff + summarize.", "Document.", "Log.", "Commit policy.",
