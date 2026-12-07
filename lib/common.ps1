@@ -1507,7 +1507,9 @@ function Write-CoopUpdateLines {
   try {
     $file = Get-CoopLastSeenVersionFile
     $seen = ''
-    try { $seen = ([IO.File]::ReadAllText($file)).Trim() } catch { }
+    $unread = $false
+    # A history that exists but cannot be read now stays for a later launch.
+    try { $seen = ([IO.File]::ReadAllText($file)).Trim() } catch { $unread = [IO.File]::Exists($file) }
     $state = Get-CoopUpdateState
     $url = ''
     $installed = [string]$script:CoopVersion
@@ -1527,7 +1529,7 @@ function Write-CoopUpdateLines {
       if ($DeferInstalled) { return }
       if (New-CoopUpdateNoticeClaim 'updated' $installed) { Coop-Notice $lines[0] }
     }
-    if ($seen -ne [string]$script:CoopVersion) {
+    if (-not $unread -and $seen -ne [string]$script:CoopVersion) {
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
       [System.IO.File]::WriteAllText($file, [string]$script:CoopVersion)
     }

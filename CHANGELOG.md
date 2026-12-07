@@ -15,6 +15,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ### Fixed
 - The Windows sync-hint test now runs its second launch with the same execution policy as the first.
 - Coop announces an installation only after a recorded older release. A waiting release still appears when Coop cannot read the account’s version history.
+- A launch that cannot read the account’s version history leaves it in place. The installed release link then appears at a later launch that can read it.
 - The installed update notice links to the version on this machine even when a newer release is waiting.
 - A terminal shows the tool setup or version sync hint at every launch while action is needed. Once setup finishes, the installed release link can appear even if the account already saw that the update was ready.
 - If Coop cannot save a release notice in the account profile, it still shows the notice.

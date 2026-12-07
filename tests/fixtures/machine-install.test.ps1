@@ -443,6 +443,26 @@ try {
     Write-CoopUpdateLines
     if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'An update to v0.38.0 is ready*') { Ko 'unreadable history hid the waiting release' }
   } finally { $locked.Dispose() }
+  # A read that fails while a write would succeed leaves the recorded version in place.
+  $env:COOP_DIR = Join-Path $t 'unread-history'
+  $seenFile = Get-CoopLastSeenVersionFile
+  [void][IO.Directory]::CreateDirectory((Get-CoopProfileDir))
+  [IO.File]::WriteAllText($seenFile, '0.36.0')
+  $hold = $null
+  # Windows: an open reader that shares only writing. Elsewhere: a write-only file mode.
+  if ($isWindowsHost) { $hold = [IO.File]::Open($seenFile, 'Open', 'Read', 'Write') } else { & $chmod 200 $seenFile }
+  try {
+    $script:CoopWarnSink.Clear()
+    Write-CoopUpdateLines
+    $unreadLaunch = @($script:CoopWarnSink)
+  } finally { if ($hold) { $hold.Dispose() } else { & $chmod 600 $seenFile } }
+  $kept = ([IO.File]::ReadAllText($seenFile)).Trim()
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($unreadLaunch.Count -ne 1 -or $unreadLaunch[0] -notlike 'An update to v0.38.0 is ready*') { Ko 'unreadable history in a writable file hid the waiting release' ($unreadLaunch -join ' | ') }
+  elseif ($kept -ne '0.36.0') { Ko "a failed read of last-seen-version moved the marker to '$kept'" }
+  elseif ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'coop updated to v0.37.0*') { Ko 'a failed read of last-seen-version dropped the installed notice' ($script:CoopWarnSink -join ' | ') }
+  else { Ok 'a launch that cannot read last-seen-version keeps it, and a later launch announces the installation' }
   Remove-Item Env:\COOP_DIR -ErrorAction SilentlyContinue
   $script:CoopWarnSink = $null
   $script:CoopVersion = '0.37.0'
