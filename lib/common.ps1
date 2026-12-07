@@ -4410,8 +4410,8 @@ function Get-CoopAzTokenRc {
 # not exist (the contract's fabric.tenant_id wins over ~/.coop/config), else the
 # token command that shows az's full error.
 function Get-CoopAzFailureHint {
-  param([string]$Tenant)
-  if ($script:CoopAzLastError -like '*AADSTS90002*') {
+  param([string]$Tenant, [bool]$InvalidTenant = ($script:CoopAzLastError -like '*AADSTS90002*'))
+  if ($InvalidTenant) {
     return 'fix the tenant id: run coop onboard --config-only (or fabric.tenant_id in the project''s .coop/project.yml)'
   }
   return (Get-CoopAzTokenHint $Tenant)
@@ -4457,6 +4457,28 @@ function Get-CoopAzFailureKey([string]$Tenant, [bool]$CanLogin) {
   } catch { return '' }
 }
 
+# Store only the failure kind. Keep CLI stderr in the original warning only.
+function Write-CoopAzFailureWarning([string]$Kind, [string]$Tenant, [switch]$Cached) {
+  $ending = if ($Cached) { '; not re-checked.' } else { '; continuing.' }
+  switch ($Kind) {
+    'timeout' {
+      Coop-Warn "Azure token check timed out for tenant $Tenant (network or VPN?)$ending" (Get-CoopAzTokenHint $Tenant)
+    }
+    { $_ -in 'token', 'invalid-tenant' } {
+      $reason = if (-not $Cached) { Get-CoopAzFailureText $Tenant }
+        elseif ($Kind -eq 'invalid-tenant') { "token check failed for tenant $Tenant (AADSTS90002): the configured tenant id was invalid" }
+        else { "token check failed for tenant $Tenant (not an auth error)" }
+      Coop-Warn "Azure $reason$ending" (Get-CoopAzFailureHint $Tenant ($Kind -eq 'invalid-tenant'))
+    }
+    default {
+      $reason = if ($Cached) { "Azure sign-in for tenant $Tenant was not verified at the last check" }
+        elseif ($Kind -eq 'login') { "Azure sign-in for tenant $Tenant is not verified" }
+        else { "Azure: not signed in to tenant $Tenant" }
+      Coop-Warn "$reason$ending" (Get-CoopAzLoginHint $Tenant)
+    }
+  }
+}
+
 function Invoke-CoopAzPreflight {
   if ($env:COOP_SKIP_AZ -eq '1') { return }
   if (-not (Test-Have 'az')) { return }
@@ -4485,9 +4507,12 @@ function Invoke-CoopAzPreflight {
   try {
     $last = Get-Item -LiteralPath $failure -Force -ErrorAction Stop
     $age = ([datetime]::UtcNow - $last.LastWriteTimeUtc).TotalMinutes
-    if ($key -and $age -ge 0 -and $age -lt 10 -and [IO.File]::ReadAllText($failure) -ceq $key) {
-      Coop-Warn "Azure sign-in for tenant $tenant was not verified at the last check; not re-checked." (Get-CoopAzLoginHint $tenant)
-      return
+    if ($key -and $age -ge 0 -and $age -lt 10) {
+      $kind, $savedKey = [IO.File]::ReadAllText($failure) -split "`n", 2
+      if ($savedKey -ceq $key -and $kind -cin 'login', 'signed-out', 'timeout', 'invalid-tenant', 'token') {
+        Write-CoopAzFailureWarning $kind $tenant -Cached
+        return
+      }
     }
   } catch { }
   $rc = Get-CoopAzTokenRc -Tenant $tenant
@@ -4510,23 +4535,20 @@ function Invoke-CoopAzPreflight {
     return
   }
   Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+  $kind = if ($tried) { 'login' }
+    elseif ($rc -eq 124) { 'timeout' }
+    elseif ($rc -eq 1) { 'signed-out' }
+    elseif ($script:CoopAzLastError -like '*AADSTS90002*') { 'invalid-tenant' }
+    else { 'token' }
   # Keep the snapshot from before the probe. A login during the probe must
   # invalidate this failure just as one after it would.
   if ($key) {
     try {
       [void][IO.Directory]::CreateDirectory($agentDir)
-      [IO.File]::WriteAllText($failure, $key)
+      [IO.File]::WriteAllText($failure, "$kind`n$key")
     } catch { }
   }
-  if ($tried) {
-    Coop-Warn "Azure sign-in for tenant $tenant is not verified; continuing." (Get-CoopAzLoginHint $tenant)
-  } elseif ($rc -eq 124) {
-    Coop-Warn "Azure token check timed out for tenant $tenant (network or VPN?); continuing." (Get-CoopAzTokenHint $tenant)
-  } elseif ($rc -eq 1) {
-    Coop-Warn "Azure: not signed in to tenant $tenant; continuing." (Get-CoopAzLoginHint $tenant)
-  } else {
-    Coop-Warn "Azure $(Get-CoopAzFailureText $tenant); continuing." (Get-CoopAzFailureHint $tenant)
-  }
+  Write-CoopAzFailureWarning $kind $tenant
 }
 
 # --- Repo staleness (fleet drift) ---------------------------------------------

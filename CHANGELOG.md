@@ -13,7 +13,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ### Fixed
 - A terminal shows the tool setup or version sync hint at every launch while action is needed. Once setup finishes, the installed release link can appear even if the account already saw that the update was ready.
 - If Coop cannot save a release notice in the account profile, it still shows the notice.
-- Reopening Coop within ten minutes of a failed Azure check skips another probe and sign-in attempt, including after timeouts and other CLI errors. The terminal and window still show the tenant login hint. A change to the watched Azure CLI profile or running `coop onboard` allows an immediate check.
+- Reopening Coop within ten minutes of a failed Azure check skips another probe and sign-in attempt, including after timeouts and other CLI errors. The terminal and window repeat the matching remedy for a sign-in failure, timeout, invalid tenant or other token error. A change to the watched Azure CLI profile or running `coop onboard` allows an immediate check.
 
 ## [0.46.3] — 2026-12-05
 

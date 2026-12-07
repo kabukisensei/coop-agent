@@ -96,6 +96,25 @@ try {
     }
     return $writer.ToString()
   }
+  function Assert-CachedNotice([string]$Notice, [string]$Reason, [string]$Id, [string]$Command) {
+    if (-not $Notice.Contains($Reason) -or -not $Notice.Contains('not re-checked') -or -not $Notice.Contains($Command)) {
+      Ko "cached $Id warning lost its reason or remedy" $Notice
+    }
+    $renderer = Join-Path $root 'desktop/renderer/welcome.mjs'
+    $js = "import {pathToFileURL} from 'node:url'; const {setupItem} = await import(pathToFileURL(process.argv[1])); console.log(JSON.stringify(setupItem(process.argv[2])));"
+    $item = (& $node --input-type=module -e $js $renderer ($Notice.Trim() -replace '^! ', '')) | ConvertFrom-Json
+    if ($item.id -ne $Id -or $item.command -ne $Command -or $item.text -match 'missing or expired|reads .* are off') {
+      Ko "desktop classified cached $Id incorrectly" ($item | ConvertTo-Json -Compress)
+    }
+  }
+  function Assert-CachedInteractive([string]$Reason, [string]$Id, [string]$Command) {
+    $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
+    try {
+      $out = Invoke-Preflight -AssumeYes
+      if ($script:CoopWarnSink.Count -ne 1 -or -not $out.Contains($script:CoopWarnSink[0])) { Ko 'expected one matching terminal and desktop warning' $out }
+      else { Assert-CachedNotice $script:CoopWarnSink[0] $Reason $Id $Command }
+    } finally { $script:CoopWarnSink = $null }
+  }
   # Stdin, stdout and stderr redirected: the launch is not interactive.
   function Invoke-PreflightRedirected {
     $child = Join-Path $t 'child.ps1'
@@ -155,6 +174,7 @@ try {
 
   $repeat = Invoke-PreflightRedirected
   if ($repeat.Rc -ne 0 -or (Get-WarnCount $repeat.Out) -ne 1 -or -not $repeat.Out.Contains('not verified at the last check; not re-checked') -or -not $repeat.Out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'cached failure needs one warning with the tenant login command' $repeat.Out }
+  Assert-CachedNotice $repeat.Out 'not verified at the last check' 'azure' "az login --tenant $T2 --allow-no-subscriptions"
   if ((Get-AzLines).Count -ne 1 -or -not (Test-Path -LiteralPath $failMarker)) { Ko 'an unchanged failed check should start no az process' }
   if (Test-Path -LiteralPath $failMarker) { [IO.File]::SetLastWriteTimeUtc($failMarker, [datetime]::UtcNow.AddMinutes(-11)) }
   $retry = Invoke-PreflightRedirected
@@ -202,6 +222,7 @@ try {
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   try {
     $null = Invoke-Preflight -AssumeYes
+    Assert-CachedNotice $script:CoopWarnSink[0] 'not verified at the last check' 'azure' "az login --tenant $T2 --allow-no-subscriptions"
     if ($script:CoopWarnSink.Count -ne 1 -or -not $script:CoopWarnSink[0].Contains('not re-checked') -or -not $script:CoopWarnSink[0].Contains("az login --tenant $T2")) { Ko 'the cached failure must reach the desktop warning sink' }
   } finally { $script:CoopWarnSink = $null }
 
@@ -232,6 +253,7 @@ try {
     elseif (Test-Path -LiteralPath $marker) { Ko 'a timed-out check must not leave a marker' }
     elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains("timed out for tenant $T2 (network or VPN?)") -or -not $out.Contains("az account get-access-token --tenant $T2 --resource $Fabric")) { Ko 'timeout line mismatch' $out }
     else { Ok 'timed-out check: no sign-in, one line naming the token command' }
+    Assert-CachedInteractive 'timed out' 'azure-timeout' "az account get-access-token --tenant $T2 --resource $Fabric"
     $null = Invoke-Preflight -AssumeYes
     if ((Get-AzLines).Count -ne 1) { Ko 'reopening after a timeout should start no az process' }
   } else {
@@ -246,6 +268,7 @@ try {
   elseif (-not $out.Contains('(not an auth error): HTTPSConnectionPool: connection reset by proxy')) { Ko "non-auth line does not carry az's reason" $out }
   else { Ok "non-auth failure: no sign-in, 'not an auth error' line with az's reason" }
 
+  Assert-CachedInteractive '(not an auth error)' 'azure-token' "az account get-access-token --tenant $T2 --resource $Fabric"
   $null = Invoke-Preflight -AssumeYes
   if ((Get-AzLines).Count -ne 1) { Ko 'reopening after a non-authentication failure should start no az process' }
 
@@ -270,6 +293,9 @@ try {
   if ((Get-Logins) -ne 0) { Ko 'missing tenant: no sign-in expected' ((Get-AzLines) -join "`n") }
   elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains('this tenant id does not exist (AADSTS90002)') -or -not $out.Contains('coop onboard --config-only') -or $out.Contains('Traceback')) { Ko 'missing tenant line mismatch' $out }
   else { Ok 'missing tenant: says the tenant id does not exist and names coop onboard --config-only' }
+
+  Assert-CachedInteractive 'AADSTS90002' 'azure-tenant' 'coop onboard --config-only'
+  if ((Get-AzLines).Count -ne 1) { Ko 'reopening after an invalid tenant should start no az process' }
 
   # 12. Tenant chain (no contract / TODO contracts / purpose / no config).
   Set-Config '{"schema_version":1,"azure":{"purpose":"client_resources","tenant_id":"tenant-ccc.example"}}'
