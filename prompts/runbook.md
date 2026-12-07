@@ -53,7 +53,9 @@ Show the operator the contents of the exact JSON body file before issuing the co
 For an approved DELETE or POST, likewise put the relative path directly after the verb.
 DELETE addresses the schedule ID. POST addresses the collection and uses a reviewed body file.
 
-For prod, check the workspace GUID before every write.
+For prod, check the workspace GUID before every write. Verify the workspace ID was labelled prod in the contract loaded at session start.
+The current file alone cannot prove this. If the contract changed since session start
+or the snapshot cannot be established, hand the exact command to the operator or ask for a fresh session.
 Expect a PRODUCTION confirmation at the desk for each write only if the workspace GUID matches `sql_targets.prod.workspace_id` or
 `sql_targets.named.<set>.prod.workspace_id` in the session's frozen contract
 and the user has unlocked prod.

@@ -81,3 +81,11 @@ test("authors see the fixed schedule identity and required sequence", () => {
   assert.match(authors, /literal workspace and DataPipeline names and one schedule ID/);
   assert.match(authors, /pause, deploy, verify deployment, resume, verify restoration/i);
 });
+
+test("production workspace evidence must come from session start", () => {
+  for (const instructions of [preflight, skill]) {
+    assert.match(instructions, /workspace ID was labelled prod in the contract loaded at session start/i);
+    assert.match(instructions, /current file alone cannot prove this/i);
+    assert.match(instructions, /contract changed since session start or the snapshot cannot be established, hand the exact command to the operator or ask for a fresh session/i);
+  }
+});
