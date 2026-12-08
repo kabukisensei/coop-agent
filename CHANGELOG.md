@@ -21,9 +21,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   confirms that the prod unlock lasts through verification. After the pause it
   checks active runs again and asks before deploying if another schedule could
   fire during the work.
-- For a production workspace, the operator runs each schedule write by
-  default. coop runs the read-only steps and shows the exact `fab api` command,
-  the full schedule ID and the JSON body file, and it checks that the
+- Schedule writes use `fab api` and show the full schedule ID and the JSON body
+  before each write. For a production workspace, the operator runs each
+  schedule write by default. coop runs the read-only steps and shows the exact
+  command, the full schedule ID and the JSON body file, and it checks that the
   workspace ID was labelled prod in the project file loaded at session start.
   If that file changed since session start, or the check is uncertain, the
   command goes to the operator or coop asks for a fresh session. The operator
@@ -35,8 +36,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   update with an error saying it is not supported (an invalid request body is
   corrected and approved again first). The operator sees that
   error word for word, and the step then needs the committed runbook or the
-  operator to authorize it. A recreated schedule's new ID and owner must be
-  accepted, and an uncertain create is checked before any retry.
+  operator to authorize it. Each write still needs its own approval. Before deleting,
+  coop checks that create can reproduce a complete copy of the saved settings
+  and that a new schedule ID and owner are acceptable, and an uncertain create
+  is checked before any retry.
 - After the deployment, `/runbook` compares the schedule's writable settings
   with the saved copy and lists recent pipeline runs. If a step fails, it
   reports what still needs restoring. If it cannot confirm the restore, the
@@ -54,38 +57,34 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   name that needs quotes so YAML reads it as text; long target and kind values
   are shortened in the warning. An empty list (`[]`, `~`,
   `null` or a bare `platform_equivalents:` key) shows `no entries yet` without
-  a warning. coop reads only the first 20 entries, and doctor says so once
-  when there are more.
-- A badly formed migration list never hides the rest of the project file: an
-  entry with a value that cannot be read, such as an unquoted number thousands
-  of digits long, is left out on its own, and entries left under a `[]` on the
-  key's line are not read but `sql_targets` and the sections after them load.
-  After a stray line coop resumes at the next aligned entry. A list nested
-  under a key such as `pairs:` gets one warning and its entries are read. A
-  line at column 0 that reads as `key:` (including a name with a space, such as
-  `my notes:`) ends the list. A colon inside a comment, quotes (escaped quotes
-  included) or brackets does not.
+  a warning. An unsupported inline list or scalar value (such as `[warehouse]`
+  or `yes`) gets one warning. coop reads only the first 20 entries, and doctor
+  says so once when there are more.
+- A badly formed `platform_equivalents` list never hides `sql_targets` or the
+  later sections of `.coop/project.yml`: an unreadable entry is skipped on its
+  own, entries left under `platform_equivalents: []` are ignored, stray lines
+  are skipped up to the next aligned entry, and a list nested under a key such
+  as `pairs:` gets one warning while its entries still load. `docs/tool-contract.md`
+  has the full rules.
 - Names such as "Todo Items" are usable: only a value that starts with the
   word `TODO` in uppercase, such as `TODO: fill in`, is a placeholder. An empty
   note or a comment after `note:` leaves a pair usable. In the launch context,
-  migration notes are quoted and marked as project labels, with invisible
-  formatting and control characters removed. The Azure side is named by its target and kind, not its database
-  label. `docs/tool-contract.md` has the full rules.
+  migration notes are quoted, names and notes are marked as project labels,
+  invisible formatting controls are removed and control characters are
+  replaced with spaces. The Azure side is named by its target and kind, not its
+  database label.
 
 ### Changed
 - Each account sees each release notice once per version: the update-ready
   notice, the installed release link and the developer checkout's
-  **coop-agent is N commit(s) behind release vX.Y.Z** reminder. When both
-  release notices are due, coop shows the waiting release first and keeps the
-  installed link for a later launch. That link points to the release installed
-  on this machine even when a newer one is waiting, and the line now ends at
-  the link (the sentence "Your client's sessions and settings are unchanged."
-  is gone).
+  **coop-agent is N commit(s) behind release vX.Y.Z** reminder. When the
+  update-ready notice and the installed release link are both due, coop shows
+  the waiting release first and keeps the installed link for a later launch.
+  The installed-release line now ends at the link (the sentence "Your client's
+  sessions and settings are unchanged." is gone).
 - coop announces an installed release only when the account has a recorded
-  older release. A launch that cannot read the account's version history
-  leaves it as it is, so the installed link appears at a later launch, and a
-  waiting release is still shown. A notice coop cannot save in the account
-  profile is still shown.
+  older release. A notice coop cannot save in the account profile is still
+  shown.
 - While manual tool setup or a version sync is needed, a terminal shows the
   hint at every launch, and the installed release link waits until setup
   finishes; it can then appear even if the account already saw the
@@ -96,8 +95,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   that failure, whether it was a sign-in failure, a timeout, an invalid tenant
   or another token error. Changing the watched Azure CLI profile or running
   `coop onboard` allows an immediate check.
-- The window's set-up card gives the exact command for an Azure warning from
-  the first failed check, not only on a repeat: the tenant sign-in command,
+- The window's set-up card gives the exact command for an Azure warning: the
+  tenant sign-in command,
   the token command after a timeout or other token error, or
   `coop onboard --config-only` for an invalid tenant ID. For these warnings it
   replaces the general "missing or expired" line and the plain `az login`.
@@ -126,9 +125,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   waits for the go-ahead before it starts. Small edits keep the quick lane's
   existing dependency check for drops, renames and retypes.
 - coop uses answers already in the conversation, the project file or the repo.
-  It records obvious defaults in its summary and asks only about conflicts,
-  material ambiguity and decisions that need the owner, putting every required
-  fact with no stated or obvious default in one message. `/spec-first` asks
+  It records obvious defaults in its summary and asks about conflicts,
+  material ambiguity and decisions that need the owner. When a required fact
+  has no stated or obvious default, it asks once, in one message. `/spec-first` asks
   once about an open audience, scope or finish line and marks its own
   assumptions. The Start menu guide explains this and says when a dev edit goes
   through `/spec-first` and `/slice-next`.
@@ -138,9 +137,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   reporting database or a Lakehouse SQL endpoint, and you refer to it as
   `<env>@<set>` (for example `dev@reporting`). The README's new "Targets at a
   glance" section, the example project file (with made-up dev and prod entries
-  for both kinds), `/setup-project`, the Project pane and each named-set row in
-  `coop doctor` now say this, and they also say that SQL source control accepts
-  only the main `dev`, `test` and `prod` entries. No key was renamed and nothing
+  for both a reporting database and a Lakehouse SQL endpoint), `/setup-project`
+  and the Project pane now explain this, `coop doctor` ends each ready
+  named-set row with the `<env>@<set>` name to use, and the target table and
+  setup help say that SQL source control accepts only the main `dev`, `test`
+  and `prod` entries. No key was renamed and nothing
   resolves differently.
 - **The Data Warehouse Manager section is easier to find.** In the project file
   it is the Schema Manager, the `warehouse_manager` block. It applies to Azure
@@ -151,6 +152,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   existing block. The section itself is unchanged.
 
 ### Fixed
+- **Update notices on a machine install are accurate.** When a newer release was
+  waiting, "coop updated to ..." showed the waiting release's link instead of
+  the installed one. A downgrade or an unreadable or malformed last-seen
+  version could announce an update that had not happened, or hide the waiting
+  release's notice. The link now points to the installed release, an update is
+  announced only after a recorded older release, and an unreadable history
+  still shows a waiting release and is left as it was for a later launch.
 - **`coop uninstall` no longer reports success when something was left
   behind.** When a folder could not be removed (for example because a coop or
   Pi session was still open) or a tool's npm or pipx uninstall failed, it still
