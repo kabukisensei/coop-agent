@@ -53,6 +53,28 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - An empty note or a comment after `note:` now leaves an Azure to Fabric pair usable.
 - After a stray line in the migration list, Coop resumes at the next aligned pair and reads the next top-level section; a line at column 0 that reads as `key:` ends the list. Files without the list keep their previous parsing behavior.
 
+### Changed (prod schedule toggle)
+- The workflow links to Microsoft’s PATCH endpoint, required `enabled` and `configuration` fields, optional `executionData`, and past-start warning. The schedule owner is its creator or last modifier, even when someone takes over the pipeline. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule) · [Job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
+- Regression tests now check that recreation requires acceptance of a new schedule ID and owner, and that an uncertain create result is reconciled before a retry.
+- Deployment runbooks can pause a fixed Fabric pipeline schedule in place. Recreating a schedule requires separate approval and a complete copy of its settings.
+- `/runbook` records the original schedule before pausing and checks its settings again after deployment. A failed step reports what still needs restoring.
+- Operators see who will own the schedule after a write and approve enabling it after a warning about past start times. The runbook checks recent pipeline runs and compares the writable settings after resume.
+- If the operator declines a schedule update, the runbook stops. Recreating a schedule is considered only after the service answers a valid request with an error saying the update is not supported, and the operator sees that error word for word.
+- Runbook authors identify the schedule by ID and specify the five deployment steps. Before pausing, operators see other enabled schedules, check active runs and confirm the unlock lasts through verification.
+- The baseline is saved in the client's backups folder and read again at restore and verification. If restoration cannot be verified, the summary opens with “Schedule restoration unverified” and gives the last observation and the failed check.
+- Delete/recreate requires confirmation that this schedule cannot be updated in place, then separate authorization from the committed runbook or the operator. An invalid request body must be corrected first.
+
+### Fixed (prod schedule toggle)
+- After confirming the pause, the runbook rechecks active pipeline runs and asks whether to deploy if another schedule could fire during the work.
+- Before a production schedule write, a changed or uncertain session-start contract sends the command to the operator or requires a fresh session.
+- For production schedule writes, `/runbook` checks the workspace ID against the session's project contract. An unlabelled ID or missing unlock sends the exact command to the operator.
+- Schedule writes use the Fabric CLI so the approval card shows the full schedule ID. The operator sees the JSON body before the write.
+- The workflow skill asks for the production workspace check only for a prod workspace, so a dev run is no longer told to verify a prod label.
+- The production schedule check now names its evidence for the session-start contract file: a native SQL read in the same session, made after the contract file was read, that came back without a contract-changed result. It also says the guardrails read the contract at their first governed call, not at session start.
+- That SQL read shows only that the contract file is unchanged since session start. It does not show which production workspaces the shell guardrail loaded, so for a production workspace `/runbook` now leaves schedule writes to the operator by default: coop runs the read-only steps, prepares and shows the exact `fab api` command and body file, and the operator runs each write. coop runs one itself only with independent evidence that the shell guardrail holds the workspace ID. None is visible to the model today; showing the model what the shell guardrail loaded is a guardrail follow-up.
+- Before a schedule pause, `/runbook` compares the runbook file on disk with the committed one and stops if the workspace, pipeline or schedule ID differs, so an uncommitted edit cannot change the target.
+- The workflow skill takes the delete/recreate fallback from the committed runbook that `/runbook` already read before the pause, instead of reading the committed runbook a second time. A commit made during the deployment can no longer change whether recreating the schedule is authorized.
+
 ### Changed (dev fast lane)
 - On contract-labelled dev, run a named script, create or alter one live object
   from the user's own script text, or move up to three named tables between dev
