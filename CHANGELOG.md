@@ -41,6 +41,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Workflow checks now catch a missing quick-or-full instruction for authored changes in the Start menu’s dev edit guide.
 - Workflow checks now catch missing instructions about source-row deletion, checking the whole request,
   Start-menu write approvals, dev-only cleanup and when coop can proceed on a named task.
+- **`coop uninstall` no longer reports success when something was left behind.** A
+  folder it could not remove (a coop or Pi session still open) or a tool whose
+  npm or pipx uninstall failed got a warning, then "uninstall complete" and exit
+  0, so an offboarding script read a half-removed coop as removed. Every step
+  still runs; the summary now says "uninstall incomplete", names each leftover
+  and exits 1. A component that is already gone, or a tool kept by
+  `--keep-tools`, is not a failure (#652).
 
 ## [0.46.3] — 2026-12-05
 
