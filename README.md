@@ -414,9 +414,10 @@ semantic model** (`/clean-model`), **add or fix a DAX measure** (`/dax-measure`)
 **build a silver load or gold view** (`/new-load`), **add a table to the model
 and relate it** (`/model-table`) and **clean up unused tables and columns**
 (`/clean-unused`: candidates from the lineage docs and `sql_impact`, dev changes
-one approved item at a time, the promotion script left for a person). Each guide asks for the specifics first, looks
-up lineage, names the coop-standards articles that apply and waits for approval
-before it writes; each is also a prompt template you can type. The window's empty
+one approved item at a time, the promotion script left for a person). Each guide
+uses the request and project context before asking for missing details, looks up
+lineage, names the applicable coop-standards articles and follows the write
+approval rules. Each guide is also a prompt template you can type. The window's empty
 page offers the first three as buttons. After the guides come the
 seven common workflows (check SQL/DAX/a model against the standards, trace the
 impact of a change, fix or edit an object on dev with approval, document a
@@ -665,6 +666,23 @@ command text and should not be shared as sanitized exports.
 10. If `logging.require_task_log` is enabled, use `daily-logger` and append to the
     configured daily log before the final response.
 11. Commit docs/logs/site **only with approval**; never commit source.
+
+Small edits keep the quick lane’s standards review. On contract-labelled dev, coop can run a
+named script, create or alter one live object from the user's own script text,
+or move up to three named tables between dev databases in one operation. These
+live-only runs skip the PLAN approval turn and the rule-by-rule self-check. They
+edit no SQL, DAX or model file, so there is no `standards_check` request to skip.
+With SQL source control on, a live object change is a source edit: it takes the
+quick lane when eligible or the full sequence.
+Coop still appends the task log when required. It can compose the copy and count
+queries for a qualifying move. When coop authors or rewrites SQL, DAX or model
+source or an object definition, anything beyond the user's own script text, it
+takes the quick lane when eligible or the full sequence.
+Coop reads targets first, protects secrets and reports counts for data moves.
+Write approvals are unchanged, including a session approval already given. Production, test,
+unlabelled targets, a drop, rename or truncate, an unspecified delete, a
+client-facing or semantic-model change, wider scope or an unexpected result
+takes the operation through the full checklist.
 
 On non-trivial work the skill adds a few habits — vertical slices, codifying
 repeated corrections, and applying review feedback as Markdown annotations — with
