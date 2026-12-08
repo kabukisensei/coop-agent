@@ -515,6 +515,13 @@ try {
     assert.ok(Buffer.byteLength(lib.platformEquivalentsNote(unicode)) <= lib.PLATFORM_EQUIVALENTS_NOTE_CAP);
   });
 
+  await t("a bare dash followed by a comment still starts an entry", () => {
+    const commented = withList("  - # warehouse\n    name: warehouse\n    azure:\n      target: dev\n    fabric:\n      workspace: Contoso Dev\n      item: Contoso_DW\n      kind: warehouse");
+    const result = lib.platformEquivalents(commented);
+    assert.deepEqual(result.problems, []);
+    assert.deepEqual(result.entries.map((e) => e.name), ["warehouse"]);
+  });
+
   await t("legacy stray dash without equivalents keeps the v0.46.3 reader bytes", () => {
     const file = projectFile("legacy-stray", "profile: {}\n  - leftover\nsql_targets:\n  dev:\n    kind: azure_sql\n");
     const run = spawnSync(PYTHON, ["-c",
@@ -880,7 +887,7 @@ try {
     assert.equal(only.first.message.display, false);
   });
 
-  await t("expanded commands without a migration list match v0.46.3", async () => {
+  await t("expanded commands without a migration list match their baseline", async () => {
     const { default: coopTools } = await import(pathToFileURL(`${dist}/coop-tools.mjs`).href);
     const contract = projectFile("commands", TARGETS + "tools:\n  fabric_cli:\n    enabled: true\n");
     // Replay the baseline's offline first run. Keep ambient standards and Git remotes out.
@@ -918,7 +925,7 @@ try {
     const sentinel = join(tmp, "direct-run-standards-status.json");
     const status = '{"ok":true,"state":"fresh","revision":"sentinel"}\n';
     writeFileSync(sentinel, status);
-    const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--only", "expanded commands without a migration list match v0.46.3"],
+    const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--only", "expanded commands without a migration list match their baseline"],
       { cwd: ROOT, encoding: "utf8", env: { ...process.env, COOP_TEST_DIST: dist, COOP_STANDARDS_STATE: sentinel } });
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /^project-config-clarity: 1 test\(s\) passed$/m, "the capture test ran in the second process");
