@@ -64,7 +64,10 @@ show all of it. Task logs stay in the repository.
    token; in an interactive console an authentication failure opens a bounded
    `az login --tenant <id>` with no question; any failure prints one line and the
    launch continues; a success is cached for 30 minutes in `<agent-dir>/.az-ok`;
-   `COOP_SKIP_AZ=1` skips it), then `exec pi …` with the branded resources
+   a failure is cached for ten minutes in `<agent-dir>/.az-fail` while the
+   tenant, login eligibility, platform and watched CLI profile files match.
+   Reopening repeats the remedy for the last failure in the terminal and
+   window. `coop onboard` clears the failure. `COOP_SKIP_AZ=1` skips the check), then `exec pi …` with the branded resources
    attached. It also dispatches the
    subcommands (`doctor`, `update`, `install`/`bootstrap`, `sync`, `data-doc`,
    `fabric`, `version`, `help`) and aliases Pi

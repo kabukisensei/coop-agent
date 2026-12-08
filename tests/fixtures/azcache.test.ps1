@@ -62,7 +62,12 @@ try {
   $resolvedAz = (Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   if ($resolvedAz -ne $azPath) { throw "fixture must resolve the fake az (got $resolvedAz)" }
 
+  $failMarker = Join-Path $agent '.az-fail'
+  $saved['AZURE_CONFIG_DIR'] = $env:AZURE_CONFIG_DIR
+  $env:AZURE_CONFIG_DIR = Join-Path $t 'cli-profile'
+  New-Item -ItemType Directory -Path $env:AZURE_CONFIG_DIR | Out-Null
   function Reset-Az([string[]]$Tokens = @()) {
+    Remove-Item -LiteralPath $failMarker -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $state | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $state 'argv.log'), '')
@@ -90,6 +95,35 @@ try {
       Remove-Item Env:\COOP_ASSUME_YES -ErrorAction SilentlyContinue
     }
     return $writer.ToString()
+  }
+  function Assert-CachedNotice([string]$Notice, [string]$Reason, [string]$Id, [string]$Command) {
+    if (-not $Notice.Contains($Reason) -or -not $Notice.Contains('not re-checked') -or -not $Notice.Contains($Command)) {
+      Ko "cached $Id warning lost its reason or remedy" $Notice
+    }
+    $renderer = Join-Path $root 'desktop/renderer/welcome.mjs'
+    $js = "import {pathToFileURL} from 'node:url'; const {setupItem} = await import(pathToFileURL(process.argv[1])); console.log(JSON.stringify(setupItem(process.argv[2])));"
+    $item = (& $node --input-type=module -e $js $renderer ($Notice.Trim() -replace '^! ', '')) | ConvertFrom-Json
+    if ($item.id -ne $Id -or $item.command -ne $Command -or $item.text -match 'missing or expired|reads .* are off') {
+      Ko "desktop classified cached $Id incorrectly" ($item | ConvertTo-Json -Compress)
+    }
+  }
+  # The first failed check's line gets the same set-up card as its repeat.
+  function Assert-FirstNotice([string]$Out, [string]$Id, [string]$Command) {
+    $notice = [string](@($Out -split "`r?`n" | Where-Object { $_.StartsWith('! ') })[0]) -replace '^! ', ''
+    $renderer = Join-Path $root 'desktop/renderer/welcome.mjs'
+    $js = "import {pathToFileURL} from 'node:url'; const {setupItem} = await import(pathToFileURL(process.argv[1])); console.log(JSON.stringify(setupItem(process.argv[2])));"
+    $item = (& $node --input-type=module -e $js $renderer $notice) | ConvertFrom-Json
+    if (-not $notice.Contains('; continuing.') -or $item.id -ne $Id -or $item.command -ne $Command -or $item.text -match 'missing or expired|reads .* are off') {
+      Ko "desktop classified the first $Id warning incorrectly" "$notice`n$($item | ConvertTo-Json -Compress)"
+    }
+  }
+  function Assert-CachedInteractive([string]$Reason, [string]$Id, [string]$Command) {
+    $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
+    try {
+      $out = Invoke-Preflight -AssumeYes
+      if ($script:CoopWarnSink.Count -ne 1 -or -not $out.Contains($script:CoopWarnSink[0])) { Ko 'expected one matching terminal and desktop warning' $out }
+      else { Assert-CachedNotice $script:CoopWarnSink[0] $Reason $Id $Command }
+    } finally { $script:CoopWarnSink = $null }
   }
   # Stdin, stdout and stderr redirected: the launch is not interactive.
   function Invoke-PreflightRedirected {
@@ -147,6 +181,30 @@ try {
   elseif ((Get-WarnCount $r.Out) -ne 1 -or -not $r.Out.Contains("not signed in to tenant $T2") -or -not $r.Out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'non-interactive: one line naming az login expected' $r.Out }
   elseif ($r.Out.Contains('[y/N]') -or $r.Out.Contains('refusing')) { Ko 'no prompt and no refusal expected' $r.Out }
   else { Ok 'signed out, non-interactive: one probe, no sign-in, one line naming az login' }
+  Assert-FirstNotice $r.Out 'azure' "az login --tenant $T2 --allow-no-subscriptions"
+
+  $repeat = Invoke-PreflightRedirected
+  if ($repeat.Rc -ne 0 -or (Get-WarnCount $repeat.Out) -ne 1 -or -not $repeat.Out.Contains('not verified at the last check; not re-checked') -or -not $repeat.Out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'cached failure needs one warning with the tenant login command' $repeat.Out }
+  Assert-CachedNotice $repeat.Out 'not verified at the last check' 'azure' "az login --tenant $T2 --allow-no-subscriptions"
+  if ((Get-AzLines).Count -ne 1 -or -not (Test-Path -LiteralPath $failMarker)) { Ko 'an unchanged failed check should start no az process' }
+  if (Test-Path -LiteralPath $failMarker) { [IO.File]::SetLastWriteTimeUtc($failMarker, [datetime]::UtcNow.AddMinutes(-11)) }
+  $retry = Invoke-PreflightRedirected
+  if ((Get-Probes) -ne 2 -or $retry.Out -ne $r.Out) { Ko 'a stale failure should re-probe and print the original hint' }
+  Set-Project $T1
+  $null = Invoke-PreflightRedirected
+  if ((Get-Probes) -ne 3) { Ko 'another tenant should re-probe immediately' }
+  & $azPath login --tenant $T1 --allow-no-subscriptions --output none
+  # The CLI rewrites its account profile when an external login completes.
+  [IO.File]::WriteAllText((Join-Path $env:AZURE_CONFIG_DIR 'azureProfile.json'), '{}')
+  $null = Invoke-PreflightRedirected
+  if ((Get-Probes) -ne 5 -or (Test-Path -LiteralPath $failMarker) -or -not (Test-Path -LiteralPath $marker)) { Ko 'an external login should immediately verify both tokens and clear the failure' }
+  Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+  Set-Project $T2
+  $null = Invoke-PreflightRedirected
+  $onboardRc = Invoke-Native { & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'bin\coop.ps1') onboard --help *> $null; $LASTEXITCODE }
+  if ($onboardRc -ne 0 -or (Test-Path -LiteralPath $failMarker)) { Ko 'explicit onboarding should clear the cached failure' }
+  $null = Invoke-PreflightRedirected
+  if ((Get-Probes) -ne 7) { Ko 'launch after onboarding must re-probe' }
 
   # 7. Fabric token missing (Power BI present): one automatic sign-in.
   Reset-Az @("$T2 $Pbi")
@@ -171,6 +229,32 @@ try {
   elseif (Test-Path -LiteralPath $marker) { Ko 'a failed sign-in must not leave a marker' }
   elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains('not verified') -or -not $out.Contains("az login --tenant $T2 --allow-no-subscriptions")) { Ko 'failed sign-in: one line naming az login expected' $out }
   else { Ok 'failed sign-in: one attempt, one line naming az login, launch continues' }
+  Assert-FirstNotice $out 'azure' "az login --tenant $T2 --allow-no-subscriptions"
+
+  $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
+  try {
+    $null = Invoke-Preflight -AssumeYes
+    Assert-CachedNotice $script:CoopWarnSink[0] 'not verified at the last check' 'azure' "az login --tenant $T2 --allow-no-subscriptions"
+    if ($script:CoopWarnSink.Count -ne 1 -or -not $script:CoopWarnSink[0].Contains('not re-checked') -or -not $script:CoopWarnSink[0].Contains("az login --tenant $T2")) { Ko 'the cached failure must reach the desktop warning sink' }
+  } finally { $script:CoopWarnSink = $null }
+
+  # The failed interactive attempt above was a probe and a login. A cache hit runs neither.
+  if ((Get-AzLines).Count -ne 2) { Ko 'an interactive cache hit started az' }
+  [IO.File]::SetLastWriteTimeUtc($failMarker, [datetime]::UtcNow.AddMinutes(-11))
+  Set-AzState 'login-rc' '0'
+  $out = Invoke-Preflight -AssumeYes
+  if ((Get-Logins) -ne 2 -or (Get-Probes) -ne 4 -or -not $out.Contains("Signed in to Azure for tenant $T2")) { Ko 'expiry should reopen login and verify both tokens' $out }
+  if ((Test-Path -LiteralPath $failMarker) -or -not (Test-Path -LiteralPath $marker)) { Ko 'verified in-process sign-in must replace .az-fail with .az-ok' }
+  Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+
+  Reset-Az
+  $null = Invoke-PreflightRedirected
+  [IO.File]::SetLastWriteTimeUtc($failMarker, [datetime]::UtcNow.AddMinutes(5))
+  $null = Invoke-PreflightRedirected
+  if ((Get-AzLines).Count -ne 2) { Ko 'a future-dated failure must re-probe' }
+  [IO.File]::WriteAllText($failMarker, 'invalid marker')
+  $null = Invoke-PreflightRedirected
+  if ((Get-AzLines).Count -ne 3) { Ko 'a corrupt failure must re-probe' }
 
   # 10. Timeout (exit code above 128 maps to 124): never a sign-in.
   #      Extended lane: the fake az ends itself (exit 143 or SIGTERM).
@@ -181,6 +265,10 @@ try {
     elseif (Test-Path -LiteralPath $marker) { Ko 'a timed-out check must not leave a marker' }
     elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains("timed out for tenant $T2 (network or VPN?)") -or -not $out.Contains("az account get-access-token --tenant $T2 --resource $Fabric")) { Ko 'timeout line mismatch' $out }
     else { Ok 'timed-out check: no sign-in, one line naming the token command' }
+    Assert-FirstNotice $out 'azure-timeout' "az account get-access-token --tenant $T2 --resource $Fabric"
+    Assert-CachedInteractive 'timed out' 'azure-timeout' "az account get-access-token --tenant $T2 --resource $Fabric"
+    $null = Invoke-Preflight -AssumeYes
+    if ((Get-AzLines).Count -ne 1) { Ko 'reopening after a timeout should start no az process' }
   } else {
     Skipped '10 timed-out check (the fake az ends itself: exit 143 or SIGTERM)'
   }
@@ -192,6 +280,26 @@ try {
   elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains('(not an auth error)') -or $out.Contains('not signed in') -or $out.Contains('az login')) { Ko 'non-auth line mismatch' $out }
   elseif (-not $out.Contains('(not an auth error): HTTPSConnectionPool: connection reset by proxy')) { Ko "non-auth line does not carry az's reason" $out }
   else { Ok "non-auth failure: no sign-in, 'not an auth error' line with az's reason" }
+  Assert-FirstNotice $out 'azure-token' "az account get-access-token --tenant $T2 --resource $Fabric"
+
+  Assert-CachedInteractive '(not an auth error)' 'azure-token' "az account get-access-token --tenant $T2 --resource $Fabric"
+  $null = Invoke-Preflight -AssumeYes
+  if ((Get-AzLines).Count -ne 1) { Ko 'reopening after a non-authentication failure should start no az process' }
+
+  # The CLI expands ~ in its own process, from the fixture's redirected home.
+  $explicitDir = $env:AZURE_CONFIG_DIR
+  Remove-Item Env:\AZURE_CONFIG_DIR
+  try {
+    $defaultDir = Join-Path $env:USERPROFILE '.azure'
+    [void][IO.Directory]::CreateDirectory($defaultDir)
+    Reset-Az
+    Set-AzState 'mode' 'error'
+    $null = Invoke-Preflight -AssumeYes
+    $null = Invoke-Preflight -AssumeYes
+    [IO.File]::WriteAllText((Join-Path $defaultDir 'azureProfile.json'), '{}')
+    $null = Invoke-Preflight -AssumeYes
+    if ((Get-AzLines).Count -ne 2) { Ko 'a change under the default CLI home must invalidate the failure immediately' }
+  } finally { $env:AZURE_CONFIG_DIR = $explicitDir }
 
   # 11b. A tenant id that does not exist (AADSTS90002) says so and names the fix.
   Reset-Az; Set-AzState 'mode' 'badtenant'
@@ -199,6 +307,10 @@ try {
   if ((Get-Logins) -ne 0) { Ko 'missing tenant: no sign-in expected' ((Get-AzLines) -join "`n") }
   elseif ((Get-WarnCount $out) -ne 1 -or -not $out.Contains('this tenant id does not exist (AADSTS90002)') -or -not $out.Contains('coop onboard --config-only') -or $out.Contains('Traceback')) { Ko 'missing tenant line mismatch' $out }
   else { Ok 'missing tenant: says the tenant id does not exist and names coop onboard --config-only' }
+  Assert-FirstNotice $out 'azure-tenant' 'coop onboard --config-only'
+
+  Assert-CachedInteractive 'AADSTS90002' 'azure-tenant' 'coop onboard --config-only'
+  if ((Get-AzLines).Count -ne 1) { Ko 'reopening after an invalid tenant should start no az process' }
 
   # 12. Tenant chain (no contract / TODO contracts / purpose / no config).
   Set-Config '{"schema_version":1,"azure":{"purpose":"client_resources","tenant_id":"tenant-ccc.example"}}'
