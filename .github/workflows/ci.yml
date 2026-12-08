@@ -107,7 +107,10 @@ jobs:
     # cross-edition check.)
     name: powershell 5.1 (Windows)
     runs-on: windows-latest
-    timeout-minutes: 25
+    # This job takes 22 to 25 minutes on a hosted runner, so a 25-minute limit
+    # cancelled it whenever the runner was slow (the log showed no failing test,
+    # and the `gate` job then failed with 'windows finished with cancelled').
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: parse every .ps1 under Windows PowerShell 5.1 (the runtime coop.cmd uses)
