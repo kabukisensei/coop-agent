@@ -6,7 +6,6 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
-<<<<<<< HEAD
 - Maintainers can rebuild the schema compare launch fixture with the command named in `tests/project-config-capture.mjs`. The fixture records where its pinned prompt hashes came from.
 - The tool contract now says that `[]`, `~`, `null` or a bare `platform_equivalents:` key is an empty migration list, which doctor reports as `no entries yet` without a warning. The one warning is for an unsupported list or scalar value, such as `[warehouse]` or `yes`.
 - The tool contract now says what happens when the migration list starts with a line that is not an entry, such as a `pairs:` key above the entries: that line gets one doctor warning and the entries after it are read.
@@ -67,6 +66,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - A terminal shows the tool setup or version sync hint at every launch while action is needed. Once setup finishes, the installed release link can appear even if the account already saw that the update was ready.
 - If Coop cannot save a release notice in the account profile, it still shows the notice.
 - Reopening Coop within ten minutes of a failed Azure check skips another probe and sign-in attempt, including after timeouts and other CLI errors. The terminal and window repeat the matching remedy for a sign-in failure, timeout, invalid tenant or other token error. A change to the watched Azure CLI profile or running `coop onboard` allows an immediate check.
+
+### Fixed (docs source identity)
+- **The window's Docs pane no longer shows an old read as the current one (#653).**
+  "read from dev ..." took its date from any snapshot folder under `live/`, so after
+  a live source was pointed at another database the pane still showed the previous
+  database's read. The date now comes from each configured live source's own repo
+  folder (wherever the config puts it) and counts only when the snapshot names the
+  server and database the config names now. Until every configured source has such
+  a read the pane says "dev not read yet".
 - **`coop uninstall` no longer reports success when something was left behind.** A
   folder it could not remove (a coop or Pi session still open) or a tool whose
   npm or pipx uninstall failed got a warning, then "uninstall complete" and exit
