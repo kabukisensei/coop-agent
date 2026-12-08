@@ -23,6 +23,10 @@
 #     --help, -h, -? Print the usage and exit 0; a flag this script does not know
 #                    prints it and exits 2. Neither removes anything.
 #
+#   Exit: 0 when everything selected is gone (removed now, or already absent);
+#   1 when a step left something behind (every step still runs, and the summary
+#   names each leftover) or the confirmation was declined; 2 for an unknown flag.
+#
 $ErrorActionPreference = 'Continue'
 
 # --- Shared helpers: dot-source lib/common.ps1 ---------------------------------
@@ -64,6 +68,11 @@ if (-not (Coop-Confirm 'Remove coop from this machine?')) {
   exit 1
 }
 
+# Every step below runs (best effort): one that leaves something behind is named
+# here, and the summary at the end then says "incomplete" and exits 1 (#652). A
+# component that is already absent, or a tool kept by --keep-tools, is not one.
+$FAILED = @()
+
 # --- 1. PATH launcher + persistent user-PATH entry (inverse of install.ps1) ----
 $LOCALBIN = Join-Path $env:LOCALAPPDATA 'coop\bin'
 $launcher = Join-Path $LOCALBIN 'coop.cmd'
@@ -71,7 +80,7 @@ if (Test-Path -LiteralPath $launcher -PathType Leaf) {
   # NB: if THIS run was started via that launcher, cmd.exe may print a harmless
   # "The batch file cannot be found." once when the call returns — teardown is done.
   Remove-Item -LiteralPath $launcher -Force -ErrorAction SilentlyContinue
-  if (-not (Test-Path -LiteralPath $launcher)) { Coop-Ok "removed $launcher" } else { Coop-Warn "could not remove $launcher" }
+  if (-not (Test-Path -LiteralPath $launcher)) { Coop-Ok "removed $launcher" } else { Coop-Warn "could not remove $launcher"; $FAILED += "the launcher $launcher" }
 } else {
   Coop-Info "no launcher at $launcher (already gone)"
 }
@@ -108,6 +117,7 @@ try {
   }
 } catch {
   Coop-Warn "couldn't update the user PATH automatically — remove $LOCALBIN by hand (System Properties > Environment Variables)."
+  $FAILED += "the user PATH entry $LOCALBIN"
 }
 $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -ne $LOCALBIN }) -join ';'
 
@@ -115,6 +125,7 @@ $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -ne $LOCALBIN }) -join '
 # Same folders install wrote to: the shell folders, or the sandbox profile's own
 # Desktop / Start Menu for an isolated install (Get-CoopShortcutDirs).
 $removedLnk = @()
+$leftLnk = 0
 foreach ($name in @('coop.lnk', 'coop (window).lnk', 'coop (terminal).lnk')) {
   foreach ($dir in (Get-CoopShortcutDirs)) {
     if (-not $dir) { continue }   # special folder can be empty off-Windows
@@ -122,17 +133,21 @@ foreach ($name in @('coop.lnk', 'coop (window).lnk', 'coop (terminal).lnk')) {
     if (Test-Path -LiteralPath $lnk) {
       Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue
       if (-not (Test-Path -LiteralPath $lnk)) { $removedLnk += $lnk }
+      else { Coop-Warn "could not remove $lnk"; $FAILED += "the shortcut $lnk"; $leftLnk++ }
     }
   }
 }
 if ($removedLnk.Count -gt 0) { Coop-Ok "removed $($removedLnk.Count) shortcut(s) (Start Menu / Desktop)" }
-else { Coop-Info 'no coop shortcuts found (already gone)' }
+elseif ($leftLnk -eq 0) { Coop-Info 'no coop shortcuts found (already gone)' }
 # `coop startup on`'s sign-in entry, when this account has one.
 if ($env:OS -eq 'Windows_NT' -and (Get-CoopStartupEntry)) {
   try {
     Remove-ItemProperty -LiteralPath $script:CoopStartupRunKey -Name $script:CoopStartupValueName -ErrorAction Stop
     Coop-Ok 'removed the open-at-sign-in entry (coop startup)'
-  } catch { Coop-Warn "could not remove the open-at-sign-in entry: $($_.Exception.Message)" 'run: coop startup off' }
+  } catch {
+    Coop-Warn "could not remove the open-at-sign-in entry: $($_.Exception.Message)" 'run: coop startup off'
+    $FAILED += 'the open-at-sign-in entry (coop startup)'
+  }
 }
 
 # --- 3. The isolated Pi agent dir ----------------------------------------------
@@ -140,10 +155,11 @@ if ($env:OS -eq 'Windows_NT' -and (Get-CoopStartupEntry)) {
 $agentDir = Get-CoopPiAgentDir
 if (-not $agentDir -or $agentDir -eq $HOME -or $agentDir -eq (Get-CoopProfileDir) -or $agentDir -eq (Join-Path $HOME '.coop')) {
   Coop-Warn "suspicious agent dir '$agentDir' — not removing"
+  $FAILED += "the agent dir $agentDir (not removed: not a folder coop may delete)"
 } elseif (Test-Path -LiteralPath $agentDir) {
   Remove-Item -LiteralPath $agentDir -Recurse -Force -ErrorAction SilentlyContinue
   if (-not (Test-Path -LiteralPath $agentDir)) { Coop-Ok "removed $agentDir (extensions, settings, MCP config, session state)" }
-  else { Coop-Warn "could not fully remove $agentDir — close any running coop/pi session and re-run" }
+  else { Coop-Warn "could not fully remove $agentDir — close any running coop/pi session and re-run"; $FAILED += "the agent dir $agentDir" }
 } else {
   Coop-Info "no agent dir at $agentDir (already gone)"
 }
@@ -153,7 +169,7 @@ $desktopDir = Get-CoopDesktopDir
 if (Test-Path -LiteralPath $desktopDir) {
   Remove-Item -LiteralPath $desktopDir -Recurse -Force -ErrorAction SilentlyContinue
   if (-not (Test-Path -LiteralPath $desktopDir)) { Coop-Ok "removed $desktopDir (the coop window's runtime and settings)" }
-  else { Coop-Warn "could not fully remove $desktopDir — close every coop window and re-run" }
+  else { Coop-Warn "could not fully remove $desktopDir — close every coop window and re-run"; $FAILED += "the coop window's folder $desktopDir" }
 }
 
 # --- 4. The tool layer (skipped with --keep-tools) -------------------------------
@@ -167,7 +183,7 @@ if ($KEEP_TOOLS) {
   if ($globals -match [regex]::Escape($PI_NPM_PACKAGE)) {
     & npm uninstall -g $PI_NPM_PACKAGE *> $null
     if ($LASTEXITCODE -eq 0) { Coop-Ok "removed pi ($PI_NPM_PACKAGE)" }
-    else { Coop-Warn "could not npm-uninstall pi — remove by hand: npm uninstall -g $PI_NPM_PACKAGE" }
+    else { Coop-Warn "could not npm-uninstall pi — remove by hand: npm uninstall -g $PI_NPM_PACKAGE"; $FAILED += "pi ($PI_NPM_PACKAGE, npm)" }
   } elseif (-not (Test-CoopBundledRuntime)) {
     Coop-Info 'pi not installed via npm globally (nothing to remove)'
   }
@@ -179,7 +195,7 @@ if ($KEEP_TOOLS) {
       if ($pipxList -match ("package " + [regex]::Escape($pkg) + " ")) {
         $rc = Invoke-CoopPipx @('uninstall', $pkg)
         if ($rc -eq 0) { Coop-Ok "removed $pkg (pipx)" }
-        else { Coop-Warn "could not pipx-uninstall $pkg — remove by hand: pipx uninstall $pkg" }
+        else { Coop-Warn "could not pipx-uninstall $pkg — remove by hand: pipx uninstall $pkg"; $FAILED += "$pkg (pipx)" }
       }
     }
   } else {
@@ -190,12 +206,18 @@ if ($KEEP_TOOLS) {
     if ($globals -match [regex]::Escape($pkg)) {
       & npm uninstall -g $pkg *> $null
       if ($LASTEXITCODE -eq 0) { Coop-Ok "removed $pkg (npm)" }
-      else { Coop-Warn "could not npm-uninstall $pkg — remove by hand: npm uninstall -g $pkg" }
+      else { Coop-Warn "could not npm-uninstall $pkg — remove by hand: npm uninstall -g $pkg"; $FAILED += "$pkg (npm)" }
     }
   }
 }
 
 [Console]::Error.WriteLine('')
+if ($FAILED.Count -gt 0) {
+  Coop-Err "uninstall incomplete: $($FAILED.Count) item(s) could not be removed:"
+  foreach ($item in $FAILED) { Coop-Say "    - $item" }
+  Coop-Info 'see the warnings above for each, then re-run:  coop uninstall'
+  exit 1
+}
 Coop-Ok 'uninstall complete.'
 Coop-Info 're-install any time from a coop-agent clone:  .\bin\coop.cmd install'
 exit 0

@@ -26,6 +26,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - That SQL read shows only that the contract file is unchanged since session start. It does not show which production workspaces the shell guardrail loaded, so for a production workspace `/runbook` now leaves schedule writes to the operator by default: coop runs the read-only steps, prepares and shows the exact `fab api` command and body file, and the operator runs each write. coop runs one itself only with independent evidence that the shell guardrail holds the workspace ID. None is visible to the model today; showing the model what the shell guardrail loaded is a guardrail follow-up.
 - Before a schedule pause, `/runbook` compares the runbook file on disk with the committed one and stops if the workspace, pipeline or schedule ID differs, so an uncommitted edit cannot change the target.
 - The workflow skill takes the delete/recreate fallback from the committed runbook that `/runbook` already read before the pause, instead of reading the committed runbook a second time. A commit made during the deployment can no longer change whether recreating the schedule is authorized.
+- **`coop uninstall` no longer reports success when something was left behind.** A
+  folder it could not remove (a coop or Pi session still open) or a tool whose
+  npm or pipx uninstall failed got a warning, then "uninstall complete" and exit
+  0, so an offboarding script read a half-removed coop as removed. Every step
+  still runs; the summary now says "uninstall incomplete", names each leftover
+  and exits 1. A component that is already gone, or a tool kept by
+  `--keep-tools`, is not a failure (#652).
 
 ## [0.46.3] — 2026-12-05
 
