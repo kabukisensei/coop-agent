@@ -890,7 +890,7 @@ try {
       process.env.COOP_STANDARDS_ROOT = join(tmp, "commands-standards", "canonical");
       process.env.COOP_STANDARDS_BUNDLE = join(tmp, "no-bundle");
       for (const [name, sha, fixture] of [
-        ["runbook", "d5561da49c0bde71274d182f247b521868afcb2c93cfa04c9d7e8f7658b28af2", "project-config-absent.json"],
+        ["runbook", "34d67dd2cc85ec11dd1065b14abf0ebfd6afbbf2c87abd86b94b380e56fda3b1", "project-config-runbook-absent.json"],
         ["schema-compare", "9b19ec96a112180b1202d447f8f03b99d09478cf1ec9c67065a35e4940f82b93", "project-config-schema-compare-absent.json"],
       ]) {
         // Neither template has frontmatter or argument slots. Pi expands each to its LF body.
