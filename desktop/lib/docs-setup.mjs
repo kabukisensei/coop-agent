@@ -185,7 +185,9 @@ export class DocsSetupRun {
  * Where the folder's docs config, built Markdown and HTML portal are, and what
  * the live dev database has to do with them: `live` (the config reads one),
  * `devTarget` (the project file names a dev SQL target, so it could) and
- * `snapshotAt` (when dev was last read, "" before the first read).
+ * `snapshotAt` (when the databases the config names NOW were last read, the
+ * oldest of them; "" until every configured source has such a read, so a
+ * snapshot of a database the config no longer names is never shown as current).
  */
 export function docsLocation(cwd, env) {
   const config = findDataDocConfig(cwd, env) || join(cwd, DATADOC_CONFIG);

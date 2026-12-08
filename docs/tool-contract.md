@@ -496,7 +496,10 @@ the weekly "what changed in dev" summary. A failure is one
 notice and never blocks the session. `/setup-docs live` skips the question and
 takes the live choice; `/setup-docs refresh` runs `refresh` with no age limit and
 rebuilds. The window's Docs pane shows when dev was last read (the oldest
-`taken_at` under `live/`) and sends those two commands to the tab's session
+`taken_at` of the config's `live_sources`, each from the manifest in its own repo
+folder and only when that manifest names the server and database the config names
+now; "dev not read yet" until every configured source has such a read) and sends
+those two commands to the tab's session
 ("Use the live dev database", "Refresh from dev"): the window itself never signs
 in or reads a database. The token, the host and exception text are
 never printed. The live read needs `pyodbc` in coop-data-doc's own pipx
