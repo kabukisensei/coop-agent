@@ -1,6 +1,7 @@
 # Run a client runbook
 
-Walk one of this client's runbooks, step by step, with the user.
+Load the `coop-workflow` skill and follow its “When to ask” rule. Walk the
+client's runbook step by step with the user.
 
 Usage: `/runbook <name>` runs `.coop/runbooks/<name>.md` (beside the committed
 `.coop/project.yml`); `/runbook` alone lists the runbooks the client has.
@@ -14,7 +15,9 @@ Required steps:
    marked `(manual)`, `(coop)` or `(check)`, committed under `.coop/runbooks/`.
 2. Show the plan first: the runbook's title, its steps in order with their
    markers, and which `(coop)` steps will touch which targets (from the project
-   file's `sql_targets` for SQL and Fabric workspace for a pipeline). Wait for the user's go before the first step.
+   file's `sql_targets` for SQL and Fabric workspace for a pipeline). If the user
+   named the work and the entire runbook fits the dev lane, start the first step.
+   Otherwise wait for the user's go before the first step.
 3. Walk the steps in the file's order, never skipping or reordering one. A
    `(manual)` step is the user's: state it, wait until they say it is done. A
    `(check)` step: say what to confirm and wait for the answer; a "no" stops the

@@ -6,7 +6,6 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
-<<<<<<< HEAD
 - The workflow links to Microsoft’s PATCH endpoint, required `enabled` and `configuration` fields, optional `executionData`, and past-start warning. The schedule owner is its creator or last modifier, even when someone takes over the pipeline. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule) · [Job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
 - Regression tests now check that recreation requires acceptance of a new schedule ID and owner, and that an uncertain create result is reconciled before a retry.
 - Deployment runbooks can pause a fixed Fabric pipeline schedule in place. Recreating a schedule requires separate approval and a complete copy of its settings.
@@ -28,6 +27,38 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Before a schedule pause, `/runbook` compares the runbook file on disk with the committed one and stops if the workspace, pipeline or schedule ID differs, so an uncommitted edit cannot change the target.
 - The workflow skill takes the delete/recreate fallback from the committed runbook that `/runbook` already read before the pause, instead of reading the committed runbook a second time. A commit made during the deployment can no longer change whether recreating the schedule is authorized.
 
+### Changed (dev fast lane)
+- On contract-labelled dev, run a named script, create or alter one live object
+  from the user's own script text, or move up to three named tables between dev
+  databases. A named script that moves tables has the same limit of three
+  explicitly named tables. These live-only operations skip the PLAN approval turn and the
+  standards self-check. They edit no SQL, DAX or model file, so there is no
+  `standards_check` request to skip. With SQL source control on, a live object
+  change is a source edit: it takes the quick lane when eligible or the full
+  sequence. Coop still appends the task log when required.
+  It can write the copy and count queries for a qualifying move. A live object
+  change uses the shortcut only after an impact check on that object's database.
+  When coop authors
+  or rewrites SQL, DAX or model source or an object definition, anything beyond
+  the user's own script text, it takes the quick lane when eligible or the full
+  sequence. Write approvals are unchanged, including a
+  session approval already given. Moves report counts. Any drop, rename, truncate,
+  wider scope or unexpected result returns to the full checklist.
+- Workflow prompts use answers already in the conversation, project or repo.
+  Coop records obvious defaults in its summary and asks about conflicts,
+  material ambiguity and decisions that need the owner. When required facts
+  have no stated or obvious default, coop asks for them together in one message.
+- `/spec-first` asks once about an open audience, scope or finish line and identifies assumptions as its own.
+- A dev target is outside the dev lane when a test or prod entry has the same
+  server and database together, or the same item ID or lakehouse SQL endpoint ID,
+  including when a named target shares the primary target's endpoint. A
+  different database on the same server is a different target.
+  A script target that cannot be resolved from its text takes the full sequence.
+- `/runbook` shows every step and target up front. It waits for the initial go-ahead outside the dev lane.
+- The Start menu guide now explains how coop uses the details already provided
+  and when it takes a dev edit through `/spec-first` and `/slice-next`.
+- Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.
+
 ### Changed (launch and update churn)
 - Developer checkouts reuse the release they just found when checking for an update at launch.
 - Each account sees the update-ready notice, the installed release link and the developer checkout reminder once each per version. If two machine release notices are due together, Coop shows the waiting release first and keeps the installed link for a later launch.
@@ -35,6 +66,19 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - The window’s set-up card gives the exact command for an Azure warning from the first failed check, not only on a repeat: the tenant sign-in command, the token command after a timeout or other token error, or `coop onboard --config-only` for an invalid tenant ID. For these warnings it replaces the general “missing or expired” line and the plain `az login`.
 
 ### Fixed
+- Workflow checks now catch a missing quick-or-full instruction for authored changes in the Start menu’s dev edit guide.
+- Workflow checks now catch missing instructions about source-row deletion, checking the whole request,
+  Start-menu write approvals, dev-only cleanup and when coop can proceed on a named task.
+
+### Fixed (launch and update churn)
+- Coop announces an installation only after a recorded older release. A waiting release still appears when Coop cannot read the account’s version history.
+- A launch that cannot read the account’s version history leaves it in place. The installed release link then appears at a later launch that can read it.
+- The installed update notice links to the version on this machine even when a newer release is waiting.
+- A terminal shows the tool setup or version sync hint at every launch while action is needed. Once setup finishes, the installed release link can appear even if the account already saw that the update was ready.
+- If Coop cannot save a release notice in the account profile, it still shows the notice.
+- Reopening Coop within ten minutes of a failed Azure check skips another probe and sign-in attempt, including after timeouts and other CLI errors. The terminal and window repeat the matching remedy for a sign-in failure, timeout, invalid tenant or other token error. A change to the watched Azure CLI profile or running `coop onboard` allows an immediate check.
+
+### Fixed (docs source identity)
 - **The window's Docs pane no longer shows an old read as the current one (#653).**
   "read from dev ..." took its date from any snapshot folder under `live/`, so after
   a live source was pointed at another database the pane still showed the previous
@@ -42,12 +86,6 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   folder (wherever the config puts it) and counts only when the snapshot names the
   server and database the config names now. Until every configured source has such
   a read the pane says "dev not read yet".
-- Coop announces an installation only after a recorded older release. A waiting release still appears when Coop cannot read the account’s version history.
-- A launch that cannot read the account’s version history leaves it in place. The installed release link then appears at a later launch that can read it.
-- The installed update notice links to the version on this machine even when a newer release is waiting.
-- A terminal shows the tool setup or version sync hint at every launch while action is needed. Once setup finishes, the installed release link can appear even if the account already saw that the update was ready.
-- If Coop cannot save a release notice in the account profile, it still shows the notice.
-- Reopening Coop within ten minutes of a failed Azure check skips another probe and sign-in attempt, including after timeouts and other CLI errors. The terminal and window repeat the matching remedy for a sign-in failure, timeout, invalid tenant or other token error. A change to the watched Azure CLI profile or running `coop onboard` allows an immediate check.
 - **`coop uninstall` no longer reports success when something was left behind.** A
   folder it could not remove (a coop or Pi session still open) or a tool whose
   npm or pipx uninstall failed got a warning, then "uninstall complete" and exit
