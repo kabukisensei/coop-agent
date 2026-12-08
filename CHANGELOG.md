@@ -18,6 +18,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - A terminal shows the tool setup or version sync hint at every launch while action is needed. Once setup finishes, the installed release link can appear even if the account already saw that the update was ready.
 - If Coop cannot save a release notice in the account profile, it still shows the notice.
 - Reopening Coop within ten minutes of a failed Azure check skips another probe and sign-in attempt, including after timeouts and other CLI errors. The terminal and window repeat the matching remedy for a sign-in failure, timeout, invalid tenant or other token error. A change to the watched Azure CLI profile or running `coop onboard` allows an immediate check.
+- **`coop uninstall` no longer reports success when something was left behind.** A
+  folder it could not remove (a coop or Pi session still open) or a tool whose
+  npm or pipx uninstall failed got a warning, then "uninstall complete" and exit
+  0, so an offboarding script read a half-removed coop as removed. Every step
+  still runs; the summary now says "uninstall incomplete", names each leftover
+  and exits 1. A component that is already gone, or a tool kept by
+  `--keep-tools`, is not a failure (#652).
 
 ## [0.46.3] — 2026-12-05
 
