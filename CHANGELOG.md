@@ -5,77 +5,101 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **Pause a production pipeline schedule during a deployment.** A client
+  runbook can name one Fabric workspace, DataPipeline and schedule ID and the
+  five steps pause, deploy, verify deployment, resume and verify restoration
+  (see `docs/extending.md`). `/runbook` then pauses the schedule in place,
+  deploys, and puts the schedule back as it was. It uses Microsoft's
+  [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule)
+  endpoint, and the [job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
+  explains who owns a schedule.
+- Before it pauses a schedule, `/runbook` checks that the runbook file on disk
+  names the same workspace, pipeline and schedule ID as the committed one. It
+  saves the original schedule to the client's backups folder. It also lists
+  the other enabled schedules on the pipeline, checks for active runs and
+  confirms that the prod unlock lasts through verification. After the pause it
+  checks active runs again and asks before deploying if another schedule could
+  fire during the work.
+- Schedule writes use `fab api` and show the full schedule ID and the JSON body
+  before each write. For a production workspace, the operator runs each
+  schedule write by default. coop runs the read-only steps and shows the exact
+  command, the full schedule ID and the JSON body file, and it checks that the
+  workspace ID was labelled prod in the project file loaded at session start.
+  If that file changed since session start, or the check is uncertain, the
+  command goes to the operator or coop asks for a fresh session. The operator
+  is told that each write makes the identity running it the schedule's owner,
+  and is warned that a past start time can trigger a run as soon as the
+  schedule is enabled again. coop waits for their go-ahead before enabling it.
+- If the operator declines a schedule update, the runbook stops. Deleting and
+  recreating the schedule is considered only after the service rejects a valid
+  update with an error saying it is not supported (an invalid request body is
+  corrected and approved again first). The operator sees that
+  error word for word, and the step then needs the committed runbook or the
+  operator to authorize it. Each write still needs its own approval. Before deleting,
+  coop checks that create can reproduce a complete copy of the saved settings
+  and that a new schedule ID and owner are acceptable, and an uncertain create
+  is checked before any retry.
+- After the deployment, `/runbook` compares the schedule's writable settings
+  with the saved copy and lists recent pipeline runs. If a step fails, it
+  reports what still needs restoring. If it cannot confirm the restore, the
+  summary opens with "Schedule restoration unverified" and gives the last
+  observed state and the check that failed.
+- **Azure to Fabric pairs in the project file.** Add the optional
+  `platform_equivalents` list to `.coop/project.yml` to pair an Azure SQL
+  target with the Fabric workspace and item it becomes. When at least one pair
+  is usable, coop names it during migration work, and schema compare and
+  `/runbook` get migration guidance. Without the list, or with no usable pair,
+  the launch context and command text are the same as before.
+- `coop doctor` names the usable pairs and gives one warning for each entry it
+  leaves out, with the reason. Reasons include a SQL target kind in the wrong
+  case (such as `AZURE_SQL`), a SQL target with no valid kind, or a numeric
+  name that needs quotes so YAML reads it as text; long target and kind values
+  are shortened in the warning. An empty list (`[]`, `~`,
+  `null` or a bare `platform_equivalents:` key) shows `no entries yet` without
+  a warning. An unsupported inline list or scalar value (such as `[warehouse]`
+  or `yes`) gets one warning. coop reads only the first 20 entries, and doctor
+  says so once when there are more.
+- A badly formed `platform_equivalents` list never hides `sql_targets` or the
+  later sections of `.coop/project.yml`: an unreadable entry is skipped on its
+  own, entries left under `platform_equivalents: []` are ignored, stray lines
+  are skipped up to the next aligned entry, and a list nested under a key such
+  as `pairs:` gets one warning while its entries still load. `docs/tool-contract.md`
+  has the full rules.
+- Names such as "Todo Items" are usable: only a value that starts with the
+  word `TODO` in uppercase, such as `TODO: fill in`, is a placeholder. An empty
+  note or a comment after `note:` leaves a pair usable. In the launch context,
+  migration notes are quoted, names and notes are marked as project labels,
+  invisible formatting controls are removed and control characters are
+  replaced with spaces. The Azure side is named by its target and kind, not its
+  database label.
+
 ### Changed
-- Maintainers can rebuild the schema compare launch fixture with the command named in `tests/project-config-capture.mjs`. The fixture records where its pinned prompt hashes came from.
-- The tool contract now says that `[]`, `~`, `null` or a bare `platform_equivalents:` key is an empty migration list, which doctor reports as `no entries yet` without a warning. The one warning is for an unsupported list or scalar value, such as `[warehouse]` or `yes`.
-- The tool contract now says what happens when the migration list starts with a line that is not an entry, such as a `pairs:` key above the entries: that line gets one doctor warning and the entries after it are read.
-- The project guide explains what answering No does to an existing Schema Manager block. The tool contract documents line-ending normalization and the exact migration name and placeholder rules.
-- The example project file shows working dev and prod entries for both a reporting database and a Lakehouse SQL endpoint, using made-up values.
-- The target table and setup help now say which environment names SQL source control accepts.
-- Schema compare and runbook receive migration guidance only when the project has a usable pair. Projects without a list get the same command text as before this change.
-- Projects without Azure to Fabric pairs receive the same launch context as before this change.
-- Add `platform_equivalents` to a project file to pair an Azure SQL target with its Fabric workspace and item. Coop names the pair during migration work, and `coop doctor` warns about unusable entries.
-- **SQL targets explained in plain words.** The project file has two kinds of
-  SQL target, and it was not clear what the difference was. `sql_targets.dev`,
-  `test` and `prod` are the client's main database in each environment. A named
-  set (`sql_targets.named.<set>`) is an extra database beside the main one, such
-  as a reporting database or a Lakehouse SQL endpoint, and you name it as
-  `<env>@<set>` (for example `dev@reporting`). The README has a new "Targets at a
-  glance" section with a worked example, the example project file says the same
-  next to the keys, `/setup-project` and the Project pane print it where they
-  ask about SQL targets, and `coop doctor` ends each ready named-set row with the
-  name to use. No key was renamed and nothing resolves differently.
-- **The Data Warehouse Manager section is easier to find.** In the project file
-  it is the Schema Manager, the `warehouse_manager` block, and it was not clear
-  whether it only applied to Azure SQL. It is a section of its own and does not
-  depend on the SQL target kind: an Azure SQL client and a Fabric client both
-  answer it, and its own `platform` setting says where its pipelines run (Fabric
-  pipelines or Azure Data Factory). The example project file, the README,
-  the `/setup-project` question and the Project pane now say so. Nothing about
-  the section itself changed.
-
-### Fixed
-- A project file with `platform_equivalents: []` left above its migration entries no longer loses the sections that follow. Before, the reader behind `sql_targets` stopped at the first leftover entry, so `coop doctor` and SQL work treated a fully configured project as having no SQL targets. The leftover entries are not read: remove `[]` to use them.
-- A migration list nested under another key, such as `pairs:`, now gets the same care as a plain one in the reader behind `sql_targets`. It stops at the first 20 entries, and an unquoted number thousands of digits long costs only its own entry. Before, one such number in the 21st nested entry made that reader drop all of the nested entries.
-- A migration list with an unquoted number thousands of digits long in one of its entries no longer makes every SQL target in the project file disappear. Only that entry is left unread. The reader behind `sql_targets` now stops at the first 20 migration entries, as doctor and the launch note do, so a bad value in a later entry is never read at all.
-- Running `tests/project-config-clarity.test.mjs --only <name>` with a name that matches no test now fails and names the selector. It used to print `0 test(s) passed` and exit 0, so a typo looked like a pass.
-- Rebuilding the schema compare launch fixture by hand no longer overwrites the standards status file that `COOP_STANDARDS_STATE` names in the maintainer's shell.
-- Running `tests/project-config-clarity.test.mjs` by hand no longer overwrites that status file either. The test file now clears the variable itself and no longer relies on `tests/run.sh` to do it.
-- A stray line in the migration list whose colon sits in a comment, in quotes or in brackets, such as `stray # detail: here`, no longer ends the list for doctor and the launch note. The pairs after it are read, as the other project readers read them.
-- A stray quoted line in the migration list with an escaped quote before its colon, such as `'it''s: detail'` or `"it\"s: detail"`, no longer ends the list. The pairs after it are read, and so are the project sections that follow the list.
-- A top-level section whose name contains a space, such as `my notes:`, now ends the migration list for doctor and the launch note, as it does for the other project readers. Its own list items are no longer read as migration pairs.
-- Coop stops reading migration entries after the first 20. Doctor reports the limit once when more entries follow.
-- Doctor now flags a migration pair whose SQL target kind uses the wrong case, such as `AZURE_SQL`.
-- The migration note identifies the Azure side by its target and kind, omits the database label, and replaces C1 control characters in labels and notes with spaces.
-- Migration pairs accept names such as “Todo Items”. Doctor asks you to quote a numeric name so YAML reads it as text.
-- Doctor shortens long migration target and kind values and tells you when a configured SQL target needs a valid kind.
-- Migration notes are quoted in the launch context. Coop removes invisible formatting controls and identifies names and notes as project labels.
-- An empty note or a comment after `note:` now leaves an Azure to Fabric pair usable.
-- After a stray line in the migration list, Coop resumes at the next aligned pair and reads the next top-level section; a line at column 0 that reads as `key:` ends the list. Files without the list keep their previous parsing behavior.
-
-### Changed (prod schedule toggle)
-- The workflow links to Microsoft’s PATCH endpoint, required `enabled` and `configuration` fields, optional `executionData`, and past-start warning. The schedule owner is its creator or last modifier, even when someone takes over the pipeline. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule) · [Job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
-- Regression tests now check that recreation requires acceptance of a new schedule ID and owner, and that an uncertain create result is reconciled before a retry.
-- Deployment runbooks can pause a fixed Fabric pipeline schedule in place. Recreating a schedule requires separate approval and a complete copy of its settings.
-- `/runbook` records the original schedule before pausing and checks its settings again after deployment. A failed step reports what still needs restoring.
-- Operators see who will own the schedule after a write and approve enabling it after a warning about past start times. The runbook checks recent pipeline runs and compares the writable settings after resume.
-- If the operator declines a schedule update, the runbook stops. Recreating a schedule is considered only after the service answers a valid request with an error saying the update is not supported, and the operator sees that error word for word.
-- Runbook authors identify the schedule by ID and specify the five deployment steps. Before pausing, operators see other enabled schedules, check active runs and confirm the unlock lasts through verification.
-- The baseline is saved in the client's backups folder and read again at restore and verification. If restoration cannot be verified, the summary opens with “Schedule restoration unverified” and gives the last observation and the failed check.
-- Delete/recreate requires confirmation that this schedule cannot be updated in place, then separate authorization from the committed runbook or the operator. An invalid request body must be corrected first.
-
-### Fixed (prod schedule toggle)
-- After confirming the pause, the runbook rechecks active pipeline runs and asks whether to deploy if another schedule could fire during the work.
-- Before a production schedule write, a changed or uncertain session-start contract sends the command to the operator or requires a fresh session.
-- For production schedule writes, `/runbook` checks the workspace ID against the session's project contract. An unlabelled ID or missing unlock sends the exact command to the operator.
-- Schedule writes use the Fabric CLI so the approval card shows the full schedule ID. The operator sees the JSON body before the write.
-- The workflow skill asks for the production workspace check only for a prod workspace, so a dev run is no longer told to verify a prod label.
-- The production schedule check now names its evidence for the session-start contract file: a native SQL read in the same session, made after the contract file was read, that came back without a contract-changed result. It also says the guardrails read the contract at their first governed call, not at session start.
-- That SQL read shows only that the contract file is unchanged since session start. It does not show which production workspaces the shell guardrail loaded, so for a production workspace `/runbook` now leaves schedule writes to the operator by default: coop runs the read-only steps, prepares and shows the exact `fab api` command and body file, and the operator runs each write. coop runs one itself only with independent evidence that the shell guardrail holds the workspace ID. None is visible to the model today; showing the model what the shell guardrail loaded is a guardrail follow-up.
-- Before a schedule pause, `/runbook` compares the runbook file on disk with the committed one and stops if the workspace, pipeline or schedule ID differs, so an uncommitted edit cannot change the target.
-- The workflow skill takes the delete/recreate fallback from the committed runbook that `/runbook` already read before the pause, instead of reading the committed runbook a second time. A commit made during the deployment can no longer change whether recreating the schedule is authorized.
-
-### Changed (dev fast lane)
+- Each account sees each release notice once per version: the update-ready
+  notice, the installed release link and the developer checkout's
+  **coop-agent is N commit(s) behind release vX.Y.Z** reminder. When the
+  update-ready notice and the installed release link are both due, coop shows
+  the waiting release first and keeps the installed link for a later launch.
+  The installed-release line now ends at the link (the sentence "Your client's
+  sessions and settings are unchanged." is gone).
+- coop announces an installed release only when the account has a recorded
+  older release. A notice coop cannot save in the account profile is still
+  shown.
+- While manual tool setup or a version sync is needed, a terminal shows the
+  hint at every launch, and the installed release link waits until setup
+  finishes; it can then appear even if the account already saw the
+  update-ready notice. Developer checkouts check for a new release at most once a day and
+  reuse that result for the launch reminder.
+- If an Azure check fails, reopening coop within ten minutes skips another
+  probe and sign-in attempt. The terminal and the window repeat the remedy for
+  that failure, whether it was a sign-in failure, a timeout, an invalid tenant
+  or another token error. Changing the watched Azure CLI profile or running
+  `coop onboard` allows an immediate check.
+- The window's set-up card gives the exact command for an Azure warning: the
+  tenant sign-in command,
+  the token command after a timeout or other token error, or
+  `coop onboard --config-only` for an invalid tenant ID. For these warnings it
+  replaces the general "missing or expired" line and the plain `az login`.
 - On contract-labelled dev, run a named script, create or alter one live object
   from the user's own script text, or move up to three named tables between dev
   databases. A named script that moves tables has the same limit of three
@@ -92,55 +116,63 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   sequence. Write approvals are unchanged, including a
   session approval already given. Moves report counts. Any drop, rename, truncate,
   wider scope or unexpected result returns to the full checklist.
-- Workflow prompts use answers already in the conversation, project or repo.
-  Coop records obvious defaults in its summary and asks about conflicts,
-  material ambiguity and decisions that need the owner. When required facts
-  have no stated or obvious default, coop asks for them together in one message.
-- `/spec-first` asks once about an open audience, scope or finish line and identifies assumptions as its own.
 - A dev target is outside the dev lane when a test or prod entry has the same
   server and database together, or the same item ID or lakehouse SQL endpoint ID,
   including when a named target shares the primary target's endpoint. A
   different database on the same server is a different target.
   A script target that cannot be resolved from its text takes the full sequence.
-- `/runbook` shows every step and target up front. It waits for the initial go-ahead outside the dev lane.
-- The Start menu guide now explains how coop uses the details already provided
-  and when it takes a dev edit through `/spec-first` and `/slice-next`.
-- Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.
-
-### Changed (launch and update churn)
-- Developer checkouts reuse the release they just found when checking for an update at launch.
-- Each account sees the update-ready notice, the installed release link and the developer checkout reminder once each per version. If two machine release notices are due together, Coop shows the waiting release first and keeps the installed link for a later launch.
-- The installed release line ends at the link. Coop has dropped the sentence “Your client's sessions and settings are unchanged.”
-- The window’s set-up card gives the exact command for an Azure warning from the first failed check, not only on a repeat: the tenant sign-in command, the token command after a timeout or other token error, or `coop onboard --config-only` for an invalid tenant ID. For these warnings it replaces the general “missing or expired” line and the plain `az login`.
+- `/runbook` shows every step and target up front, and outside the dev lane it
+  waits for the go-ahead before it starts. Small edits keep the quick lane's
+  existing dependency check for drops, renames and retypes.
+- coop uses answers already in the conversation, the project file or the repo.
+  It records obvious defaults in its summary and asks about conflicts,
+  material ambiguity and decisions that need the owner. When a required fact
+  has no stated or obvious default, it asks once, in one message. `/spec-first` asks
+  once about an open audience, scope or finish line and marks its own
+  assumptions. The Start menu guide explains this and says when a dev edit goes
+  through `/spec-first` and `/slice-next`.
+- **SQL targets explained in plain words.** `sql_targets.dev`, `test` and
+  `prod` are the client's main database in each environment. A named set
+  (`sql_targets.named.<set>`) is an extra database beside it, such as a
+  reporting database or a Lakehouse SQL endpoint, and you refer to it as
+  `<env>@<set>` (for example `dev@reporting`). The README's new "Targets at a
+  glance" section, the example project file (with made-up dev and prod entries
+  for both a reporting database and a Lakehouse SQL endpoint), `/setup-project`
+  and the Project pane now explain this, `coop doctor` ends each ready
+  named-set row with the `<env>@<set>` name to use, and the target table and
+  setup help say that SQL source control accepts only the main `dev`, `test`
+  and `prod` entries. No key was renamed and nothing
+  resolves differently.
+- **The Data Warehouse Manager section is easier to find.** In the project file
+  it is the Schema Manager, the `warehouse_manager` block. It applies to Azure
+  SQL and Fabric clients alike, and its own `platform` setting says where its
+  pipelines run (Fabric pipelines or Azure Data Factory). The example project
+  file, the README, the `/setup-project` question and the Project pane say so,
+  and the guide explains that answering No when editing a project keeps an
+  existing block. The section itself is unchanged.
 
 ### Fixed
-- Workflow checks now catch a missing quick-or-full instruction for authored changes in the Start menu’s dev edit guide.
-- Workflow checks now catch missing instructions about source-row deletion, checking the whole request,
-  Start-menu write approvals, dev-only cleanup and when coop can proceed on a named task.
-
-### Fixed (launch and update churn)
-- Coop announces an installation only after a recorded older release. A waiting release still appears when Coop cannot read the account’s version history.
-- A launch that cannot read the account’s version history leaves it in place. The installed release link then appears at a later launch that can read it.
-- The installed update notice links to the version on this machine even when a newer release is waiting.
-- A terminal shows the tool setup or version sync hint at every launch while action is needed. Once setup finishes, the installed release link can appear even if the account already saw that the update was ready.
-- If Coop cannot save a release notice in the account profile, it still shows the notice.
-- Reopening Coop within ten minutes of a failed Azure check skips another probe and sign-in attempt, including after timeouts and other CLI errors. The terminal and window repeat the matching remedy for a sign-in failure, timeout, invalid tenant or other token error. A change to the watched Azure CLI profile or running `coop onboard` allows an immediate check.
-
-### Fixed (docs source identity)
-- **The window's Docs pane no longer shows an old read as the current one (#653).**
-  "read from dev ..." took its date from any snapshot folder under `live/`, so after
-  a live source was pointed at another database the pane still showed the previous
-  database's read. The date now comes from each configured live source's own repo
-  folder (wherever the config puts it) and counts only when the snapshot names the
-  server and database the config names now. Until every configured source has such
-  a read the pane says "dev not read yet".
-- **`coop uninstall` no longer reports success when something was left behind.** A
-  folder it could not remove (a coop or Pi session still open) or a tool whose
-  npm or pipx uninstall failed got a warning, then "uninstall complete" and exit
-  0, so an offboarding script read a half-removed coop as removed. Every step
-  still runs; the summary now says "uninstall incomplete", names each leftover
-  and exits 1. A component that is already gone, or a tool kept by
-  `--keep-tools`, is not a failure (#652).
+- **Update notices on a machine install are accurate.** When a newer release was
+  waiting, "coop updated to ..." showed the waiting release's link instead of
+  the installed one. A downgrade or an unreadable or malformed last-seen
+  version could announce an update that had not happened, or hide the waiting
+  release's notice. The link now points to the installed release, an update is
+  announced only after a recorded older release, and an unreadable history
+  still shows a waiting release and is left as it was for a later launch.
+- **`coop uninstall` no longer reports success when something was left
+  behind.** When a folder could not be removed (for example because a coop or
+  Pi session was still open) or a tool's npm or pipx uninstall failed, it still
+  printed "uninstall complete" and exited 0. Every step still runs, but now the
+  summary says "uninstall incomplete", names each leftover and exits 1. A
+  component that is already gone, or a tool kept by `--keep-tools`, does not
+  count as a failure.
+- **The window's Docs pane no longer shows an old read as the current one.**
+  After a live source was pointed at another database, "read from dev ..."
+  still showed the previous database's read, and a snapshot outside `live/` was
+  never found. The date now comes from each configured live source's own repo
+  folder and counts only when the snapshot names the server and database that
+  the config names now. Until every configured source has such a read, the
+  pane says "dev not read yet".
 
 ## [0.46.3] — 2026-12-05
 
