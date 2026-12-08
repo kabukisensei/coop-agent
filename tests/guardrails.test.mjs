@@ -2785,6 +2785,93 @@ const writeUnlock = (overrides = {}) => {
 };
 const removeUnlock = () => rmSync(unlockPath, { force: true });
 
+await t("Fabric schedule calls retain the normal read, write and production gates", async () => {
+  const savedCoopDir = process.env.COOP_DIR;
+  process.env.COOP_DIR = UNLOCK_HOME;
+  const shell = (command, toolName = "bash") => ({ toolName, input: { command } });
+  try {
+    for (const [workspace, grant, writeGate] of [["dev", false, "ask"], ["prod", false, "block"], ["prod", true, "desk"]]) {
+      if (grant) writeUnlock(); else removeUnlock();
+      const cases = [];
+      const pipeline = `${workspace}.Workspace/Contoso.DataPipeline`;
+      for (const [verb, args] of [
+        ["run-list", "--schedule"], ["run-status", "--id S --schedule"], ["run-sch", "-i schedule.json"],
+        ["run-rm", "--id S"], ["run-update", "--id S --disable"], ["run-update", "--id S --enable"],
+      ]) cases.push([shell(`fab job ${verb} ${pipeline} ${args}`), writeGate]);
+
+      for (const item of ["Contoso", "AdventureWorks", "*", "$PIPELINE"]) {
+        const collection = `workspaces/${workspace}/items/${item}/jobs/Pipeline/schedules`;
+        for (const method of ["GET", "DELETE", "POST", "PATCH"]) {
+          const path = method === "POST" ? collection : `${collection}/S`;
+          const uri = `https://api.fabric.microsoft.com/v1/${path}`;
+          const gate = method === "GET" ? "read" : writeGate;
+          cases.push([shell(`fab api -X ${method} ${path}`), gate]);
+          cases.push([shell(`az rest --method ${method} --url ${uri}`), gate]);
+          // Known gap: the optional PowerShell tool gives even a locked prod DELETE a generic confirmation.
+          cases.push([shell(`Invoke-RestMethod -Method ${method} -Uri ${uri}`, "powershell"), "ask"]);
+        }
+      }
+      // The pinned Fabric router exposes no schedule command. Probe its unknown-command rule.
+      for (const verb of ["get", "create", "update", "disable", "delete"]) {
+        cases.push([{ toolName: "mcp", input: { server: "fabric", tool: "datafactory",
+          args: { command: `datafactory_${verb}-schedule`, parameters: { workspace, pipeline: "Contoso" } } } }, writeGate]);
+      }
+      for (const [event, expected] of cases) {
+        confirmAnswer = false;
+        confirmCount = 0;
+        lastConfirm = "";
+        const result = await handle(event, ctx);
+        const label = JSON.stringify(event);
+        assert.equal(blocked(result), expected !== "read", label);
+        assert.equal(confirmCount, Number(expected === "ask" || expected === "desk"), label);
+        assert.equal(lastConfirm.includes("PRODUCTION write under unlock"), expected === "desk", label);
+      }
+    }
+  } finally {
+    removeUnlock();
+    if (savedCoopDir === undefined) delete process.env.COOP_DIR; else process.env.COOP_DIR = savedCoopDir;
+  }
+});
+
+await t("schedule PATCH classifies the workspace GUID from the session contract", async () => {
+  const namedWorkspace = "55555555-5555-4555-8555-555555555555";
+  const unknownWorkspace = "44444444-4444-4444-8444-444444444444";
+  const schedule = "66666666-6666-4666-8666-666666666666";
+  const savedCoopDir = process.env.COOP_DIR;
+  process.env.COOP_DIR = UNLOCK_HOME;
+  try {
+    writeContract([
+      "profile:", "  client: Contoso", "fabric:", "  environment_names:", "    prod: Contoso",
+      "sql_targets:", "  prod:", `    workspace_id: ${WORKSPACE_ID}`,
+      "  named:", "    AdventureWorks:", "      prod:", `        workspace_id: ${namedWorkspace}`,
+    ].join("\n"));
+    await handleSessionStart({ reason: "new" }, liveCtx);
+    for (const [workspace, unlocked, gate] of [
+      [WORKSPACE_ID, false, "block"], [WORKSPACE_ID, true, "desk"],
+      [namedWorkspace, false, "block"], [namedWorkspace, true, "desk"],
+      // Known gap: a display name cannot label a different literal GUID in a REST path.
+      [unknownWorkspace, false, "ask"],
+    ]) {
+      if (unlocked) writeUnlock(); else removeUnlock();
+      confirmAnswer = false;
+      confirmCount = 0;
+      lastConfirm = "";
+      const command = `fab api -X PATCH workspaces/${workspace}/items/${ITEM_ID}/jobs/Pipeline/schedules/${schedule} -i body.json`;
+      const result = await handle({ toolName: "bash", input: { command } }, liveCtx);
+      assert.ok(blocked(result), gate);
+      assert.equal(confirmCount, gate === "block" ? 0 : 1);
+      if (gate === "block") assert.match(result.reason, /Production writes are blocked/);
+      if (gate === "desk") assert.match(lastConfirm, /PRODUCTION write under unlock/);
+      if (gate === "ask") assert.match(lastConfirm, /Fabric \/ Azure write from the shell/);
+    }
+  } finally {
+    removeUnlock();
+    removeContract();
+    if (savedCoopDir === undefined) delete process.env.COOP_DIR; else process.env.COOP_DIR = savedCoopDir;
+    await handleSessionStart({ reason: "new" }, liveCtx);
+  }
+});
+
 await t("parseProdUnlock: a fresh grant parses; expired, over-long, future-dated or malformed grants are no grant (G1)", () => {
   const now = Date.now();
   const grant = (o = {}) => JSON.stringify({ schema_version: 1, id: "a1b2c3d4", client: "Contoso", created_at: new Date(now).toISOString(), expires_at: new Date(now + 60_000).toISOString(), ...o });

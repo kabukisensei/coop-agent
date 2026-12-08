@@ -299,6 +299,13 @@ and summarizes what ran and what is left. `/runbook` alone lists the runbooks th
 client has. Runbooks hold no secrets or client identifiers coop should not log;
 the project file already names the targets.
 
+For a deployment that pauses a Fabric pipeline schedule, give the literal workspace
+and DataPipeline names and one schedule ID from that pipeline's schedule list. Write
+five numbered, marked steps in this order: pause, deploy, verify deployment, resume,
+verify restoration. Name the deployment action and its checks. Specify delete/recreate
+only when that fallback is intended. The operator reviews each production write.
+See the [runbook prompt](../prompts/runbook.md).
+
 ---
 
 ## Sharing changes with the team

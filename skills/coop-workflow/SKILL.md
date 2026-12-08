@@ -35,6 +35,50 @@ Fabric/Power BI authoring skills (`powerbi-report-cli`,
 they may edit source files, but they still require plan approval, backups,
 review, diff summary, and human commit.
 
+## Deployment runbooks with a Fabric pipeline schedule
+
+When the client's approved `/runbook` names a schedule, prefer an in-place toggle.
+Use the Fabric Job Scheduler endpoint
+`PATCH https://api.fabric.microsoft.com/v1/workspaces/{workspaceId}/items/{itemId}/jobs/{jobType}/schedules/{scheduleId}`.
+Schedule writes use `fab api` in bash. Use `az rest` for reads only.
+GET that same resource first. Send the saved `configuration` object in full,
+`enabled` as a boolean (false to pause, the saved value to restore), and
+`executionData` verbatim when present. Omit response metadata such as owner, id
+and creation time. A successful PATCH returns the updated schedule (HTTP 200). Its owner is
+the identity that created or last modified it. Tell the operator that enabling a schedule
+with a past start time can trigger an immediate run. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule)
+
+Taking over the pipeline leaves its existing schedules with their owners. [Job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
+
+If the operator declines the PATCH, stop. Stop on permission failure or timeout.
+Correct an invalid request body first and seek approval for the corrected PATCH.
+Confirm that in-place update is unsupported for this schedule before considering delete/recreate.
+Unsupported means the service's error for a valid body says the update is not supported.
+Show that error verbatim to the operator.
+Take the named fallback from the committed revision `/runbook` read in its preflight.
+Do not read the committed revision a second time: `HEAD` may have moved since.
+Use delete/recreate only after that error, and only if the committed runbook names it
+or the operator authorizes it after seeing the PATCH failure. Each write still needs
+its own approval. Before DELETE, establish that
+the available create operation can reproduce the complete saved settings and that
+a new schedule ID and owner are acceptable. At restoration, POST the captured
+definition to the same schedules collection and GET the returned ID for comparison.
+On an uncertain POST result, list and reconcile before retrying. An approval refusal,
+permissions error or timeout is a stop. [Delete Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/delete-item-schedule)
+[Create Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/create-item-schedule)
+
+For a prod workspace, verify the workspace ID was labelled prod in the contract loaded at session start.
+The current file alone cannot prove this. Acceptable evidence is a native SQL read earlier in this session,
+after you read the contract file, that returned without `contract_changed`.
+That read is evidence for the session-start file only. It does not prove that the shell guardrail's snapshot holds the bound workspace GUID.
+The guardrails build their snapshot at the first governed call, not at session start.
+If the contract changed since session start
+or the snapshot cannot be established, hand the exact command to the operator or ask for a fresh session.
+The operator handoff is the default for prod schedule writes. Run every read-only step yourself.
+For each write, prepare and show the exact `fab api` command and its body file, and have the operator run it.
+Run a prod schedule write yourself only with independent evidence that the shell guardrail's snapshot holds the bound workspace GUID.
+No such evidence is visible to you today: exposing the shell snapshot to the model is a guardrail follow-up.
+
 ## Quick lane (small tasks)
 
 Most tasks are small. Use the quick lane when **all** of these hold: one file or
