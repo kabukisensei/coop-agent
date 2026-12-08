@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.47.0] — 2026-12-08
+
 ### Added
 - **Pause a production pipeline schedule during a deployment.** A client
   runbook can name one Fabric workspace, DataPipeline and schedule ID and the
