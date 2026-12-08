@@ -1117,7 +1117,9 @@ The list itself must be a block list (`- name:` entries on their own lines).
 `[]`, `~`, `null` or the key with nothing after it is an empty list: doctor
 prints an `ok` row (`no entries yet`) and no warning. A value that is neither
 (a scalar such as `yes`, an inline `[warehouse]` or `{ name: x }`, or a mapping
-block with no `- name:` entry) is ignored with one warning. When
+block with no `- name:` entry) is ignored with one warning. Entries left under
+a value on the key's line (`[]` not removed above them) are not read; the
+sections after them, `sql_targets` included, load as they do without the list. When
 other lines come before the first `- name:` entry (for example the list nested
 under a `pairs:` key), those lines get one warning and the entries after them are
 read. More than 20 entries: the first 20 are read. The Python reader of the

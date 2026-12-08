@@ -35,6 +35,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the section itself changed.
 
 ### Fixed
+- A project file with `platform_equivalents: []` left above its migration entries no longer loses the sections that follow. Before, the reader behind `sql_targets` stopped at the first leftover entry, so `coop doctor` and SQL work treated a fully configured project as having no SQL targets. The leftover entries are not read: remove `[]` to use them.
 - A migration list nested under another key, such as `pairs:`, now gets the same care as a plain one in the reader behind `sql_targets`. It stops at the first 20 entries, and an unquoted number thousands of digits long costs only its own entry. Before, one such number in the 21st nested entry made that reader drop all of the nested entries.
 - A migration list with an unquoted number thousands of digits long in one of its entries no longer makes every SQL target in the project file disappear. Only that entry is left unread. The reader behind `sql_targets` now stops at the first 20 migration entries, as doctor and the launch note do, so a bad value in a later entry is never read at all.
 - Running `tests/project-config-clarity.test.mjs --only <name>` with a name that matches no test now fails and names the selector. It used to print `0 test(s) passed` and exit 0, so a typo looked like a pass.

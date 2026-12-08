@@ -294,6 +294,16 @@ def _load_fallback(text):
                 d[key] = '\n'.join(body)
             else:
                 d[key] = _parse_value(v)
+            if indent == 0 and key == 'platform_equivalents' and v != '':
+                # A list body left under a value on the key's line (`[]` kept
+                # above the entries) is passed over, undecoded, up to the next
+                # root key: parse_entries' boundary. Its dashes would otherwise
+                # end this mapping and hide every section after the list.
+                while pos[0] < n:
+                    ind2, c2 = lines[pos[0]]
+                    if ind2 == 0 and not _is_seq(c2) and _split_first_colon(c2, escapes=True):
+                        break
+                    pos[0] += 1
         return d
 
     def parse_equivalents():

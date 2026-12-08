@@ -599,9 +599,53 @@ try {
     const validList = `platform_equivalents:\n${entry("warehouse")}\n`;
     const paths = [validList, ...malformedLists].map((list, i) =>
       projectFile(`reader-${i}`, profile + list + after));
+    // The mixed form: a value left on the key's line (`[]` not removed) with the entries
+    // still under it, and the SQL targets after them. The Python reader passes over the
+    // stray entries up to the next root key, so the project reads as it does with no list.
+    const clean = profile + after;
+    const cleanShow = sqlTargets(projectFile("reader-clean", clean), "show");
+    const cleanRows = sqlTargets(projectFile("reader-clean", clean), "doctor-lines");
+    assert.equal(JSON.parse(cleanShow).configured, true);
+    assert.equal(JSON.parse(cleanShow).targets.dev.database, "contoso_dw");
+    const pyLoad = (file) => {
+      const run = spawnSync(PYTHON, ["-c",
+        "import json, sys; sys.path.insert(0, sys.argv[1]); import _yaml; print(json.dumps(_yaml.load(sys.argv[2])))",
+        join(ROOT, "lib"), file], { encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      return JSON.parse(run.stdout);
+    };
+    const column0 = entry("warehouse").replace(/^ {2}/gm, "");
+    const mixedForms = [
+      ["platform_equivalents: []\n  - name: warehouse\n", []],                      // the one stray line
+      [`platform_equivalents: []\n${entry("warehouse")}\n`, []],                    // a whole entry
+      [`platform_equivalents: []\n${entry("warehouse")}\n${entry("lake")}\n`, []],
+      [`platform_equivalents: []\n${column0}\n`, []],                              // dashes at column 0
+      [`platform_equivalents: []\n${entry("warehouse")}\nstray line\n   - deeper\n${entry("lake")}\n`, []],
+      [`platform_equivalents: ~\n${entry("warehouse")}\n`, null],
+      [`platform_equivalents: yes\n${entry("warehouse")}\n`, "yes"],
+      [`platform_equivalents: [warehouse]\n${entry("warehouse")}\n`, ["warehouse"]],
+      [`platform_equivalents: |\n${entry("warehouse")}\n${column0}\n`, undefined],  // a block scalar, then column-0 dashes
+    ];
+    for (const [i, [list, value]] of mixedForms.entries()) {
+      // Before the SQL targets (the reported case) and at the end of the file.
+      for (const [where, text] of [["before sql_targets", profile + list + after], ["last", clean + list]]) {
+        const label = `${JSON.stringify(list.split("\n", 2).join(" / "))}, form ${i}, ${where}`;
+        const file = projectFile(`reader-mixed-${i}-${where === "last" ? "last" : "first"}`, text);
+        assert.equal(sqlTargets(file, "show"), cleanShow, `${label}: sql_targets show matches the clean project`);
+        assert.equal(sqlTargets(file, "doctor-lines"), cleanRows, `${label}: sql_targets doctor-lines`);
+        const data = pyLoad(file);
+        assert.deepEqual(Object.keys(data).sort(), ["platform_equivalents", "profile", "sql_targets", "tools"], label);
+        if (value !== undefined) assert.deepEqual(data.platform_equivalents, value, `${label}: the stray entries are not decoded`);
+        assert.deepEqual(data.sql_targets, pyLoad(projectFile("reader-clean", clean)).sql_targets, label);
+        assert.deepEqual(lib.sqlTargetEntries(text), lib.sqlTargetEntries(clean), label);
+        assert.doesNotThrow(() => { lib.platformEquivalents(text); lib.platformEquivalentsNote(text); lib.platformEquivalentsDoctorLines(text); }, label);
+        paths.push(file); // Also through `_yaml.py get` and PowerShell below.
+      }
+    }
     const keys = ["profile.client", "sql_targets.dev.database", "tools.fabric_cli.enabled"];
     const expected = ["Contoso", "contoso_dw", "true"];
     const show = sqlTargets(paths[0], "show");
+    assert.equal(show, cleanShow, "a project with a valid list reads its SQL targets as one without the list");
     for (const file of paths) {
       assert.equal(sqlTargets(file, "show"), show, file);
       for (const [i, key] of keys.entries()) {
