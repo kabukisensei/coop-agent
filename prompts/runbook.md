@@ -13,9 +13,8 @@ Required steps:
    file: list the `.md` files in that folder and stop. No folder: say the client
    has no runbooks yet and that one is a numbered Markdown list of steps, each
    marked `(manual)`, `(coop)` or `(check)`, committed under `.coop/runbooks/`.
-2. Show the plan first: the runbook's title, its steps in order with their
-   markers, and which `(coop)` steps will touch which targets (from the project
-   file's `sql_targets` for SQL and Fabric workspace for a pipeline). If the user
+2. Read every step and resolve its targets against the project file. Always show
+   the runbook title and list each step with its marker and targets. If the user
    named the work and the entire runbook fits the dev lane, start the first step.
    Otherwise wait for the user's go before the first step.
 3. Walk the steps in the file's order, never skipping or reordering one. A
