@@ -369,6 +369,8 @@ await check("welcome: a cached Azure failure keeps the tenant login command on t
   const [item] = setupItems({ loginPresent: true, notices: [notice] });
   assert.equal(item.id, "azure");
   assert.equal(item.detail, notice);
+  assert.equal(item.command, "az login --tenant dev.example --allow-no-subscriptions");
+  assert.equal(item.text, "Azure sign-in needs verification.");
 });
 
 await check("welcome: a first failed Azure check gets the same set-up item and command as its repeat", () => {
