@@ -694,6 +694,39 @@ try {
       assert.equal(sql(file, "show"), show, `under pairs:, ${i}`);
       assert.equal(load(file).tools.fabric_cli.enabled, true, `under pairs:, ${i}`);
     }
+    // A list nested under `pairs:` is read by the same bounded loop as the list right under
+    // the key: the first 20 pairs are kept, a value in a later pair is never converted, and a
+    // value inside the cap costs its own pair only. Dashes at the `pairs:` column or deeper.
+    const nestings = {
+      "dashes at the pairs: column": (list) => list.replace("platform_equivalents:\n", "platform_equivalents:\n  pairs:\n"),
+      "dashes deeper than pairs:": (list) => list.replace(/^ {2}/gm, "    ").replace("platform_equivalents:\n", "platform_equivalents:\n  pairs:\n"),
+    };
+    for (const [shape, nest] of Object.entries(nestings)) {
+      for (const [where, count, bad] of [["the last of 21", 21, 21], ["inside the cap", 5, 3], ["at the cap", 25, 20], ["well past the cap", 25, 24]]) {
+        for (const [what, field] of [["a note", fields["a note"]], ["the name", fields["the name"]]]) {
+          for (const [i, text] of around(nest(pairs(count, bad, field))).entries()) {
+            const label = `under pairs:, ${shape}, ${what}, ${where}, ${i ? "list last" : "list first"}`;
+            const file = projectFile("oversized-nested-cap", text);
+            assert.equal(sql(file, "show"), show, `${label}: sql_targets show`);
+            const data = load(file);
+            assert.deepEqual(Object.keys(data).sort(), ["platform_equivalents", "profile", "sql_targets", "tools"], label);
+            assert.ok(data.platform_equivalents, `${label}: the nested list is kept, not dropped whole`);
+            assert.deepEqual(Object.keys(data.platform_equivalents), ["pairs"], label);
+            assert.deepEqual(data.platform_equivalents.pairs.map((e) => e && e.name),
+              Array.from({ length: Math.min(count, lib.MAX_PLATFORM_EQUIVALENTS) }, (_, n) => (n + 1 === bad ? null : `pair ${n + 1}`)), label);
+            assert.equal(data.tools.fabric_cli.enabled, true, label);
+          }
+        }
+      }
+    }
+    // The 20 are counted over the whole key: two nested lists share them, and the key after
+    // a nested list is still read. The value sits in the 21st pair, so it is never converted.
+    const second = pairs(12, 9, fields["a note"]).replace("platform_equivalents:\n", "").replace(/^ {2}/gm, "    ");
+    const shared = load(projectFile("oversized-shared", TARGETS + nestings["dashes deeper than pairs:"](pairs(12, 0)) + "  more:\n" + second + tools));
+    assert.deepEqual(Object.keys(shared.platform_equivalents), ["pairs", "more"]);
+    assert.deepEqual(shared.platform_equivalents.pairs.map((e) => e.name), Array.from({ length: 12 }, (_, n) => `pair ${n + 1}`));
+    assert.deepEqual(shared.platform_equivalents.more.map((e) => e.name), Array.from({ length: 8 }, (_, n) => `pair ${n + 1}`));
+    assert.equal(shared.tools.fabric_cli.enabled, true);
     // A well-formed list of more than 20 entries: the Python reader keeps the first 20.
     const many = load(projectFile("oversized-many", TARGETS + pairs(23, 0) + tools));
     assert.deepEqual(many.platform_equivalents.map((e) => e.name), Array.from({ length: 20 }, (_, n) => `pair ${n + 1}`));

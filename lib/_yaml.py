@@ -239,6 +239,9 @@ def _load_fallback(text):
         lines.append((len(s) - len(s.lstrip(' ')), s.strip()))
     n = len(lines)
     pos = [0]
+    # How many platform_equivalents entries may still be decoded. None outside
+    # that key and while one entry is being decoded.
+    budget = [None]
 
     def parse_child(parent_indent):
         # Parse the block that is the VALUE of a key at parent_indent: a deeper map,
@@ -248,7 +251,9 @@ def _load_fallback(text):
             return None
         indent, content = lines[pos[0]]
         if _is_seq(content) and indent >= parent_indent:
-            return parse_seq(indent)
+            # A list under platform_equivalents that is not an entry's own (one
+            # nested under a `pairs:` key) is read by the same bounded loop.
+            return parse_seq(indent) if budget[0] is None else parse_entries(indent)
         if indent > parent_indent:
             return parse_map(indent)
         return None
@@ -292,33 +297,56 @@ def _load_fallback(text):
         return d
 
     def parse_equivalents():
+        # The value of the optional platform_equivalents key. Its entries share one
+        # allowance of _MAX_EQUIVALENTS, wherever under the key their list sits.
+        budget[0] = _MAX_EQUIVALENTS
+        try:
+            return parse_entries(None)
+        finally:
+            budget[0] = None
+
+    def parse_entries(list_indent):
+        # The one loop that reads platform_equivalents entries: the list right
+        # under the key (list_indent None: the first dash sets the indent) and a
+        # list nested deeper, under a `pairs:` key (list_indent is its dash column).
         # Only this optional list recovers after a misplaced line. A root key
-        # ends the block even when its list uses column-zero dashes.
-        # Entries are decoded one at a time and only up to _MAX_EQUIVALENTS: the
+        # ends the block even when its list uses column-zero dashes; a nested
+        # list also ends at a shallower line or a line at its dash column that is
+        # not an entry, so the mapping that holds it reads its next key.
+        # Entries are decoded one at a time and only while the allowance lasts: the
         # lines of a later entry are passed over without converting a value. A
         # value that cannot be converted (an unquoted decimal past Python's digit
         # limit raises ValueError) leaves its own entry unread, as None, and the
         # entries and sections after it load. Each call below moves past at least
         # one line before it can raise, so the loop always ends.
+        nested = list_indent is not None
         items = []
-        item_indent = None
+        item_indent = list_indent
         fallback = None
         tried = False
         while pos[0] < n:
             indent, content = lines[pos[0]]
             dash = _is_seq(content)
-            if not dash and indent == 0 and _split_first_colon(content, escapes=True):
+            if nested:
+                if indent < item_indent or (indent == item_indent and not dash):
+                    break
+            elif not dash and indent == 0 and _split_first_colon(content, escapes=True):
                 break
             if dash and (item_indent is None or indent == item_indent):
                 item_indent = indent
-                if len(items) >= _MAX_EQUIVALENTS:
+                left = budget[0]
+                if left <= 0:
                     pos[0] += 1
                     continue
+                # An entry's own lists are read as any other list.
+                budget[0] = None
                 try:
                     items.extend(parse_seq(indent, 1))
                 except Exception:
                     items.append(None)
-            elif item_indent is None and not tried and indent > 0:
+                finally:
+                    budget[0] = left - 1
+            elif not nested and item_indent is None and not tried and indent > 0:
                 tried = True
                 try:
                     fallback = parse_child(0)
@@ -326,10 +354,12 @@ def _load_fallback(text):
                     fallback = None
             else:
                 pos[0] += 1
-        return items if item_indent is not None else fallback
+        # No entry of the list under the key was decoded: the value is what the
+        # lines before its first dash hold (the nested form), or nothing.
+        return items if nested or items else fallback
 
     def parse_seq(seq_indent, limit=None):
-        # `limit` stops after that many items (parse_equivalents reads one at a time).
+        # `limit` stops after that many items (parse_entries reads one at a time).
         lst = []
         while pos[0] < n and (limit is None or len(lst) < limit):
             indent, content = lines[pos[0]]

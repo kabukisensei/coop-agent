@@ -1125,6 +1125,8 @@ project file (`lib/_yaml.py`, which `sql_targets` and `coop doctor` load through
 keeps to the same 20 and decodes nothing past them. A value it cannot convert,
 such as an unquoted number thousands of digits long, leaves that one entry
 unread; `sql_targets` and every other section load as they do without the list.
+It reads a list nested under a key such as `pairs:` the same way, and counts the
+20 across every list under `platform_equivalents`.
 
 **What the model sees.** Only when the file has the key and at least one usable
 entry, the `coop-tools` `before_agent_start` hook adds one hidden note, once per
