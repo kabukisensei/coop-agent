@@ -109,6 +109,7 @@ function Invoke-CoopOnboard {
   param([string[]]$Rest)
   $py = Get-CoopPython
   if (-not $py) { Coop-Die 'python3 is required for coop onboard' }
+  Remove-Item -LiteralPath (Join-Path (Get-CoopEffectiveAgentDir) '.az-fail') -Force -ErrorAction SilentlyContinue
   & $py (Join-Path $script:CoopRoot 'scripts\onboard.py') onboard @Rest
   exit $LASTEXITCODE
 }
@@ -1139,10 +1140,15 @@ function Initialize-CoopLaunch {
   # lines here cover what that does not: nothing recorded for the account yet,
   # or the extensions and settings of a new version (B6; Aaron 2026-10-21).
   $script:CoopToolsFollowPlan = Get-CoopToolsFollowLaunchPlan
+  $setupHint = ''
   if (-not $Window -and (Test-CoopBundledSetupPending)) {
     if (@('due', 'running', 'wait') -contains $script:CoopToolsFollowPlan.Action) { }
-    elseif (Test-CoopBundledToolsPending) { Coop-Warn 'new tool pins for this coop: open the coop window once, or run: coop update' }
-    elseif (Test-CoopBundledSyncPending) { Coop-Warn 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)' }
+    elseif (Test-CoopBundledToolsPending) {
+      $setupHint = 'new tool pins for this coop: open the coop window once, or run: coop update'
+    } elseif (Test-CoopBundledSyncPending) {
+      $setupHint = 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)'
+    }
+    if ($setupHint) { Coop-Warn $setupHint }
     # Else both halves are there (the follow finished after the window's refresh): the window's next launch records it.
   }
 
@@ -1166,7 +1172,7 @@ function Initialize-CoopLaunch {
   if ($Window) { Write-CoopSeveralContractsWarning (Get-Location).Path }
   Write-CoopLaunchTiming 'client folder and project file' $timing
   # F3: on a machine install, the lines about an update that installed since this account's last launch, or one waiting (console and the window's notices).
-  Write-CoopUpdateLines
+  Write-CoopUpdateLines -DeferInstalled:([bool]$setupHint)
   # coop at Windows sign-in: on by default on a machine install, once, unless this account opted out.
   Enable-CoopStartupDefault
   # Sessions, backups and drafts older than the cleanup age (45 days): once a day, fail-soft.

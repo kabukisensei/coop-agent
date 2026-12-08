@@ -5,6 +5,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- Developer checkouts reuse the release they just found when checking for an update at launch.
+- Each account sees the update-ready notice, the installed release link and the developer checkout reminder once each per version. If two machine release notices are due together, Coop shows the waiting release first and keeps the installed link for a later launch.
+- The installed release line ends at the link. Coop has dropped the sentence “Your client's sessions and settings are unchanged.”
+- The window’s set-up card gives the exact command for an Azure warning from the first failed check, not only on a repeat: the tenant sign-in command, the token command after a timeout or other token error, or `coop onboard --config-only` for an invalid tenant ID. For these warnings it replaces the general “missing or expired” line and the plain `az login`.
+
 ### Fixed
 - **The window's Docs pane no longer shows an old read as the current one (#653).**
   "read from dev ..." took its date from any snapshot folder under `live/`, so after
@@ -13,6 +19,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   folder (wherever the config puts it) and counts only when the snapshot names the
   server and database the config names now. Until every configured source has such
   a read the pane says "dev not read yet".
+- Coop announces an installation only after a recorded older release. A waiting release still appears when Coop cannot read the account’s version history.
+- A launch that cannot read the account’s version history leaves it in place. The installed release link then appears at a later launch that can read it.
+- The installed update notice links to the version on this machine even when a newer release is waiting.
+- A terminal shows the tool setup or version sync hint at every launch while action is needed. Once setup finishes, the installed release link can appear even if the account already saw that the update was ready.
+- If Coop cannot save a release notice in the account profile, it still shows the notice.
+- Reopening Coop within ten minutes of a failed Azure check skips another probe and sign-in attempt, including after timeouts and other CLI errors. The terminal and window repeat the matching remedy for a sign-in failure, timeout, invalid tenant or other token error. A change to the watched Azure CLI profile or running `coop onboard` allows an immediate check.
 - **`coop uninstall` no longer reports success when something was left behind.** A
   folder it could not remove (a coop or Pi session still open) or a tool whose
   npm or pipx uninstall failed got a warning, then "uninstall complete" and exit
