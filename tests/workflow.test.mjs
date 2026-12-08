@@ -159,6 +159,7 @@ const specFirst = readFileSync(join(ROOT, "prompts/spec-first.md"), "utf8");
 const prDesc = readFileSync(join(ROOT, "prompts/pr-description.md"), "utf8");
 assert.ok(specFirst.includes("**Done when**"), "/spec-first fixes the finish line up front");
 assert.ok(specFirst.includes("**Brief first.**"), "/spec-first asks for the brief before it writes the spec");
+assert.match(specFirst.replace(/\s+/g, " "), /If audience, scope or finish line is still open after reading, ask once and never present a default as the user's decision/);
 assert.ok(handoff.includes("**Decisions & assumptions**"), "the handoff lists decisions and assumptions");
 assert.ok(handoff.includes("**What the checks did not prove**"), "the handoff says what the checks did not prove");
 assert.ok(prDesc.includes("Decisions & assumptions"), "the PR description lists decisions and assumptions");
@@ -194,5 +195,125 @@ const stalePaths = policyPaths.filter((path) => {
   return stalePolicy.some((pattern) => pattern.test(content));
 });
 assert.deepEqual(stalePaths, [], "policy text must agree with the live-read and requested-lineage rules");
+
+// Scope checks to the actual lane so a safety term elsewhere cannot satisfy an exit.
+const flat = (value) => value.replace(/\s+/g, " ");
+assert.doesNotMatch(flat(skill.split("## Quick lane (small tasks)")[0]), /full sequence for any production write, drop, rename or truncate/);
+const dev = flat(skill.split("## Dev lane (simple operations on dev)")[1]?.split("## When to ask")[0] || "");
+for (const requirement of [
+  /quick lane above for a small source edit/,
+  /contract labels every target dev, including both databases .* every target the script uses/,
+  /A dev entry is outside the lane when a test or prod entry has the same server and database together, or the same item ID or SQL endpoint ID\./,
+  /A different database on the same server is a different target\./,
+  /Compare primary and named entries as well: a lakehouse `sql_endpoint_id` shared between dev and test or prod excludes the dev target/,
+  /A target you cannot resolve from the script text counts as unlabelled\. Check dynamic SQL, called procedure bodies, three-part names and linked-server names/,
+  /only for live operations that edit no repository source/,
+  /If coop authors or rewrites SQL, DAX or model source or an object definition, anything beyond the user's own script text, use the quick lane above for a small source edit that meets its conditions, or use the full sequence/,
+  /run one named script, create or alter one live dev object from the user's own script text, or move up to three named tables between dev databases in one data move/,
+  /setup script for that same move .* all its effects serve that move/,
+  /Every data move, including one run by a named script, requires the request to name every table\. A move of four or more tables takes the full sequence/,
+  /Independent operations need the full sequence/,
+  /no client-facing, report or semantic-model change/,
+  /delete must name the exact data to delete in the user's request/,
+  /Read the target first.*Inspect the script and its effects before running it/,
+  /`sql_impact` before a live object change and `data_doc` lineage when built docs exist/,
+  /Before taking the shortcut for a live object change, verify that the default connection used by `sql_impact` reaches the intended dev object's database/,
+  /If the tool cannot address that database or the match is uncertain, use the full sequence before any write/,
+  /read both sides and establish the expected row-count change for each table/,
+  /Skip the separate PLAN approval turn and the step 7 rule-by-rule self-check/,
+  /With SQL source control on, a live object change is a source edit, also when a named script makes it: use the quick lane when its conditions hold, or the full sequence/,
+  /A run that stays in this lane changes no SQL, DAX or model file, so there is no `standards_check` request to skip/,
+  /Keep secrets out and use the usual governed write path with every required approval/,
+  /Keep the configured task log/,
+  /summary of what ran, what changed and anything not checked/,
+  /compare the actual counts or before\/after numbers with the expected change for each table/,
+]) assert.match(dev, requirement);
+
+assert.ok(dev.includes("“Move” alone does not authorize deleting source rows."));
+assert.doesNotMatch(dev, /If coop creates or changes/, "running the user's own script text is not excluded as an authored change");
+assert.doesNotMatch(dev, /shares its server, database or item ID/, "a shared server alone does not make dev and test the same target");
+assert.match(dev, /For an eligible move, coop may compose and run a transient `INSERT \.\.\. SELECT` and before\/after count queries for each table/, "copying two named tables between labelled dev databases needs no prewritten copy or count queries");
+assert.ok(dev.includes("Check the whole request against these conditions before the first write."));
+const exits = dev.split("**Exits.**")[1] || "";
+assert.match(exits, /^ Stop and use the full sequence/);
+for (const reason of [
+  "production, test or an unlabelled target", "any drop, rename or truncate (even when explicitly requested)",
+  "an unspecified delete", "wider scope", "a surprise such as an error or unexpected row count",
+]) assert.ok(exits.includes(reason), `the dev lane stops for ${reason}`);
+assert.match(exits, /before executing any statement/);
+assert.match(exits, /report what completed before planning the remainder/);
+
+const full = flat(skill.split("## The default sequence")[1].split("## Slice by default")[0]);
+const planStep = full.split("4. **Plan the first slice + get approval.**")[1].split("5. **Back up.**")[0];
+assert.match(planStep, /Skip this step for a live-only operation that meets every dev-lane condition/);
+assert.match(planStep, /Outside the quick lane, write a short PLAN even for one edit\. \*\*Do not edit anything until the user approves the slice or plan\*\* \(the quick lane and a qualifying dev-lane operation are the only exceptions\)/);
+assert.doesNotMatch(planStep, /one file edit|file-edit exception/, "the plan rule covers a live edit as well as a file edit");
+for (const [i, title] of [
+  "Read context.", "Locate + scope.", "Read the target + lineage.", "Plan the first slice + get approval.",
+  "Back up.", "Smallest safe edit.", "Self-check.", "Diff + summarize.", "Document.", "Log.", "Commit policy.",
+].entries()) assert.ok(full.includes(`${i + 1}. **${title}**`), `full workflow keeps ${title}`);
+assert.match(full, /Do not edit anything until the user approves the slice or plan/);
+assert.match(full, /Then call `standards_check` once with the files you changed/);
+const quick = flat(skill.split("## Quick lane (small tasks)")[1].split("## Dev lane")[0]);
+assert.match(quick, /the step 7 self-check and `standards_check`/);
+assert.match(quick, /nothing dropped, renamed or retyped that another object uses/);
+assert.match(quick, /no new object; not production; no destructive statement/);
+
+const ask = flat(skill.split("## When to ask")[1]?.split("## Before you start")[0] || "");
+for (const rule of [
+  "project file, repo and conversation before asking", "stated or obvious default",
+  "record the assumption in the final summary", "conflict with the contract or guardrails",
+  "ambiguity that changes behavior or safety", "owner decision about production, credentials, client data, a new tool or permission",
+  "When a required fact has no stated or obvious default, ask once, in one message",
+  "Never ask “should I proceed?”", "Honor required plan, write and validation approvals",
+]) assert.ok(ask.includes(rule), `When to ask covers ${rule}`);
+
+assert.ok(ask.includes("Never ask “should I proceed?” after the user names the work."));
+
+const loadPrompt = (name) => flat(readFileSync(join(ROOT, "prompts", `${name}.md`), "utf8"));
+for (const name of ["new-fact", "new-dimension", "new-load", "dax-measure", "model-table", "clean-model", "clean-unused",
+                    "annotate", "spec-first", "fabric-architecture-review", "runbook"]) {
+  assert.match(loadPrompt(name), /“When to ask” rule/, `/${name} uses the common question rule`);
+}
+assert.match(loadPrompt("annotate"), /present a PLAN of the edits and get approval before writing\. This includes a one-line annotation on a test-scoped file/);
+assert.doesNotMatch(loadPrompt("annotate"), /without asking again/, "/annotate carries no shortcut around plan approval");
+assert.match(loadPrompt("fabric-architecture-review"), /report its environment/);
+assert.ok(loadPrompt("clean-unused").includes("Use only a contract-labelled dev target."));
+const runbook = loadPrompt("runbook");
+assert.match(runbook, /Load the `coop-workflow` skill and follow its “When to ask” rule/);
+assert.match(runbook, /Always show the runbook title and list each step with its marker and targets\. If the user named the work and the entire runbook fits the dev lane, start the first step\. Otherwise wait for the user's go before the first step/);
+assert.match(loadPrompt("spec-first"), /Record obvious defaults in the spec and final summary/);
+assert.match(loadPrompt("blindspots"), /Use the hypothesis I already gave/);
+assert.match(loadPrompt("share-learning"), /repository the user explicitly selected for this note/);
+for (const name of ["power-bi-report-authoring", "power-bi-report-review", "tabular-editor-bpa"]) {
+  const body = flat(readFileSync(join(ROOT, "skills", name, "SKILL.md"), "utf8"));
+  assert.match(body, /“When to ask” rule/, `${name} follows the common question rule`);
+  assert.doesNotMatch(body, /Before reviewing, clarify with the user/);
+}
+
+const toolsSource = readFileSync(join(ROOT, "extensions/coop-tools/index.ts"), "utf8");
+assert.match(agentDocs[0][1], /Before presenting authored SQL,/);
+const shortcuts = toolsSource.slice(toolsSource.indexOf("export const TASK_GUIDES"), toolsSource.indexOf("export function shouldOpenFirstRunMenu"));
+const devMenuItem = shortcuts.split("Fix or edit an object on dev, with approval")[1].split('label:')[0];
+assert.ok(devMenuItem.includes("For authored SQL, DAX or model changes, use the quick lane if eligible or the full lane."), "the dev menu item routes authored changes through standards review");
+assert.ok(devMenuItem.includes("Honor every write approval."));
+assert.doesNotMatch(shortcuts, /ask me (?:the|what|which)|Ask whether it's/i);
+assert.match(shortcuts, /In the full lane use \/spec-first and \/slice-next with plan approval/);
+
+const overview = flat(readFileSync(join(ROOT, "README.md"), "utf8")).split("Small edits keep the quick lane")[1] || "";
+assert.match(overview, /live-only runs skip the PLAN approval turn and the rule-by-rule self-check/);
+assert.match(overview, /reports counts for data moves/);
+const devReleaseNote = flat(readFileSync(join(ROOT, "CHANGELOG.md"), "utf8").split("- On contract-labelled dev,")[1]?.split(/\n- |\n##/)[0] || "");
+for (const summary of [overview, devReleaseNote]) {
+  assert.match(summary, /edit no SQL, DAX or model file, so there is no `standards_check` request to skip/);
+  assert.match(summary, /With SQL source control on, a live object change is a source edit: it takes the quick lane when eligible or the full sequence/);
+  assert.match(summary, /Coop still appends the task log when required/);
+  assert.match(summary, /Write approvals are unchanged, including a session approval already given/);
+  assert.match(summary, /When coop authors or rewrites SQL, DAX or model source or an object definition, anything beyond the user's own script text, it takes the quick lane when eligible or the full sequence/);
+}
+assert.match(overview, /Production, test, unlabelled targets, a drop, rename or truncate, an unspecified delete, a client-facing or semantic-model change, wider scope or an unexpected result.*full checklist/);
+const sharedTargetNote = flat(readFileSync(join(ROOT, "CHANGELOG.md"), "utf8").split("## [0.46.3]")[0]);
+assert.match(sharedTargetNote, /outside the dev lane when a test or prod entry has the same server and database together, or the same item ID or lakehouse SQL endpoint ID/);
+assert.match(sharedTargetNote, /A different database on the same server is a different target\./);
 
 console.log("✓ workflow slice tests passed");

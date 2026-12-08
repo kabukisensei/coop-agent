@@ -11,7 +11,7 @@ Team knowledge may span several configured repositories (`~/.coop/config`,
 drafting anything:
 
 1. List the configured repositories for the user (label + local path).
-2. Ask the user WHICH repository this learning belongs to.
+2. Use the repository the user explicitly selected for this note. If they have yet to choose, ask WHICH repository this learning belongs to.
 3. Draft into the selected repository only. Never publish a note to a
    repository the user did not pick, and never pick one on the user's behalf.
 

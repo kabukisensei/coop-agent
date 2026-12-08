@@ -62,6 +62,71 @@ In the quick lane:
 The guardrails are the same in both lanes: data write rules, destructive and
 production approvals, and desk-only production approvals never change.
 
+## Dev lane (simple operations on dev)
+
+Use this lane only for live operations that edit no repository source. If coop
+authors or rewrites SQL, DAX or model source or an object definition, anything
+beyond the user's own script text, use the quick lane above for a small source
+edit that meets its conditions, or use the full sequence. Check the whole
+request against these conditions before the first write.
+
+- The project contract labels every target dev, including both databases in a
+  move and every target the script uses. A dev entry is outside the lane when
+  a test or prod entry has the same server and database together, or the same
+  item ID or SQL endpoint ID. A different database on the same server is a
+  different target. Compare primary and named entries as well: a lakehouse
+  `sql_endpoint_id` shared between dev and test or prod excludes the dev
+  target. A target you cannot resolve from the script text counts as
+  unlabelled. Check dynamic SQL, called procedure bodies, three-part names and
+  linked-server names.
+- The user asks to run one named script, create or alter one live dev object
+  from the user's own script text, or move up to three named tables between dev
+  databases in one data move. Every data move, including one run by a named
+  script, requires the request to name every table. A move of four or more
+  tables takes the full sequence. A named setup script for that same move
+  fits only if all its effects serve that move. Independent operations need the
+  full sequence.
+- The work has no client-facing, report or semantic-model change. A delete must
+  name the exact data to delete in the user's request. “Move” alone does not
+  authorize deleting source rows.
+
+Read the target first. Inspect the script and its effects before running it.
+Keep step 3's lineage and source-control rules, including `sql_impact` before
+a live object change and `data_doc` lineage when built docs exist. With SQL
+source control on, a live object change is a source edit, also when a named
+script makes it: use the quick lane when its conditions hold, or the full
+sequence. Before taking the shortcut for a live object change, verify that the
+default connection used by
+`sql_impact` reaches the intended dev object's database. If the tool cannot
+address that database or the match is uncertain, use the full sequence before
+any write. For a move, read both sides and establish the expected row-count change for each table.
+For an eligible move, coop may compose and run a transient `INSERT ... SELECT`
+and before/after count queries for each table.
+
+Skip the separate PLAN approval turn and the step 7 rule-by-rule self-check.
+A run that stays in this lane changes no SQL, DAX or model file, so there is no `standards_check` request to skip.
+Keep secrets out and use the usual governed write path with every required approval. Keep the configured task log.
+
+**Exits.** Stop and use the full sequence for production, test or an unlabelled
+target, any drop, rename or truncate (even when explicitly requested), an
+unspecified delete, wider scope or a surprise such as an error or unexpected
+row count. Inspect the script for these exits before executing any statement.
+If a step has already run, report what completed before planning the remainder.
+
+Finish with a short summary of what ran, what changed and anything not checked.
+For a move, compare the actual counts or before/after numbers with the expected
+change for each table.
+
+## When to ask
+
+Read the project file, repo and conversation before asking. Proceed on a stated
+or obvious default and record the assumption in the final summary. When a required
+fact has no stated or obvious default, ask once, in one message. Also ask for
+a conflict with the contract or guardrails, an ambiguity that changes behavior
+or safety, or an owner decision about production, credentials, client data, a
+new tool or permission. Never ask “should I proceed?” after the user names the
+work. Honor required plan, write and validation approvals in their usual places.
+
 ## Before you start
 
 Read the project contract `.coop/project.yml` (the team's committed file at the
@@ -115,12 +180,14 @@ partial, or connected project without requiring the user to edit YAML.
    missing or partial, use read-only dev/test live metadata/schema/code to fill
    gaps. Mark each fact's provenance (repo or live
    environment) and report drift. Use **Microsoft Learn** for current Microsoft docs.
-4. **Plan the first slice + get approval.** For multi-step work, write a short PLAN
+4. **Plan the first slice + get approval.** Skip this step for a live-only operation
+   that meets every dev-lane condition. For other multi-step work, write a short PLAN
    for the first vertical slice (what, why, failing check before, passing check after,
-   blast radius, rollback). Outside the quick lane, write a short PLAN even for
-   one edit. **Do not edit anything until the user approves the slice or plan**
-   (the quick lane above is the one exception). That approval
-   covers the complete stated slice; do not seek approval again at its internal steps.
+   blast radius, rollback). Outside the quick lane, write a short
+   PLAN even for one edit. **Do not edit anything until the user approves the slice
+   or plan** (the quick lane and a qualifying dev-lane operation are the only
+   exceptions). That approval covers the complete stated slice; do not seek
+   approval again at its internal steps.
 5. **Back up.** Copy every file you will change to this client's backups folder
    before you touch it: `COOP_BACKUP_DIR` (the launcher sets it to
    `%USERPROFILE%\.coop\backups\<repository>\`), keeping the file's path inside the
@@ -350,5 +417,4 @@ These sharpen the principles above; reach for them on non-trivial or multi-step 
 - **Use memory** (pi-hermes-memory) for durable facts, preferences, and
   corrections — never for secrets.
 
-When uncertain, **stop and ask.** Raising a tension for the group to resolve by
-consent beats acting without it.
+For unresolved decisions, use “When to ask” above.

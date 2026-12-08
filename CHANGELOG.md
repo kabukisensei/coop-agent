@@ -53,11 +53,48 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - An empty note or a comment after `note:` now leaves an Azure to Fabric pair usable.
 - After a stray line in the migration list, Coop resumes at the next aligned pair and reads the next top-level section; a line at column 0 that reads as `key:` ends the list. Files without the list keep their previous parsing behavior.
 
+### Changed (dev fast lane)
+- On contract-labelled dev, run a named script, create or alter one live object
+  from the user's own script text, or move up to three named tables between dev
+  databases. A named script that moves tables has the same limit of three
+  explicitly named tables. These live-only operations skip the PLAN approval turn and the
+  standards self-check. They edit no SQL, DAX or model file, so there is no
+  `standards_check` request to skip. With SQL source control on, a live object
+  change is a source edit: it takes the quick lane when eligible or the full
+  sequence. Coop still appends the task log when required.
+  It can write the copy and count queries for a qualifying move. A live object
+  change uses the shortcut only after an impact check on that object's database.
+  When coop authors
+  or rewrites SQL, DAX or model source or an object definition, anything beyond
+  the user's own script text, it takes the quick lane when eligible or the full
+  sequence. Write approvals are unchanged, including a
+  session approval already given. Moves report counts. Any drop, rename, truncate,
+  wider scope or unexpected result returns to the full checklist.
+- Workflow prompts use answers already in the conversation, project or repo.
+  Coop records obvious defaults in its summary and asks about conflicts,
+  material ambiguity and decisions that need the owner. When required facts
+  have no stated or obvious default, coop asks for them together in one message.
+- `/spec-first` asks once about an open audience, scope or finish line and identifies assumptions as its own.
+- A dev target is outside the dev lane when a test or prod entry has the same
+  server and database together, or the same item ID or lakehouse SQL endpoint ID,
+  including when a named target shares the primary target's endpoint. A
+  different database on the same server is a different target.
+  A script target that cannot be resolved from its text takes the full sequence.
+- `/runbook` shows every step and target up front. It waits for the initial go-ahead outside the dev lane.
+- The Start menu guide now explains how coop uses the details already provided
+  and when it takes a dev edit through `/spec-first` and `/slice-next`.
+- Small edits keep the quick lane’s existing dependency check for drops, renames and retypes.
+
 ### Changed (launch and update churn)
 - Developer checkouts reuse the release they just found when checking for an update at launch.
 - Each account sees the update-ready notice, the installed release link and the developer checkout reminder once each per version. If two machine release notices are due together, Coop shows the waiting release first and keeps the installed link for a later launch.
 - The installed release line ends at the link. Coop has dropped the sentence “Your client's sessions and settings are unchanged.”
 - The window’s set-up card gives the exact command for an Azure warning from the first failed check, not only on a repeat: the tenant sign-in command, the token command after a timeout or other token error, or `coop onboard --config-only` for an invalid tenant ID. For these warnings it replaces the general “missing or expired” line and the plain `az login`.
+
+### Fixed
+- Workflow checks now catch a missing quick-or-full instruction for authored changes in the Start menu’s dev edit guide.
+- Workflow checks now catch missing instructions about source-row deletion, checking the whole request,
+  Start-menu write approvals, dev-only cleanup and when coop can proceed on a named task.
 
 ### Fixed (launch and update churn)
 - Coop announces an installation only after a recorded older release. A waiting release still appears when Coop cannot read the account’s version history.
