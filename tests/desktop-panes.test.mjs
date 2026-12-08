@@ -1064,6 +1064,15 @@ await check("docs pane: the live dev database buttons follow the project file an
     writeFileSync(join(cwd, "live", name, ".coop-data-doc-snapshot.json"), body);
   }
   mkdirSync(join(cwd, "live", "empty"), { recursive: true });
+  // #653: none of those is a read of the configured database yet. A manifest that
+  // does not say which server and database it was read from matches nothing, and a
+  // folder no configured source uses (dev_lake so far) is never looked at.
+  assert.equal(docs.docsLocation(cwd, env).snapshotAt, "");
+  // Both sources in the config, each manifest naming the database its source names.
+  writeFileSync(join(cwd, "coop-data-doc.yml"), 'project_name: "x"\nrepos:\n  sql:\n    path: "./live/dev"\n  sql_lake:\n    path: "./live/dev_lake"\nlive_sources:\n  "dev":\n    server: "h"\n    database: "d"\n    repo: "sql"\n    environment: "dev"\n  "dev_lake":\n    server: "h"\n    database: "lake"\n    repo: "sql_lake"\n    environment: "dev"\n');
+  for (const [name, database, taken] of [["dev", "d", "2026-11-20T06:00:00Z"], ["dev_lake", "lake", "2026-11-12T06:00:00Z"]]) {
+    writeFileSync(join(cwd, "live", name, ".coop-data-doc-snapshot.json"), JSON.stringify({ source: name, server: "h", database, taken_at: taken, files: [] }));
+  }
   const before = liveKey(where);
   where = docs.docsLocation(cwd, env);
   assert.equal(where.snapshotAt, "2026-11-12T06:00:00Z");
@@ -1075,6 +1084,111 @@ await check("docs pane: the live dev database buttons follow the project file an
   assert.equal(readAgo("2026-11-25T06:00:00Z", now), "today", "a clock a little ahead is not a negative age");
   assert.equal(readAgo("", now), "");
   assert.equal(readAgo("soon", now), "");
+});
+
+// #653: a read counts only for the database the config names now. What the three
+// checks below share: the config and the manifest as coop-data-doc writes them,
+// and the chip the pane shows (pane-docs.mjs renderTop) on 2026-12-07.
+const liveDocs = {
+  env: { ...process.env, COOP_PROJECT_YML: "" },
+  MANIFEST: ".coop-data-doc-snapshot.json",
+  host: "contoso-dev.database.windows.net",
+  // The config coop-data-doc writes: repos by key, live sources by name.
+  config: (sources) => 'project_name: "x"\nrepos:\n'
+    + sources.map((s) => `  ${JSON.stringify(s.repo)}:\n    path: ${JSON.stringify(s.path)}\n    include: ["**/*.sql"]\n`).join("")
+    + "live_sources:\n"
+    + sources.map((s) => `  ${JSON.stringify(s.name)}:\n    server: ${JSON.stringify(s.server)}\n    database: ${JSON.stringify(s.database)}\n    repo: ${JSON.stringify(s.repo)}\n    environment: "dev"\n`).join("")
+    + 'output:\n  dir: "./data-docs"\n',
+  // The manifest coop-data-doc writes after a read (live.py write_snapshot).
+  read: (folder, server, database, takenAt) => {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, ".coop-data-doc-snapshot.json"), JSON.stringify({ version: 1, source: "dev", server, database, environment: "dev", taken_at: takenAt, files: [] }));
+  },
+  chip: (where) => (readAgo(where.snapshotAt, Date.parse("2026-12-07T12:00:00Z")) ? `read from dev ${readAgo(where.snapshotAt, Date.parse("2026-12-07T12:00:00Z"))}` : "dev not read yet"),
+};
+
+await check("docs pane: a source pointed at another database does not show the old database's read (#653)", () => {
+  const { env, host, config, read, chip } = liveDocs;
+  // A source pointed at another database, with only the previous database's
+  // snapshot in its folder: that date is not a read of the new one.
+  const cwd = join(temp, "docs-repointed");
+  mkdirSync(cwd, { recursive: true });
+  read(join(cwd, "live", "dev"), host, "OldDW", "2026-12-06T06:00:00Z");
+  writeFileSync(join(cwd, "coop-data-doc.yml"), config([{ name: "dev", repo: "sql", path: "./live/dev", server: host, database: "OldDW" }]));
+  let where = docs.docsLocation(cwd, env);
+  assert.equal(where.snapshotAt, "2026-12-06T06:00:00Z");
+  assert.equal(chip(where), "read from dev yesterday");
+  const before = liveKey(where);
+  writeFileSync(join(cwd, "coop-data-doc.yml"), config([{ name: "dev", repo: "sql", path: "./live/dev", server: host, database: "NewDW" }]));
+  where = docs.docsLocation(cwd, env);
+  assert.deepEqual([where.live, where.snapshotAt], [true, ""], "the old database's read is not the new one's");
+  assert.equal(chip(where), "dev not read yet");
+  assert.notEqual(liveKey(where), before, "repointing changes what the pane is waiting on");
+  assert.deepEqual(liveActions(where, true), { setUp: false, refresh: true }, "the refresh is still offered");
+  // The same database name on another server is another database too.
+  writeFileSync(join(cwd, "coop-data-doc.yml"), config([{ name: "dev", repo: "sql", path: "./live/dev", server: "other-dev.database.windows.net", database: "OldDW" }]));
+  assert.equal(docs.docsLocation(cwd, env).snapshotAt, "");
+  // Once the new database is read, its date shows; names compare trimmed, in any case.
+  writeFileSync(join(cwd, "coop-data-doc.yml"), config([{ name: "dev", repo: "sql", path: "./live/dev", server: host, database: "NewDW" }]));
+  read(join(cwd, "live", "dev"), ` ${host.toUpperCase()} `, "newdw", "2026-12-07T06:00:00Z");
+  where = docs.docsLocation(cwd, env);
+  assert.equal(where.snapshotAt, "2026-12-07T06:00:00Z");
+  assert.equal(chip(where), "read from dev today");
+});
+
+await check("docs pane: a read in a snapshot folder outside live/ is found where the config says it is (#653)", () => {
+  const { env, host, config, read, chip } = liveDocs;
+  // A snapshot repo outside live/ (a folder the person chose), relative or absolute.
+  const cwd = join(temp, "docs-custom-repo");
+  mkdirSync(cwd, { recursive: true });
+  read(join(cwd, "snapshots", "contoso dev"), host, "ContosoDW", "2026-12-01T06:00:00Z");
+  writeFileSync(join(cwd, "coop-data-doc.yml"), config([{ name: "dev", repo: "warehouse", path: "./snapshots/contoso dev", server: host, database: "ContosoDW" }]));
+  let where = docs.docsLocation(cwd, env);
+  assert.equal(where.snapshotAt, "2026-12-01T06:00:00Z");
+  assert.equal(chip(where), "read from dev 6 days ago");
+  const elsewhere = join(temp, "docs-custom-elsewhere", "dev-copy");
+  read(elsewhere, host, "ContosoDW", "2026-12-03T06:00:00Z");
+  writeFileSync(join(cwd, "coop-data-doc.yml"), config([{ name: "dev", repo: "warehouse", path: elsewhere, server: host, database: "ContosoDW" }]));
+  assert.equal(docs.docsLocation(cwd, env).snapshotAt, "2026-12-03T06:00:00Z");
+  // A hand-written config (bare keys, 4 spaces, CRLF) reads the same.
+  writeFileSync(join(cwd, "coop-data-doc.yml"), `repos:\r\n    warehouse:\r\n        path: ./snapshots/contoso dev\r\nlive_sources:\r\n    dev:\r\n        server: ${host}\r\n        database: ContosoDW\r\n        repo: warehouse\r\n`);
+  assert.equal(docs.docsLocation(cwd, env).snapshotAt, "2026-12-01T06:00:00Z");
+  // A source whose repo the config does not define has no read.
+  writeFileSync(join(cwd, "coop-data-doc.yml"), `repos:\n  sql:\n    path: "./sql"\nlive_sources:\n  dev:\n    server: ${host}\n    database: ContosoDW\n    repo: warehouse\n`);
+  assert.deepEqual([docs.docsLocation(cwd, env).live, docs.docsLocation(cwd, env).snapshotAt], [true, ""]);
+});
+
+await check("docs pane: one source's read does not speak for the sources that were not read (#653)", () => {
+  const { env, host, config, read, chip, MANIFEST } = liveDocs;
+  // Several sources and only one read.
+  const cwd = join(temp, "docs-one-of-three");
+  mkdirSync(cwd, { recursive: true });
+  const sources = [
+    { name: "dev", repo: "sql", path: "./live/dev", server: host, database: "ContosoDW" },
+    { name: "dev_lake", repo: "sql_lake", path: "./live/dev_lake", server: host, database: "ContosoLake" },
+    { name: "dev_stage", repo: "sql_stage", path: "./live/dev_stage", server: host, database: "ContosoStage" },
+  ];
+  writeFileSync(join(cwd, "coop-data-doc.yml"), config(sources));
+  read(join(cwd, "live", "dev"), host, "ContosoDW", "2026-12-06T06:00:00Z");
+  let where = docs.docsLocation(cwd, env);
+  assert.deepEqual([where.live, where.snapshotAt], [true, ""], "two sources were never read");
+  assert.equal(chip(where), "dev not read yet");
+  // A second source holding only another database's snapshot, a third whose
+  // manifest is broken or has no date: still not a read of all of them.
+  read(join(cwd, "live", "dev_lake"), host, "SomeOtherLake", "2026-12-06T07:00:00Z");
+  mkdirSync(join(cwd, "live", "dev_stage"), { recursive: true });
+  writeFileSync(join(cwd, "live", "dev_stage", MANIFEST), "{not json");
+  assert.equal(docs.docsLocation(cwd, env).snapshotAt, "");
+  read(join(cwd, "live", "dev_lake"), host, "ContosoLake", "2026-12-04T06:00:00Z");
+  read(join(cwd, "live", "dev_stage"), host, "ContosoStage", "soon");
+  assert.equal(docs.docsLocation(cwd, env).snapshotAt, "");
+  // Every configured source read: the oldest read is the date. A snapshot
+  // folder no configured source uses changes nothing.
+  read(join(cwd, "live", "dev_stage"), host, "ContosoStage", "2026-12-05T06:00:00Z");
+  read(join(cwd, "live", "retired"), host, "RetiredDW", "2026-11-01T06:00:00Z");
+  where = docs.docsLocation(cwd, env);
+  assert.equal(where.snapshotAt, "2026-12-04T06:00:00Z");
+  assert.equal(chip(where), "read from dev 3 days ago");
 });
 
 await check("docs pane: which links the pane opens itself", () => {
