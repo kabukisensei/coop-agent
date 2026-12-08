@@ -52,6 +52,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - Migration notes are quoted in the launch context. Coop removes invisible formatting controls and identifies names and notes as project labels.
 - An empty note or a comment after `note:` now leaves an Azure to Fabric pair usable.
 - After a stray line in the migration list, Coop resumes at the next aligned pair and reads the next top-level section; a line at column 0 that reads as `key:` ends the list. Files without the list keep their previous parsing behavior.
+- **`coop uninstall` no longer reports success when something was left behind.** A
+  folder it could not remove (a coop or Pi session still open) or a tool whose
+  npm or pipx uninstall failed got a warning, then "uninstall complete" and exit
+  0, so an offboarding script read a half-removed coop as removed. Every step
+  still runs; the summary now says "uninstall incomplete", names each leftover
+  and exits 1. A component that is already gone, or a tool kept by
+  `--keep-tools`, is not a failure (#652).
 
 ## [0.46.3] — 2026-12-05
 
