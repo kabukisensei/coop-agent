@@ -569,8 +569,10 @@ the Fabric and Power BI tokens for the client tenant: the project's
 `fabric.tenant_id`, else `~/.coop/config` `azure.tenant_id`. In an interactive console
 an authentication failure opens `az login --tenant <id> --allow-no-subscriptions`
 once, with no question and a 5-minute limit. Any failure prints one line with the
-exact command, and the launch continues. A success is cached for 30 minutes. `coop
-doctor` has a matching **Azure sign-in** row (signed in to tenant X / not signed in,
+exact command, and the launch continues. A success is cached for 30 minutes.
+After a failure, reopening within ten minutes repeats the remedy for the last failure and skips a
+repeat check while the sign-in context and watched Azure CLI files are unchanged.
+Run `coop onboard` to clear the failure and retry. `coop doctor` has a matching **Azure sign-in** row (signed in to tenant X / not signed in,
 with the command / no client tenant configured). The row only probes: doctor never
 signs in. `COOP_SKIP_AZ=1` skips both. Details: [Onboarding](https://coop.aaron-jennings.cloud/docs/onboarding.html#azure-sign-in-at-launch).
 
@@ -1296,9 +1298,9 @@ queries and no prompts. `--edge` is the only latest/upstream mode. Use `--check`
 but does not enumerate managed Pi extensions or the injected `fabric-cicd` library.
 
 **One update voice.** Coop suppresses Pi's self-update notice so a component cannot
-drift away from the tested fleet. The daily **coop-agent is N commit(s) behind release vX.Y.Z** notice
-remains: it is the safe prompt to run `coop update`, which advances the whole manifest
-together. It appears only when a newer release is waiting. Maintainers debugging an
+drift away from the tested fleet. Developer checkouts check for a new release at most daily. Each account sees
+**coop-agent is N commit(s) behind release vX.Y.Z** once per newer release.
+Run `coop update` to advance the whole manifest together. Maintainers debugging an
 upstream release can temporarily restore Pi's notice with
 `COOP_SHOW_UPSTREAM_UPDATE_NOTICES=1`. A launch runs the pinned Pi only: when the
 `pi` on PATH is another version (a hand `pi update` or `npm install -g`), coop
