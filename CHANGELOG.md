@@ -6,6 +6,54 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
+- Maintainers can rebuild the schema compare launch fixture with the command named in `tests/project-config-capture.mjs`. The fixture records where its pinned prompt hashes came from.
+- The tool contract now says that `[]`, `~`, `null` or a bare `platform_equivalents:` key is an empty migration list, which doctor reports as `no entries yet` without a warning. The one warning is for an unsupported list or scalar value, such as `[warehouse]` or `yes`.
+- The tool contract now says what happens when the migration list starts with a line that is not an entry, such as a `pairs:` key above the entries: that line gets one doctor warning and the entries after it are read.
+- The project guide explains what answering No does to an existing Schema Manager block. The tool contract documents line-ending normalization and the exact migration name and placeholder rules.
+- The example project file shows working dev and prod entries for both a reporting database and a Lakehouse SQL endpoint, using made-up values.
+- The target table and setup help now say which environment names SQL source control accepts.
+- Schema compare and runbook receive migration guidance only when the project has a usable pair. Projects without a list get the same command text as before this change.
+- Projects without Azure to Fabric pairs receive the same launch context as before this change.
+- Add `platform_equivalents` to a project file to pair an Azure SQL target with its Fabric workspace and item. Coop names the pair during migration work, and `coop doctor` warns about unusable entries.
+- **SQL targets explained in plain words.** The project file has two kinds of
+  SQL target, and it was not clear what the difference was. `sql_targets.dev`,
+  `test` and `prod` are the client's main database in each environment. A named
+  set (`sql_targets.named.<set>`) is an extra database beside the main one, such
+  as a reporting database or a Lakehouse SQL endpoint, and you name it as
+  `<env>@<set>` (for example `dev@reporting`). The README has a new "Targets at a
+  glance" section with a worked example, the example project file says the same
+  next to the keys, `/setup-project` and the Project pane print it where they
+  ask about SQL targets, and `coop doctor` ends each ready named-set row with the
+  name to use. No key was renamed and nothing resolves differently.
+- **The Data Warehouse Manager section is easier to find.** In the project file
+  it is the Schema Manager, the `warehouse_manager` block, and it was not clear
+  whether it only applied to Azure SQL. It is a section of its own and does not
+  depend on the SQL target kind: an Azure SQL client and a Fabric client both
+  answer it, and its own `platform` setting says where its pipelines run (Fabric
+  pipelines or Azure Data Factory). The example project file, the README,
+  the `/setup-project` question and the Project pane now say so. Nothing about
+  the section itself changed.
+
+### Fixed
+- A project file with `platform_equivalents: []` left above its migration entries no longer loses the sections that follow. Before, the reader behind `sql_targets` stopped at the first leftover entry, so `coop doctor` and SQL work treated a fully configured project as having no SQL targets. The leftover entries are not read: remove `[]` to use them.
+- A migration list nested under another key, such as `pairs:`, now gets the same care as a plain one in the reader behind `sql_targets`. It stops at the first 20 entries, and an unquoted number thousands of digits long costs only its own entry. Before, one such number in the 21st nested entry made that reader drop all of the nested entries.
+- A migration list with an unquoted number thousands of digits long in one of its entries no longer makes every SQL target in the project file disappear. Only that entry is left unread. The reader behind `sql_targets` now stops at the first 20 migration entries, as doctor and the launch note do, so a bad value in a later entry is never read at all.
+- Running `tests/project-config-clarity.test.mjs --only <name>` with a name that matches no test now fails and names the selector. It used to print `0 test(s) passed` and exit 0, so a typo looked like a pass.
+- Rebuilding the schema compare launch fixture by hand no longer overwrites the standards status file that `COOP_STANDARDS_STATE` names in the maintainer's shell.
+- Running `tests/project-config-clarity.test.mjs` by hand no longer overwrites that status file either. The test file now clears the variable itself and no longer relies on `tests/run.sh` to do it.
+- A stray line in the migration list whose colon sits in a comment, in quotes or in brackets, such as `stray # detail: here`, no longer ends the list for doctor and the launch note. The pairs after it are read, as the other project readers read them.
+- A stray quoted line in the migration list with an escaped quote before its colon, such as `'it''s: detail'` or `"it\"s: detail"`, no longer ends the list. The pairs after it are read, and so are the project sections that follow the list.
+- A top-level section whose name contains a space, such as `my notes:`, now ends the migration list for doctor and the launch note, as it does for the other project readers. Its own list items are no longer read as migration pairs.
+- Coop stops reading migration entries after the first 20. Doctor reports the limit once when more entries follow.
+- Doctor now flags a migration pair whose SQL target kind uses the wrong case, such as `AZURE_SQL`.
+- The migration note identifies the Azure side by its target and kind, omits the database label, and replaces C1 control characters in labels and notes with spaces.
+- Migration pairs accept names such as “Todo Items”. Doctor asks you to quote a numeric name so YAML reads it as text.
+- Doctor shortens long migration target and kind values and tells you when a configured SQL target needs a valid kind.
+- Migration notes are quoted in the launch context. Coop removes invisible formatting controls and identifies names and notes as project labels.
+- An empty note or a comment after `note:` now leaves an Azure to Fabric pair usable.
+- After a stray line in the migration list, Coop resumes at the next aligned pair and reads the next top-level section; a line at column 0 that reads as `key:` ends the list. Files without the list keep their previous parsing behavior.
+
+### Changed (prod schedule toggle)
 - The workflow links to Microsoft’s PATCH endpoint, required `enabled` and `configuration` fields, optional `executionData`, and past-start warning. The schedule owner is its creator or last modifier, even when someone takes over the pipeline. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule) · [Job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
 - Regression tests now check that recreation requires acceptance of a new schedule ID and owner, and that an uncertain create result is reconciled before a retry.
 - Deployment runbooks can pause a fixed Fabric pipeline schedule in place. Recreating a schedule requires separate approval and a complete copy of its settings.
@@ -16,7 +64,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - The baseline is saved in the client's backups folder and read again at restore and verification. If restoration cannot be verified, the summary opens with “Schedule restoration unverified” and gives the last observation and the failed check.
 - Delete/recreate requires confirmation that this schedule cannot be updated in place, then separate authorization from the committed runbook or the operator. An invalid request body must be corrected first.
 
-### Fixed
+### Fixed (prod schedule toggle)
 - After confirming the pause, the runbook rechecks active pipeline runs and asks whether to deploy if another schedule could fire during the work.
 - Before a production schedule write, a changed or uncertain session-start contract sends the command to the operator or requires a fresh session.
 - For production schedule writes, `/runbook` checks the workspace ID against the session's project contract. An unlabelled ID or missing unlock sends the exact command to the operator.

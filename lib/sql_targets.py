@@ -413,7 +413,8 @@ def doctor_lines(targets: SqlTargets) -> list[tuple[str, str, str]]:
                 continue
             if target.state == "ready":
                 where = target.server or f"{target.workspace_id}/{target.item_id}"
-                rows.append(("ok", f"sql_targets.named.{name}.{env}: {target.label} {where} / {target.database}", ""))
+                # A named set is reached only by its name: say the name to use.
+                rows.append(("ok", f"sql_targets.named.{name}.{env}: {target.label} {where} / {target.database} (named set: use it as {env}@{name})", ""))
             elif target.state == "unconfigured":
                 rows.append(("warn", f"sql_targets.named.{name}.{env}: {target.reason}", "complete the entry in .coop/project.yml"))
     return rows

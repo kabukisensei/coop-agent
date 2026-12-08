@@ -106,8 +106,10 @@ import {
   SQL_TARGET_DISCOVERED_KINDS,
   SQL_TARGET_KINDS,
   SQL_TARGET_OTHER_ENVIRONMENTS,
+  SQL_TARGETS_HELP,
   TABLE_MAPPING_RULES,
   WAREHOUSE_MANAGER_ENVIRONMENTS,
+  WAREHOUSE_MANAGER_HELP,
   WAREHOUSE_MANAGER_PLATFORMS,
   applyProjectWizardSettings,
   badSchemaNames,
@@ -129,6 +131,7 @@ import {
   proposeContractRoot,
   siblingRepositoryEntries,
   parseProjectWizardSettings,
+  platformEquivalentsNote as contractPlatformEquivalentsNote,
   projectFileGapsNote,
   projectSqlEndpointType,
   projectYamlScalar,
@@ -2243,6 +2246,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
   // SQL connection target for the dev environment (sql_targets:, SQ1). Enter keeps
   // the proposal; blank means no sql_targets block (today's fabric:-only contract).
   if (want("sql")) {
+  notify(ctx, `SQL targets: ${SQL_TARGETS_HELP.environments}`, "info");
   const kindDefault = settings.sqlTargetKind || proposedSqlTargetKind(platform, settings.fabricEnabled);
   const kind = await askChoice(ctx, "Dev SQL target: what kind of database does coop read and write in dev?", `Dev SQL target kind (${SQL_TARGET_KINDS.join(", ")}; blank = none)`,
     [["fabric_warehouse", "Fabric Warehouse"], ["fabric_lakehouse", "Fabric Lakehouse"], ["fabric_sql_database", "Fabric SQL database"], ["azure_sql", "Azure SQL"], ["synapse_serverless", "Synapse serverless"], ["", "None"]], kindDefault);
@@ -2316,6 +2320,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
     }
     // Named target sets (a second engine beside the main one) are edited in the
     // coop window's Project pane or the file: the terminal wizard keeps them as they are.
+    notify(ctx, `${SQL_TARGETS_HELP.named} This wizard keeps the file's named sets as they are: add or edit one in the coop window's Project pane or under sql_targets.named in the file.`, "info");
   }
   }
 
@@ -2334,7 +2339,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
   // a No leaves an existing block exactly as the file has it.
   const wm = settings as Record<string, unknown>;
   const hadBlock = Boolean(settings.warehouseManagerEnabled);
-  if (want("manager")) settings.warehouseManagerEnabled = await askConfirm(ctx, "Schema Manager", `Does this client add source columns to Silver through a Schema Manager (generated Bronze views, one pipeline that regenerates a Silver table and one that reloads it)? The add-silver-columns skill reads these answers.${hadBlock ? " The file already has a warehouse_manager block: Yes edits it, No leaves it as it is." : " Blanks are fine: coop discovers what it can read-only and asks before any write."}`);
+  if (want("manager")) settings.warehouseManagerEnabled = await askConfirm(ctx, "Schema Manager", `Does this client add source columns to Silver through a Schema Manager (generated Bronze views, one pipeline that regenerates a Silver table and one that reloads it)? The add-silver-columns skill reads these answers. ${WAREHOUSE_MANAGER_HELP}${hadBlock ? " The file already has a warehouse_manager block: Yes edits it, No leaves it as it is." : " Blanks are fine: coop discovers what it can read-only and asks before any write."}`);
   if (want("manager") && settings.warehouseManagerEnabled) {
     const platform = await askChoice(ctx, "Schema Manager: where do its pipelines run?", `Schema Manager platform: ${WAREHOUSE_MANAGER_PLATFORMS.join(" (Fabric pipelines) or ")} (Azure Data Factory)`,
       [["fabric", "Fabric pipelines"], ["adf", "Azure Data Factory"]], settings.warehouseManagerPlatform || "fabric");
@@ -2747,6 +2752,20 @@ export function sqlTargetsNote(cwd: string): { contractPath: string; content: st
     const contractPath = findProjectYml(cwd);
     if (!contractPath) return null;
     const content = contractSqlTargetsNote(safeRead(contractPath));
+    return content ? { contractPath, content } : null;
+  } catch {
+    return null; // contract guidance must never break a turn
+  }
+}
+
+/** Once per contract, and only when the file has a `platform_equivalents` list
+ *  with a usable entry: the Azure to Fabric pairs, so "move this from here to
+ *  here" resolves through the file. Null otherwise: nothing is added to the turn. */
+export function platformEquivalentsNote(cwd: string): { contractPath: string; content: string } | null {
+  try {
+    const contractPath = findProjectYml(cwd);
+    if (!contractPath) return null;
+    const content = contractPlatformEquivalentsNote(safeRead(contractPath));
     return content ? { contractPath, content } : null;
   } catch {
     return null; // contract guidance must never break a turn
@@ -3844,6 +3863,7 @@ export default function coopTools(pi: ExtensionAPI) {
     announcedCwds.clear();
     announcedFabricTargets.clear();
     announcedSqlTargets.clear();
+    announcedPlatformEquivalents.clear();
     announcedCatalogSnapshots.clear();
     announcedProjectGaps.clear();
     // Docs built from the live dev database: refresh when over a week old (background).
@@ -3914,6 +3934,7 @@ export default function coopTools(pi: ExtensionAPI) {
   const announcedCwds = new Set<string>();
   const announcedFabricTargets = new Set<string>();
   const announcedSqlTargets = new Set<string>();
+  const announcedPlatformEquivalents = new Set<string>();
   // SQ8: the SQL object each in-flight edit or write is about (by toolCallId).
   const pendingSqlEdits = new Map<string, string>();
   const announcedCatalogSnapshots = new Set<string>();
@@ -4027,6 +4048,15 @@ export default function coopTools(pi: ExtensionAPI) {
         announcedSqlTargets.add(sqlTargets.contractPath);
         if (message) message.content = `${message.content}\n\n${sqlTargets.content}`;
         else message = { customType: "coop-sql-targets", display: false, content: sqlTargets.content, details: { contractPath: sqlTargets.contractPath } };
+      }
+
+      // Once per contract, only when the file lists them: the Azure to Fabric
+      // equivalents (platform_equivalents). A file without the list adds nothing.
+      const equivalents = platformEquivalentsNote(cwd);
+      if (equivalents && !announcedPlatformEquivalents.has(equivalents.contractPath)) {
+        announcedPlatformEquivalents.add(equivalents.contractPath);
+        if (message) message.content = `${message.content}\n\n${equivalents.content}`;
+        else message = { customType: "coop-platform-equivalents", display: false, content: equivalents.content, details: { contractPath: equivalents.contractPath } };
       }
 
       // Once per folder: the committed catalog snapshot (SQ9), so SQL work starts

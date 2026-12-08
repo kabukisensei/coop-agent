@@ -609,7 +609,7 @@ The tool accepts these optional fields:
 
 | Field | Values | Default |
 | --- | --- | --- |
-| `source` | `dev`, `test`, `prod` (or `<env>@<set>` for an environment of a `sql_targets.named` set, for example `dev@lakehouse`), `snapshot` (the committed catalog snapshot, read from its folder with no connection) or `repo[:<name>[/<subfolder>]]` | the contract's default dev/test entry |
+| `source` | `dev`, `test`, `prod` (or `<env>@<set>` for an environment of a `sql_targets.named` set, for example `dev@reporting`), `snapshot` (the committed catalog snapshot, read from its folder with no connection) or `repo[:<name>[/<subfolder>]]` | the contract's default dev/test entry |
 | `target` | `dev`, `test`, `prod`, `<env>@<set>` or `repo[:<name>[/<subfolder>]]` | `prod`, of the source's set when the source names one |
 | `schemas` | schema names: compare only these | the project file's `schemas`, else all |
 | `exclude` | schema names to leave out; added to the project file's list | the project file's `exclude_schemas` |
@@ -991,7 +991,16 @@ explicit approval — regardless of what the server is capable of.
 `.coop/project.yml` can name every SQL environment an engagement reaches and which
 one coop works on (master plan section 8 item 1, row SQ1). `lib/sql_targets.py`
 is the one reader (`doctor-lines`, `show`, `default`; `--project <yml>` or the
-nearest contract), dependency-free like the rest of `lib/`:
+nearest contract), dependency-free like the rest of `lib/`.
+
+In plain words (the README's "Targets at a glance" has the worked example):
+`sql_targets.dev`, `.test` and `.prod` are the client's **main database in each
+environment**, named `dev`, `test` and `prod`, and `default_environment` picks the
+one coop works on when nobody names one. `sql_targets.named.<set>` is an **extra,
+named group of databases** beside the main one (a second warehouse, a reporting
+database, a Lakehouse SQL endpoint) with its own `dev`, `test` and `prod` entries,
+named `<env>@<set>` and never the default. A client with one database per
+environment needs no named set.
 
 ```yaml
 sql_targets:
@@ -1039,7 +1048,9 @@ guardrails' resolved scope read this section; the managed `fabric-sqlendpoint`
 target below still comes from `fabric.default_sql_endpoint`.
 
 A second engine beside the main one is a **named set** (deployment call
-2026-10-23: the client's Lakehouse bronze views beside the Warehouse):
+2026-10-23: the client's Lakehouse bronze views beside the Warehouse). The
+example project file shows both `dev@reporting` for a reporting database and
+`dev@lakehouse` for a Lakehouse SQL endpoint:
 
 ```yaml
 sql_targets:
@@ -1053,7 +1064,8 @@ sql_targets:
 ```
 
 Each named entry follows the same kind, host and credential rules; `coop doctor`
-prints one row per named entry (`sql_targets.named.<set>.<env>`). A native tool
+prints one row per named entry (`sql_targets.named.<set>.<env>`; a ready row ends
+with the name to use, `(named set: use it as <env>@<set>)`). A native tool
 or `coop schema compare` names one as `<env>@<set>` (`dev@lakehouse`); the
 default never comes from a named set, and a named `prod` is production.
 
@@ -1066,6 +1078,75 @@ declares (`sql_targets` when `fabric.default_sql_endpoint` exists;
 doctor-lines`, one warning per gap) and once per folder in a hidden session note
 that tells coop to offer `/setup-project` when work one of them governs comes up.
 Nothing fills a gap in on its own.
+
+### Azure to Fabric equivalents (`platform_equivalents:` in the project contract)
+
+An optional top-level list for a client moving from Azure to Fabric: each entry
+pairs where something is on Azure today with the Fabric item it becomes, so that
+"move this from here to here" resolves through the file.
+
+```yaml
+platform_equivalents:
+  - name: warehouse
+    azure:
+      target: dev                 # a sql_targets entry: dev, test, prod or <env>@<set>
+      note: "contoso_dw on the Azure SQL dev server"
+    fabric:
+      workspace: "Contoso Dev"    # the workspace's display name
+      item: "Contoso_DW"
+      kind: warehouse             # warehouse | lakehouse | sql_database
+      note: "the dev Warehouse"
+```
+
+`lib/project-contract.mjs` is the one reader (`platformEquivalents`,
+`platformEquivalentsNote`, `platformEquivalentsDoctorLines`); nothing writes the
+list. When `/setup-project` or the Project pane saves another setting, the list
+keeps its contents. Saving normalizes CRLF line endings to LF. It is read
+**fail-soft**: an entry that breaks a rule below is left out with one doctor
+warning, the other entries still load, and nothing here stops a launch or a turn;
+a line at column 0 that reads as `key:` ends the list, even inside an entry (a
+colon in a comment, in quotes or inside `[...]` or `{...}` does not make it one).
+
+| Field | Rule |
+| --- | --- |
+| `name` | Required and unique regardless of case. Start with an ASCII letter or digit. Use up to 64 ASCII letters, digits, spaces, `_`, `.` or `-` in total. |
+| `azure.target` | Required: `dev`, `test`, `prod` or `<env>@<set>`. The entry must exist under `sql_targets` (with a known `kind`), and its kind must be an Azure one (`azure_sql` or `synapse_serverless`); a Fabric kind there is refused. |
+| `fabric.workspace`, `fabric.item` | Required display names, up to 128 characters. |
+| `fabric.kind` | Required: `warehouse`, `lakehouse` or `sql_database`. |
+| `azure.note`, `fabric.note` | Optional text of up to 160 characters. |
+| any of the above | A value starting with uppercase `TODO` at a word boundary is a placeholder (for example, `TODO: fill in`). Names such as `Todo Items` and `TODO_1` are usable. |
+
+The list itself must be a block list (`- name:` entries on their own lines).
+`[]`, `~`, `null` or the key with nothing after it is an empty list: doctor
+prints an `ok` row (`no entries yet`) and no warning. A value that is neither
+(a scalar such as `yes`, an inline `[warehouse]` or `{ name: x }`, or a mapping
+block with no `- name:` entry) is ignored with one warning. Entries left under
+a value on the key's line (`[]` not removed above them) are not read; the
+sections after them, `sql_targets` included, load as they do without the list. When
+other lines come before the first `- name:` entry (for example the list nested
+under a `pairs:` key), those lines get one warning and the entries after them are
+read. More than 20 entries: the first 20 are read. The Python reader of the
+project file (`lib/_yaml.py`, which `sql_targets` and `coop doctor` load through)
+keeps to the same 20 and decodes nothing past them. A value it cannot convert,
+such as an unquoted number thousands of digits long, leaves that one entry
+unread; `sql_targets` and every other section load as they do without the list.
+It reads a list nested under a key such as `pairs:` the same way, and counts the
+20 across every list under `platform_equivalents`.
+
+**What the model sees.** Only when the file has the key and at least one usable
+entry, the `coop-tools` `before_agent_start` hook adds one hidden note, once per
+contract per session, beside the SQL targets note (`customType:
+"coop-platform-equivalents"` when it is the only note): a heading, one line per
+pair (`- warehouse: Azure dev (Azure SQL Database) -> Fabric Warehouse
+"Contoso_DW" in workspace "Contoso Dev"`), followed by a reminder to identify the pair and use configured SQL targets. The list grants
+nothing. The note has its own cap of 4,000 UTF-8 bytes: pairs past it are counted
+in one closing line, not listed. Without the key, or with no usable entry, no note
+is built and the turn carries exactly what it carried before. The list is not a
+guardrail input: the guardrails' session snapshot never reads it.
+
+**Doctor.** `lib/project-gaps.mjs doctor-lines` (the Project contract section)
+prints one `ok` row naming the usable pairs and one warning per entry or shape it
+left out, each saying why. A file without the key gets no row.
 
 ### Managed Warehouse SQL endpoint MCP
 

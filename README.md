@@ -745,6 +745,81 @@ today's configured log. Ordinary read-only Q&A/status checks are excluded, and a
 user can explicitly opt out for a particular task. The flag authorizes the log
 append, not a commit or push.
 
+### Targets at a glance
+
+`sql_targets` in `.coop/project.yml` holds two kinds of entry. They answer two
+different questions:
+
+| Entry | What it is | How you name it |
+| --- | --- | --- |
+| `sql_targets.dev`, `sql_targets.test`, `sql_targets.prod` | The client's **main database in each environment**. `default_environment` (dev or test, never prod) is the one coop works on when nobody names one. | `dev`, `test`, `prod` |
+| `sql_targets.named.<set>` | An **extra, named group of databases** beside the main one, with its own `dev`, `test` and `prod` entries: a second warehouse, a reporting database, a Lakehouse SQL endpoint. Never the default. | `<env>@<set>`, for example `dev@reporting` |
+
+Which one to use: a client with one database per environment fills in `dev`,
+`test` and `prod` and stops. Add a named set only when the client has a second
+database coop should also read or compare.
+
+A worked example with made-up names. The main database is `ContosoDW`, and the
+client also has `ContosoReporting`:
+
+```yaml
+sql_targets:
+  default_environment: dev
+  dev:  { kind: azure_sql, server: contoso-dev.database.windows.net,  database: ContosoDW }
+  prod: { kind: azure_sql, server: contoso-prod.database.windows.net, database: ContosoDW }
+  named:
+    reporting:
+      dev:  { kind: azure_sql, server: contoso-dev.database.windows.net,  database: ContosoReporting }
+      prod: { kind: azure_sql, server: contoso-prod.database.windows.net, database: ContosoReporting }
+```
+
+| You say | coop uses |
+| --- | --- |
+| nothing, or `dev` | `ContosoDW` on the dev server |
+| `prod` | `ContosoDW` on the prod server |
+| `dev@reporting` | `ContosoReporting` on the dev server |
+| `prod@reporting` | `ContosoReporting` on the prod server |
+| SQL source control | Only the main `dev`, `test` and `prod` entries |
+
+`coop schema compare` on its own compares `dev` to `prod`; `coop schema compare
+--source dev@reporting` compares `dev@reporting` to `prod@reporting`. The comments
+in `.coop/project.example.yml` carry the same definitions next to the keys,
+`/setup-project` and the Project pane print them where they ask, and `coop doctor`
+prints one row per entry (a ready named-set row ends with the name to use). Kinds, host
+rules and the reader: `docs/tool-contract.md`, "SQL connection targets".
+
+### Azure to Fabric equivalents
+
+Use the optional `platform_equivalents` list to pair an Azure target with its
+destination in Fabric.
+
+```yaml
+platform_equivalents:
+  - name: warehouse
+    azure:
+      target: dev                       # a sql_targets entry: dev, test, prod or <env>@<set>
+      note: "contoso_dw on the Azure SQL dev server"
+    fabric:
+      workspace: "Contoso Dev"          # the workspace's display name
+      item: "Contoso_DW"                # the Warehouse, Lakehouse or SQL database name
+      kind: warehouse                   # warehouse | lakehouse | sql_database
+      note: "the dev Warehouse"
+```
+
+With this pair, “move the warehouse from here to here” means the Azure `dev`
+target and the `Contoso_DW` warehouse in the `Contoso Dev` workspace. Coop names
+the pair it uses. If several pairs fit, it asks which one you mean.
+
+Use an Azure SQL or Synapse serverless `sql_targets` entry on the Azure side.
+The Fabric side uses display names. To run a schema comparison against the
+Fabric item, configure its own SQL target as well. The list grants nothing.
+Existing target and approval rules still apply.
+
+Edit the list in the project file. The wizard and Project pane preserve it.
+`coop doctor` identifies unusable entries and loads the valid pairs. With the
+list omitted, the model receives the same launch context as before. See the
+[project contract reference](docs/tool-contract.md#azure-to-fabric-equivalents-platform_equivalents-in-the-project-contract).
+
 ### Change history: live SQL writes
 
 With Change history on, every live Warehouse SQL write coop runs (asked about or
@@ -986,6 +1061,16 @@ reloads it. It reads everything first, shows one plan for approval, then works o
 table at a time and verifies each one (columns, original column types, indexes, row
 counts against Bronze) before the next; it stops on any drift or failure and never
 runs parent pipelines or refreshes Gold objects and models.
+
+**Where is the Data Warehouse Manager in the project file?** It is this Schema
+Manager: the `warehouse_manager` block, a section of its own. It is not part of
+`sql_targets` and does not depend on the SQL target kind, so it is not "only for
+Azure SQL": `/setup-project` (the "Schema Manager" part) and the Project pane (the
+"Schema Manager" section) ask for it for every client, an Azure SQL client and a
+Fabric client alike, and the block's own `platform` field says where the pipelines
+run (`fabric` for Fabric pipelines, `adf` for Azure Data Factory). When creating a project, answer No to omit the block.
+When editing a project, answering No keeps any existing block. `coop doctor` has
+no row for the Schema Manager.
 
 The client's setup lives in the optional `warehouse_manager` block of
 `.coop/project.yml` (see `.coop/project.example.yml`): the Bronze database and view

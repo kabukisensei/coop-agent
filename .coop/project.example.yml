@@ -88,8 +88,19 @@ fabric:
     prod: "TODO: prod Warehouse / Lakehouse workspace"
 
 # --- SQL connection targets (master plan SQ1) ----------------------------------
-# One entry per environment; coop works on default_environment (dev or test,
-# never prod) unless a session is explicitly scoped and approved for another.
+# Targets at a glance (README.md, "Targets at a glance"):
+#   dev / test / prod   This client's MAIN database in each environment. coop
+#                       works on default_environment (dev or test, never prod)
+#                       unless a session is explicitly scoped and approved for
+#                       another; schema compare goes from it to prod.
+#   named.<set>         An EXTRA, named group of databases beside the main one,
+#                       with its own dev / test / prod entries: a second
+#                       warehouse, a reporting database, a Lakehouse SQL endpoint.
+#                       You reach one only by naming it, as <env>@<set>
+#                       (dev@reporting); it is never the default.
+# One database per environment: fill in dev / test / prod and stop. Add a named
+# set only when the client has a second database you also read or compare.
+# Moving from Azure SQL to Fabric: see platform_equivalents further down.
 # kind: fabric_warehouse | fabric_lakehouse | fabric_sql_database | azure_sql |
 #       synapse_serverless. The server host must match the kind (Azure SQL is
 #       *.database.windows.net); Fabric Warehouse / Lakehouse entries carry the
@@ -110,24 +121,38 @@ sql_targets:
     kind: azure_sql
     server: ""
     database: ""
-  # A second engine beside the main one (a Lakehouse SQL endpoint beside the
-  # Warehouse) is a named set with its own dev/test/prod entries; a side is then
-  # `<env>@<set>`, for example `coop schema compare --source dev@lakehouse
-  # --target prod@lakehouse`. The default never comes from a named set.
+  # A named set (optional): an extra database beside the main one, with its own
+  # dev/test/prod entries. Worked example: the main database is ContosoDW and the
+  # client also has ContosoReporting. Then `dev` is ContosoDW in dev,
+  # `dev@reporting` is ContosoReporting in dev, `prod@reporting` is
+  # ContosoReporting in prod, and `coop schema compare --source dev@reporting
+  # --target prod@reporting` compares the two reporting databases. A set of
+  # another kind follows that kind's fields. Below, dev@lakehouse and prod@lakehouse
+  # use the workspace, Lakehouse item and SQL endpoint IDs (all made up). The default
+  # never comes from a named set.
   # named:
+  #   reporting:
+  #     dev:
+  #       kind: azure_sql
+  #       server: "contoso-dev.database.windows.net"
+  #       database: "ContosoReporting"
+  #     prod:
+  #       kind: azure_sql
+  #       server: "contoso-prod.database.windows.net"
+  #       database: "ContosoReporting"
   #   lakehouse:
   #     dev:
   #       kind: fabric_lakehouse
-  #       workspace_id: ""
-  #       item_id: ""
-  #       sql_endpoint_id: ""
-  #       database: ""
+  #       workspace_id: "11111111-1111-1111-1111-111111111111"
+  #       item_id: "22222222-2222-2222-2222-222222222222"
+  #       sql_endpoint_id: "33333333-3333-3333-3333-333333333333"
+  #       database: "ContosoLakehouse"
   #     prod:
   #       kind: fabric_lakehouse
-  #       workspace_id: ""
-  #       item_id: ""
-  #       sql_endpoint_id: ""
-  #       database: ""
+  #       workspace_id: "44444444-4444-4444-4444-444444444444"
+  #       item_id: "55555555-5555-5555-5555-555555555555"
+  #       sql_endpoint_id: "66666666-6666-6666-6666-666666666666"
+  #       database: "ContosoLakehouse"
 
 # --- Committed dev catalog snapshot (master plan SQ9) ---------------------------
 # `coop catalog snapshot` (or the catalog_snapshot tool) reads the default dev/test
@@ -149,7 +174,39 @@ sql_targets:
 #   rebuild_tables_in: [dim, fact]     # changed tables there: DROP + CREATE, empty
 #   destructive: runnable              # or commented: DROPs written commented out
 
-# --- Schema Manager: add source columns to Silver (optional) -----------------
+# --- Azure to Fabric equivalents (optional) -----------------------------------
+# For a client moving from Azure to Fabric. Each entry pairs where something is
+# on Azure today with the Fabric item it becomes, so "move this from here to
+# here" means the same thing to everyone, coop included:
+#   name              what the team calls the pair (letters, digits, spaces, _ . -)
+#   azure.target      a sql_targets entry above: dev, test, prod or <env>@<set>
+#   fabric.workspace  the Fabric workspace's display name
+#   fabric.item       the Warehouse, Lakehouse or SQL database name
+#   fabric.kind       warehouse | lakehouse | sql_database
+#   note              optional, on either side (up to 160 characters)
+# The example: the contoso_dw database on the Azure SQL dev server becomes the
+# Contoso_DW Warehouse in the Contoso Dev workspace. The list is a lookup only:
+# it grants nothing, and reads and writes keep their usual targets and approvals.
+# coop tells the model about the pairs only when this list is in the file;
+# `coop doctor` names an entry it cannot use and leaves it out (up to 20 entries).
+# platform_equivalents:
+#   - name: warehouse
+#     azure:
+#       target: dev
+#       note: "contoso_dw on the Azure SQL dev server"
+#     fabric:
+#       workspace: "Contoso Dev"
+#       item: "Contoso_DW"
+#       kind: warehouse
+#       note: "the dev Warehouse"
+
+# --- Schema Manager, also called the Data Warehouse Manager (optional) ------
+# Its own section: it does NOT depend on the SQL target kind above. Add it for a
+# client whose Silver tables are generated and loaded by a Schema Manager, on
+# Azure SQL or on Fabric; `platform` below says where its pipelines run (Fabric
+# pipelines or Azure Data Factory). A client without one leaves the block out.
+# /setup-project and the Project pane ask for it as "Schema Manager".
+# What it does: add source columns to Silver.
 # The add-silver-columns skill reads this block to add source columns that are not
 # yet in Silver: it uncomments them in the generated Bronze view, runs the pipeline
 # that regenerates the Silver table, then the one that fully reloads it, one table at

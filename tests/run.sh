@@ -204,6 +204,8 @@ echo "→ the shared project file (C1): team status, get, share, the client home
 node "$ROOT/tests/project-share.test.mjs"
 echo "→ a SQL target kind change (Azure SQL <-> Fabric) writes a target the Python parser accepts"
 node "$ROOT/tests/sql-target-kind-change.test.mjs"
+echo "→ the project file made clear: targets at a glance, the Schema Manager section, Azure to Fabric equivalents"
+COOP_TEST_DIST="$TMP" node "$ROOT/tests/project-config-clarity.test.mjs"
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/project-share-runtime.test.mjs"
 echo "→ contract-driven daily log default tests"
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/daily-log-default.test.mjs"
