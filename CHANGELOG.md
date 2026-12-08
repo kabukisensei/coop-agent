@@ -75,6 +75,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   database label.
 
 ### Changed
+- **Tool updates.** coop-data-doc 1.6.7, coop-schema-compare 0.1.20 and
+  coop-sql-source-control 1.0.22 are pinned. They stop a corrupt snapshot file
+  from letting an unread object be published as deleted, keep an older stale
+  definition out of a schema compare when the file for an object could not be
+  read, make `status` say incomplete for a merge conflict in `Migrations/`, and
+  stop long varchar static data with a line break being cut at 4,000
+  characters.
 - Each account sees each release notice once per version: the update-ready
   notice, the installed release link and the developer checkout's
   **coop-agent is N commit(s) behind release vX.Y.Z** reminder. When the
