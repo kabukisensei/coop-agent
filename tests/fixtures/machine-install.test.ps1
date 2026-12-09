@@ -368,6 +368,7 @@ try {
   else { Ok 'the launch lines: "coop updated to v<ver> (this machine): <url>. Your client''s sessions and settings are unchanged." and "An update to v<ver> is ready; it installs within the hour after coop closes."' }
   # Written: the first launch records the version silently; a changed version speaks, into the console and the window's notices.
   Write-CoopUpdateStateFile $stateFile $waiting
+  $env:COOP_DIR = $home2
   $seenFile = Get-CoopLastSeenVersionFile
   if (Test-Path -LiteralPath $seenFile) { Remove-Item -LiteralPath $seenFile -Force }
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
@@ -378,6 +379,9 @@ try {
   elseif (($first | Where-Object { $_ -like 'coop updated*' }).Count -ne 0) { Ko 'the first launch announced an update' ($first -join ' | ') }
   elseif (($first | Where-Object { $_ -like 'An update to v0.38.0*' }).Count -ne 1) { Ko 'the waiting update was not announced' ($first -join ' | ') }
   else { Ok 'the first launch records <profile dir>\last-seen-version silently and names the update waiting' }
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count) { Ko 'repeat launch repeated the pending release' }
   $script:CoopVersion = '0.38.0'
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   Write-CoopUpdateLines
@@ -385,6 +389,81 @@ try {
   $seen = ([System.IO.File]::ReadAllText($seenFile)).Trim()
   if ($seen -ne '0.38.0' -or $second.Count -ne 1 -or $second[0] -notmatch '^coop updated to v0\.38\.0 \(this machine\): https://github\.com/kabukisensei/coop-agent/releases/tag/v0\.38\.0\.') { Ko "after an update: seen=$seen lines=$($second -join ' | ')" }
   else { Ok 'the next launch after an update says so once (console and the window''s notices) and moves the marker' }
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count) { Ko 'the installed release should be announced once' }
+  # A second account missed the ready notice and last ran the preceding version.
+  $env:COOP_DIR = Join-Path $t 'second-account'
+  $seenFile = Get-CoopLastSeenVersionFile
+  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $seenFile))
+  [IO.File]::WriteAllText($seenFile, '0.37.0')
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'coop updated to v0.38.0*') { Ko 'an account that missed ready still gets the installed release link' }
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count) { Ko 'the second account repeated the installed notice' }
+
+  # Two events between launches: show ready first and keep the installed link eligible.
+  $env:COOP_DIR = Join-Path $t 'third-account'
+  $seenFile = Get-CoopLastSeenVersionFile
+  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $seenFile))
+  [IO.File]::WriteAllText($seenFile, '0.36.0')
+  $script:CoopVersion = '0.37.0'
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'An update to v0.38.0 is ready*') { Ko 'two release events should show just the waiting release first' }
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'coop updated to v0.37.0*') { Ko 'the installed release link was lost when a newer release was waiting' }
+  if ($script:CoopWarnSink[0] -ne 'coop updated to v0.37.0 (this machine): https://github.com/kabukisensei/coop-agent/releases/tag/v0.37.0.') { Ko 'the deferred notice must link to the installed release' ($script:CoopWarnSink -join ' | ') }
+  # An account with a file in place of the claims directory can still see a notice.
+  $env:COOP_DIR = Join-Path $t 'blocked-claims'
+  [void][IO.Directory]::CreateDirectory((Get-CoopProfileDir))
+  [IO.File]::WriteAllText((Join-Path (Get-CoopProfileDir) 'update-notices'), 'occupied')
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'An update to v0.38.0 is ready*') { Ko 'claim I/O failure hid the waiting release' }
+  foreach ($history in @('garbage', '0.36', '0.39.0')) {
+    $env:COOP_DIR = Join-Path $t "history-$history"
+    $seenFile = Get-CoopLastSeenVersionFile
+    [void][IO.Directory]::CreateDirectory((Get-CoopProfileDir))
+    [IO.File]::WriteAllText($seenFile, $history)
+    $script:CoopWarnSink.Clear()
+    Write-CoopUpdateLines
+    Write-CoopUpdateLines
+    $claimFile = Join-Path (Get-CoopProfileDir) 'update-notices/updated-0.37.0'
+    if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'An update to v0.38.0 is ready*' -or [IO.File]::Exists($claimFile)) {
+      Ko "history '$history' must allow the ready notice without claiming an installed update" ($script:CoopWarnSink -join ' | ')
+    }
+  }
+  $env:COOP_DIR = Join-Path $t 'locked-history'
+  [void][IO.Directory]::CreateDirectory((Get-CoopProfileDir))
+  $locked = [IO.File]::Open((Get-CoopLastSeenVersionFile), 'CreateNew', 'Write', 'None')
+  try {
+    $script:CoopWarnSink.Clear()
+    Write-CoopUpdateLines
+    if ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'An update to v0.38.0 is ready*') { Ko 'unreadable history hid the waiting release' }
+  } finally { $locked.Dispose() }
+  # A read that fails while a write would succeed leaves the recorded version in place.
+  $env:COOP_DIR = Join-Path $t 'unread-history'
+  $seenFile = Get-CoopLastSeenVersionFile
+  [void][IO.Directory]::CreateDirectory((Get-CoopProfileDir))
+  [IO.File]::WriteAllText($seenFile, '0.36.0')
+  $hold = $null
+  # Windows: an open reader that shares only writing. Elsewhere: a write-only file mode.
+  if ($isWindowsHost) { $hold = [IO.File]::Open($seenFile, 'Open', 'Read', 'Write') } else { & $chmod 200 $seenFile }
+  try {
+    $script:CoopWarnSink.Clear()
+    Write-CoopUpdateLines
+    $unreadLaunch = @($script:CoopWarnSink)
+  } finally { if ($hold) { $hold.Dispose() } else { & $chmod 600 $seenFile } }
+  $kept = ([IO.File]::ReadAllText($seenFile)).Trim()
+  $script:CoopWarnSink.Clear()
+  Write-CoopUpdateLines
+  if ($unreadLaunch.Count -ne 1 -or $unreadLaunch[0] -notlike 'An update to v0.38.0 is ready*') { Ko 'unreadable history in a writable file hid the waiting release' ($unreadLaunch -join ' | ') }
+  elseif ($kept -ne '0.36.0') { Ko "a failed read of last-seen-version moved the marker to '$kept'" }
+  elseif ($script:CoopWarnSink.Count -ne 1 -or $script:CoopWarnSink[0] -notlike 'coop updated to v0.37.0*') { Ko 'a failed read of last-seen-version dropped the installed notice' ($script:CoopWarnSink -join ' | ') }
+  else { Ok 'a launch that cannot read last-seen-version keeps it, and a later launch announces the installation' }
+  Remove-Item Env:\COOP_DIR -ErrorAction SilentlyContinue
   $script:CoopWarnSink = $null
   $script:CoopVersion = '0.37.0'
 

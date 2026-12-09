@@ -93,6 +93,30 @@ try {
   try { $appSpec = $withApp.Out.Trim() | ConvertFrom-Json } catch { }
   if ($withApp.Rc -eq 0 -and $appSpec -and $spec -and ((@($appSpec.args) -join "`n") -ceq (@($spec.args) -join "`n"))) { Ok '--app changes nothing in the spec' } else { Ko "--app print-spec (rc=$($withApp.Rc))" ($withApp.Out + $withApp.Err) }
 
+  # The client file can be outside the opened folder. Check the actual token
+  # request at the Azure CLI boundary, with a stale inherited contract.
+  $mintEnv = Save-Env @('COOP_PROJECT_YML', 'COOP_NO_DOCS_REFRESH')
+  try {
+    $env:COOP_NO_DOCS_REFRESH = '1'
+    $client = Join-Path $t 'client'
+    New-Item -ItemType Directory -Force -Path (Join-Path $client '.coop') | Out-Null
+    $project = Join-Path $client '.coop\project.yml'
+    $target = "sql_targets:`n  default_environment: dev`n  dev:`n    kind: azure_sql`n    server: example.database.windows.net`n    database: Example`n"
+    [System.IO.File]::WriteAllText($project, "fabric:`n  tenant_id: client.example`n$target", $utf8)
+    $remembered = [ordered]@{ schema_version = 1; client = 'Example'; root = $client; project_file = $project }
+    [System.IO.File]::WriteAllText((Join-Path $env:COOP_DIR '.coop\client.json'), ($remembered | ConvertTo-Json), $utf8)
+    $env:COOP_PROJECT_YML = Join-Path $t 'stale.yml'
+    [System.IO.File]::WriteAllText($env:COOP_PROJECT_YML, "fabric:`n  tenant_id: previous.example`n$target", $utf8)
+    $azLog = Join-Path $t 'az-args'
+    $null = New-PyStub $script:bin 'az' "import sys`nopen(r'''$azLog''', 'w').write(' '.join(sys.argv[1:]))`nsys.exit(1)"
+    $window = New-PyStub $script:bin 'window' 'pass'
+    $r = Invoke-Coop @('desktop', '--app', $window) $work
+    $argv = if (Test-Path -LiteralPath $azLog) { [System.IO.File]::ReadAllText($azLog) } else { '(no token request)' }
+    if ($r.Rc -eq 0 -and $argv -eq 'account get-access-token --resource https://database.windows.net/ --output json --tenant client.example') {
+      Ok 'the window requests its SQL token for the remembered project tenant'
+    } else { Ko "window token request (rc=$($r.Rc)): $argv" $r.Err }
+  } finally { Restore-Env $mintEnv }
+
   # --- the window runtime helpers ---------------------------------------------
   . (Join-Path $root 'lib\common.ps1')
   $pin = Get-CoopDesktopElectronPin

@@ -334,12 +334,47 @@ function Get-CoopBundledSetupStamp {
   if (-not $tools) { return [string]$script:CoopVersion }
   return ([string]$script:CoopVersion + '+' + $tools)
 }
+# The tools half of a stamp: the manifest hash after the '+', or the whole stamp
+# when it carries none (a marker an older coop wrote). Whether this account's
+# tools are current is judged by this key alone, never by the version in front
+# of it: a release that moved no pin (most of them; 0.46.0 to 0.46.1) leaves the
+# tools current under the new version, and only the version's sync is pending.
+# Test-CoopBundledToolsPending, the launch decision, the worker and `coop update
+# --check` all read it, so they agree.
+function Get-CoopStampToolsKey([string]$Stamp) {
+  if (-not $Stamp) { return '' }
+  $i = $Stamp.IndexOf('+')
+  if ($i -ge 0) { return $Stamp.Substring($i + 1) }
+  return $Stamp
+}
 function Get-CoopBundledSetupDoneStamp {
   $marker = Get-CoopBundledSetupMarker
   if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return '' }
   try { return ([System.IO.File]::ReadAllText($marker)).Trim() } catch { return '' }
 }
-# Both checks below ask Pi's version through Get-CoopLaunchPiVersion: `pi --version`
+# The setup has two halves with their own records: the version's refresh of the
+# extensions, settings, MCP config, standards and skills (scripts\sync.ps1, which
+# install.ps1 runs as a child too), recorded in desktop\window-sync-version as
+# the version it last finished for, and the tool pins, recorded in the setup
+# marker's hash by install.ps1 or by a finished background follow (below). The
+# marker names the package only once both are there; it is written by the
+# install and update paths after a sync ran, and by the worker only when the
+# sync already ran for this version (a terminal-first follow never stands in
+# for the window's refresh), so the window's launch runs the sync once per
+# version, not on every launch while a worker is still behind.
+function Get-CoopBundledSyncMarker { return (Join-Path (Get-CoopProfileDir) 'desktop\window-sync-version') }
+function Get-CoopBundledSyncDoneVersion {
+  $marker = Get-CoopBundledSyncMarker
+  if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return '' }
+  try { return ([System.IO.File]::ReadAllText($marker)).Trim() } catch { return '' }
+}
+function Set-CoopBundledSyncDone {
+  if (-not $script:CoopBundledRuntime) { return }
+  $marker = Get-CoopBundledSyncMarker
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $marker) | Out-Null
+  [System.IO.File]::WriteAllText($marker, [string]$script:CoopVersion)
+}
+# The checks below ask Pi's version through Get-CoopLaunchPiVersion: `pi --version`
 # costs about a second, and a launch asks it once (Reset-CoopLaunchPiVersion after
 # anything that can move Pi).
 # Something of this package has not reached this account: a new version (sync
@@ -349,15 +384,51 @@ function Test-CoopBundledSetupPending {
   if (Test-CoopExtensionsLockPending -AgentDir (Get-CoopPiAgentDir) -PiVersion (Get-CoopLaunchPiVersion)) { return $true }
   return ((Get-CoopBundledSetupDoneStamp) -ne (Get-CoopBundledSetupStamp))
 }
-# The tool pins this package carries differ from the ones last installed for
-# this account (or nothing was ever installed): the full setup is needed, not
-# only a sync.
-function Test-CoopBundledToolsPending {
+# The version's refresh (sync.ps1) has not finished for this account: never for
+# this version, or the extension tree does not carry the package's lock yet.
+function Test-CoopBundledSyncPending {
   if (-not $script:CoopBundledRuntime) { return $false }
   if (Test-CoopExtensionsLockPending -AgentDir (Get-CoopPiAgentDir) -PiVersion (Get-CoopLaunchPiVersion)) { return $true }
+  return ((Get-CoopBundledSyncDoneVersion) -ne [string]$script:CoopVersion)
+}
+# The tool pins this package carries differ from the ones last installed for
+# this account (or nothing was ever installed): the full setup is needed, not
+# only a sync. A background follow that finished for this package (below) counts
+# as installed: the window's next launch and `coop update` then refresh the
+# extensions and settings only. The extension lock is the sync's, not a tool pin
+# (Test-CoopBundledSyncPending): a tree behind the lock never costs a reinstall.
+# An account with nothing recorded is pending whatever a record says: the first
+# setup installs everything once, and no background follow stands in for it.
+function Test-CoopBundledToolsPending {
+  if (-not $script:CoopBundledRuntime) { return $false }
   $tools = Get-CoopBundledToolsHash
   if (-not $tools) { return $true }
-  return (-not (Get-CoopBundledSetupDoneStamp).EndsWith('+' + $tools))
+  $done = Get-CoopBundledSetupDoneStamp
+  if (-not $done) { return $true }
+  if ((Get-CoopStampToolsKey $done) -eq $tools) { return $false }
+  return (-not (Test-CoopToolsFollowDone))
+}
+# What the window's launch does for this account before it opens (Invoke-CoopDesktop):
+#   install  nothing recorded for this account, or new tool pins where no
+#            background follow runs (a per-account package, COOP_NO_TOOLS_FOLLOW):
+#            the full setup, minutes
+#   sync     the version's refresh, once per version (ToolsPending says whether
+#            the tools then follow in the background)
+#   none     nothing to do before the window; when both halves are there and the
+#            marker is still the old one (the follow finished after the window's
+#            refresh), the marker is written here
+# @{ Action; ToolsPending; ToolsFollow }.
+function Resolve-CoopBundledSetupAction {
+  $toolsPending = $false; $toolsFollow = $false
+  $action = 'none'
+  if (Test-CoopBundledSetupPending) {
+    $toolsPending = Test-CoopBundledToolsPending
+    $toolsFollow = $toolsPending -and [bool](Get-CoopBundledSetupDoneStamp) -and (Test-CoopMachineInstall) -and ($env:COOP_NO_TOOLS_FOLLOW -ne '1')
+    if ($toolsPending -and -not $toolsFollow) { $action = 'install' }
+    elseif (Test-CoopBundledSyncPending) { $action = 'sync' }
+    elseif (-not $toolsPending) { Set-CoopBundledSetupDone }
+  }
+  return [pscustomobject]@{ Action = $action; ToolsPending = $toolsPending; ToolsFollow = $toolsFollow }
 }
 # The Python tools this package pins that this account does not have as pinned
 # (#478): not installed, another version, or (the coop tools) an environment
@@ -394,12 +465,715 @@ function Get-CoopDriftedPythonTools {
   }
   return @($out)
 }
-# Record that this package (version and manifest) finished its setup on this profile.
+# Record that this package (version and manifest) finished its setup on this
+# profile: its tools are at the pins and its sync ran (every caller ran install.ps1
+# or sync.ps1 to the end, or found both recorded), so the sync record is written too.
+# A follow record for other tool pins is obsolete from here on (the tools are at
+# these pins now, whatever a run before said) and is removed, so that after a
+# downgrade or a `coop update` by hand an old "ok" never passes for the tools of
+# the day; a record for these pins stays (the next launch still tells its outcome).
 function Set-CoopBundledSetupDone {
   if (-not $script:CoopBundledRuntime) { return }
   $marker = Get-CoopBundledSetupMarker
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $marker) | Out-Null
-  [System.IO.File]::WriteAllText($marker, (Get-CoopBundledSetupStamp))
+  $stamp = Get-CoopBundledSetupStamp
+  [System.IO.File]::WriteAllText($marker, $stamp)
+  Set-CoopBundledSyncDone
+  try {
+    $state = Get-CoopToolsFollowState
+    if ($state -and ((Get-CoopToolsFollowRecordTools $state) -ne (Get-CoopStampToolsKey $stamp))) { Remove-Item -LiteralPath (Get-CoopToolsFollowFile) -Force -ErrorAction SilentlyContinue }
+  } catch { }
+}
+
+# --- This account's tools follow the package (F3; the dev VM, 2026-12-02) ------
+# The "coop update" task installs a new window package for every account and, by
+# design, touches nothing under any %USERPROFILE%\.coop; the pipx tools and the
+# Fabric CLI with its runtime libraries live per account. Until 0.46.0 only the
+# window's first launch of a version (the full setup, minutes, before the window
+# opened) or a `coop update` by hand brought them to the new pins, so an account
+# that let the task run and used the terminal stayed on the old tools
+# (coop-data-doc 1.6.4 under a 0.46.0 package).
+# Now every launch on a machine install decides, from the setup marker, the
+# manifest hash it already carries and one small record, whether this account's
+# tools are behind the package; when they are, it says so once and, once Pi or
+# the window is started, starts one detached worker below normal priority
+# (scripts\tools-follow.ps1) that runs the same convergence functions install and
+# update run, one component at a time (a component at its pin is an offline
+# no-op; nothing beyond the manifest's exact pins is ever installed), and records
+# the outcome in <profile>\desktop\tools-follow.json. The next launch says how it
+# went. A failed or partial run is tried again at a later launch, not sooner
+# than an hour after it (doubling up to a day while it keeps failing), so a bad
+# network never loops. Pi and the Power BI/Fabric authoring npm tools are not
+# per-account tools on a machine install (the package carries them in its
+# bundled npm prefix, D1d; the update task replaces them with the package, and a
+# standard user could not write there), and the extension tree with the
+# settings is the sync's (the window's version refresh, once per version, or
+# `coop update`): none of them is touched here, and a finished follow never
+# stands in for that refresh (Resolve-CoopBundledSetupAction). Nothing happens on a developer clone, a per-account
+# package or a copy, and nothing while nothing was ever recorded for the account
+# (the window's first launch runs the full setup; a second run of the same work
+# would be waste). COOP_NO_TOOLS_FOLLOW=1 decides and starts nothing (the test
+# runners set it, as COOP_NO_DOCS_REFRESH).
+$script:CoopToolsFollowRetryMinutes = 60
+$script:CoopToolsFollowRetryCapMinutes = 1440
+# How long a launch's claim (running, pid 0) counts as a worker starting before it
+# counts as one that died without writing its pid.
+$script:CoopToolsFollowClaimMinutes = 2
+function Get-CoopToolsFollowFile { return (Join-Path (Get-CoopProfileDir) 'desktop\tools-follow.json') }
+function Get-CoopToolsFollowLogFile { return (Join-Path (Get-CoopProfileDir) 'logs\tools-follow.log') }
+# The record (schema_version 1: stamp, tools, version, result 'running' | 'ok' |
+# 'failed' | 'busy', pid, pid_started, started, finished, attempts, pending[],
+# reported), or $null when there is none or it cannot be read (an unreadable
+# record is no record: the launch decides from the marker alone). `tools` is the
+# manifest hash the run was for, the key the record is compared by; `stamp` and
+# `version` say which package it ran under.
+function Get-CoopToolsFollowState([string]$File = '') {
+  if (-not $File) { $File = Get-CoopToolsFollowFile }
+  if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { return $null }
+  try {
+    $text = [System.IO.File]::ReadAllText($File)
+    if (-not $text.Trim().StartsWith('{')) { return $null }
+    $state = $text | ConvertFrom-Json -ErrorAction Stop
+    if ($null -eq $state -or $state.schema_version -ne 1 -or -not [string]$state.stamp -or -not [string]$state.result) { return $null }
+    return $state
+  } catch { return $null }
+}
+# The tool pins a record is for: its `tools` field, else the hash in its stamp.
+function Get-CoopToolsFollowRecordTools($State) {
+  if ($null -eq $State) { return '' }
+  $tools = ''
+  try { $tools = [string]$State.tools } catch { $tools = '' }
+  if ($tools) { return $tools }
+  return (Get-CoopStampToolsKey ([string]$State.stamp))
+}
+# The record's pid as a number; 0 when it has none or holds junk (a hand-edited
+# or corrupt record must never stop a launch or a worker).
+function Get-CoopToolsFollowPid($State) {
+  if ($null -eq $State) { return 0 }
+  try { return [int]$State.pid } catch { return 0 }
+}
+# Written whole to a temp file beside it and put in place in one step
+# (File.Replace over a record, File.Move for the first), so a reader never sees
+# half of it; Windows refuses for a moment while another process has the record
+# open, so the step is tried for half a second (the pattern of
+# scripts\docs-refresh.ps1). Never a direct write, never a temp file left: when
+# the step keeps failing the temp file is removed and the error raised.
+function Write-CoopToolsFollowState($State, [string]$File = '') {
+  if (-not $File) { $File = Get-CoopToolsFollowFile }
+  $dir = Split-Path -Parent $File
+  if (-not (Test-Path -LiteralPath $dir -PathType Container)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  $json = ConvertTo-Json -InputObject $State -Depth 6 -Compress
+  $tmp = $File + '.tmp-' + $PID + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+  [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding $false))
+  for ($try = 1; ; $try++) {
+    try {
+      if (Test-Path -LiteralPath $File -PathType Leaf) { [System.IO.File]::Replace($tmp, $File, [System.Management.Automation.Language.NullString]::Value) } else { [System.IO.File]::Move($tmp, $File) }
+      return
+    } catch {
+      if ($try -ge 10) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw }
+      Start-Sleep -Milliseconds 50
+    }
+  }
+}
+# A time from the record as a local DateTime (pwsh 7's ConvertFrom-Json hands a
+# DateTime, Windows PowerShell 5.1 the ISO string), or $null. Only a UTC value is
+# converted: a Local one is local already and a zone-less one (Unspecified kind)
+# is taken as local, where .NET's ToLocalTime would shift it as if it were UTC
+# (the product writes its own zone, so this guards other writers and the tests).
+function ConvertTo-CoopToolsFollowTime($Value) {
+  if ($null -eq $Value) { return $null }
+  $t = $null
+  if ($Value -is [datetime]) { $t = $Value }
+  else {
+    $s = [string]$Value
+    if (-not $s) { return $null }
+    try { $t = [datetime]::Parse($s, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind) } catch { return $null }
+  }
+  if ($t.Kind -eq [System.DateTimeKind]::Utc) { return $t.ToLocalTime() }
+  return $t
+}
+function Format-CoopToolsFollowClock($Value) {
+  $t = ConvertTo-CoopToolsFollowTime $Value
+  if ($null -eq $t) { return '?' }
+  return $t.ToString('HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+}
+# How long after a failed or partial run the next launch may try again: an hour,
+# doubling with each failed attempt for the same package, at most a day.
+function Get-CoopToolsFollowRetryMinutes($State) {
+  $attempts = 1
+  try { if ($State -and $null -ne $State.attempts) { $attempts = [Math]::Max(1, [int]$State.attempts) } } catch { $attempts = 1 }
+  $minutes = $script:CoopToolsFollowRetryMinutes * [Math]::Pow(2, [Math]::Min(10, $attempts - 1))
+  return [int][Math]::Min($script:CoopToolsFollowRetryCapMinutes, $minutes)
+}
+# The worker the record names is alive: a PowerShell with that pid, started when
+# the record says (a pid reused after a sign-out or a reboot is not it).
+function Test-CoopToolsFollowWorkerAlive($State) {
+  $procId = Get-CoopToolsFollowPid $State
+  if ($procId -le 0) { return $false }
+  $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
+  if (-not ($p -and $p.ProcessName -match '^(powershell|pwsh)')) { return $false }
+  $started = 0
+  try { $started = [long]$State.pid_started } catch { $started = 0 }
+  if ($started -le 0) { return $false }
+  try { return ([Math]::Abs((New-Object System.DateTimeOffset($p.StartTime)).ToUnixTimeSeconds() - $started) -le 2) } catch { return $false }
+}
+# Pure. What a launch does about this account's tools:
+#   off        COOP_NO_TOOLS_FOLLOW=1 (the test runners)
+#   clone      not a machine install: nothing (a developer clone, a per-account
+#              package, a copy keep today's behaviour)
+#   first-run  nothing recorded for this account: the window's first launch runs
+#              the full setup (the terminal says to open it or run coop update)
+#   current    the setup marker, or a finished follow, carries this package's
+#              tool pins (the manifest hash; the version in front of it does not
+#              count: a release that moved no pin leaves the tools current)
+#   running    a worker for this package is alive, or a launch claimed the run
+#              less than two minutes ago and its worker has not written its pid
+#              yet (the window and the terminal started together)
+#   wait       the last run for this package failed or found a tool in use less
+#              than the backoff ago (a record left "running" by a worker that
+#              died counts as failed at its start)
+#   due        behind: start the worker
+function Get-CoopToolsFollowDecision {
+  param([bool]$Machine, [string]$DoneStamp, [string]$WantStamp, $State, [datetime]$Now, [bool]$WorkerAlive = $false, [bool]$Off = $false)
+  if ($Off) { return 'off' }
+  if (-not $Machine) { return 'clone' }
+  if (-not $WantStamp) { return 'current' }
+  $wantTools = Get-CoopStampToolsKey $WantStamp
+  if ((Get-CoopStampToolsKey $DoneStamp) -eq $wantTools) { return 'current' }
+  if (-not $DoneStamp) { return 'first-run' }
+  if ($null -eq $State -or (Get-CoopToolsFollowRecordTools $State) -ne $wantTools) { return 'due' }
+  $result = [string]$State.result
+  if ($result -eq 'ok') { return 'current' }
+  $since = $null
+  if ($result -eq 'running') {
+    if ($WorkerAlive) { return 'running' }
+    $since = ConvertTo-CoopToolsFollowTime $State.started
+    $claimPid = Get-CoopToolsFollowPid $State
+    if ($claimPid -eq 0 -and $null -ne $since -and ($Now - $since).TotalMinutes -lt $script:CoopToolsFollowClaimMinutes -and ($Now - $since).TotalMinutes -gt -5) { return 'running' }
+  } else {
+    $since = ConvertTo-CoopToolsFollowTime $State.finished
+    if ($null -eq $since) { $since = ConvertTo-CoopToolsFollowTime $State.started }
+  }
+  if ($null -ne $since -and ($Now - $since).TotalMinutes -lt (Get-CoopToolsFollowRetryMinutes $State) -and ($Now - $since).TotalMinutes -gt -5) { return 'wait' }
+  return 'due'
+}
+# A finished follow for THIS package's tool pins (Test-CoopBundledToolsPending reads it).
+function Test-CoopToolsFollowDone {
+  $state = Get-CoopToolsFollowState
+  return [bool]($state -and ((Get-CoopToolsFollowRecordTools $state) -eq (Get-CoopBundledToolsHash)) -and ([string]$state.result -eq 'ok'))
+}
+# What a launch reads and decides: the marker, the manifest hash and the record
+# (three small files, no process; the up-to-date path costs a few milliseconds).
+# @{ Action; Stamp; State; Machine }.
+function Get-CoopToolsFollowLaunchPlan([datetime]$Now = (Get-Date)) {
+  $machine = [bool]($script:CoopBundledRuntime -and (Test-CoopMachineInstall))
+  $want = ''; $done = ''; $state = $null; $alive = $false
+  if ($machine) {
+    $want = Get-CoopBundledSetupStamp
+    $done = Get-CoopBundledSetupDoneStamp
+    $state = Get-CoopToolsFollowState
+    if ($state -and [string]$state.result -eq 'running') { $alive = Test-CoopToolsFollowWorkerAlive $state }
+  }
+  $action = Get-CoopToolsFollowDecision -Machine $machine -DoneStamp $done -WantStamp $want -State $state -Now $Now -WorkerAlive $alive -Off ($env:COOP_NO_TOOLS_FOLLOW -eq '1')
+  return [pscustomobject]@{ Action = $action; Stamp = $want; State = $state; Machine = $machine }
+}
+# The tools the worker converges, named with their pins, for the launch line
+# (the manifest's exact pins: the same text whatever is installed). One read of
+# the manifest; the plan itself (Get-CoopFleetPlan) is the worker's.
+function Get-CoopToolsFollowNames {
+  $names = @()
+  try {
+    $m = [System.IO.File]::ReadAllText($script:CoopReleaseManifest) | ConvertFrom-Json
+    $fabric = ''
+    if ($m.python_tools) {
+      foreach ($p in $m.python_tools.PSObject.Properties) {
+        if ($script:CoopFabricRuntimeLibraries -contains $p.Name) { continue }
+        if ($p.Name -eq $script:CoopFabricCliPackage) { $fabric = "Microsoft Fabric CLI $($p.Value)".Trim(); continue }
+        $names += "$($p.Name) $($p.Value)".Trim()
+      }
+    }
+    if ($fabric) { $names += $fabric }
+  } catch { }
+  return ($names -join ', ')
+}
+# The record's pending list as one short phrase (what is still behind and why).
+function Get-CoopToolsFollowPendingText($State, [int]$Max = 160) {
+  $items = @()
+  foreach ($p in @($State.pending)) {
+    if ($null -eq $p) { continue }
+    $s = ([string]$p -replace '\s+', ' ').Trim()
+    if ($s.Length -gt $Max) { $s = $s.Substring(0, $Max - 1) + '…' }
+    if ($s) { $items += $s }
+  }
+  if ($items.Count -eq 0) { return 'see the log' }
+  return ($items -join '; ')
+}
+# Pure: the launch lines for the decision. 'due' says what starts; the first
+# launch after a finished run says how it went (once: $Report is the record whose
+# outcome has not been told yet); 'running' says it is under way. @() otherwise.
+function Get-CoopToolsFollowLines {
+  param([string]$Action, [string]$Version, $State, [datetime]$Now, [string]$Names = '', [bool]$Report = $false)
+  $lines = @()
+  $log = Get-CoopToolsFollowLogFile
+  switch ($Action) {
+    'due' {
+      $again = ''
+      if ($State -and $Report -and ([string]$State.result -ne 'ok')) {
+        $again = " The run at $(Format-CoopToolsFollowClock $State.started) did not finish ($(Get-CoopToolsFollowPendingText $State)); this is the next try."
+      }
+      $what = if ($Names) { " ($Names)" } else { '' }
+      $lines += "Updating this account's coop tools to match coop $Version in the background$what. coop stays usable; the next launch says how it went, and coop update does it now.$again"
+    }
+    'running' {
+      $lines += "coop is still updating this account's tools to match coop $Version (started $(Format-CoopToolsFollowClock $State.started)); the next launch says how it went."
+    }
+    'current' {
+      if ($State -and $Report -and ([string]$State.result -eq 'ok')) {
+        $lines += "This account's coop tools now match coop $Version (updated in the background at $(Format-CoopToolsFollowClock $State.finished))."
+      }
+    }
+    'wait' {
+      if ($State -and $Report) {
+        $retryAt = $null
+        $since = ConvertTo-CoopToolsFollowTime $State.finished
+        if ($null -eq $since) { $since = ConvertTo-CoopToolsFollowTime $State.started }
+        if ($null -ne $since) { $retryAt = $since.AddMinutes((Get-CoopToolsFollowRetryMinutes $State)) }
+        $when = if ($null -ne $retryAt) { "at the next launch after $(Format-CoopToolsFollowClock $retryAt)" } else { 'at a later launch' }
+        if ([string]$State.result -eq 'busy') {
+          $lines += "This account's coop tools are still behind coop ${Version}: a tool was in use ($(Get-CoopToolsFollowPendingText $State)). coop tries again $when; to do it now, close coop and run: coop update"
+        } else {
+          $lines += "This account's coop tools are still behind coop ${Version}: $(Get-CoopToolsFollowPendingText $State) (log: $log). coop tries again $when; to do it now: coop update"
+        }
+      }
+    }
+  }
+  return @($lines)
+}
+# At launch (both surfaces): decide once, print the lines (the window's notices
+# through Coop-Notice), and mark an outcome told. Keeps the plan for
+# Start-CoopToolsFollowAtLaunch. Fail-soft: never stops a launch.
+function Write-CoopToolsFollowLines {
+  try {
+    # The launch decided once already (Initialize-CoopLaunch); else decide here.
+    $plan = $script:CoopToolsFollowPlan
+    if (-not $plan) { $plan = Get-CoopToolsFollowLaunchPlan; $script:CoopToolsFollowPlan = $plan }
+    if (@('due', 'running', 'wait', 'current') -notcontains $plan.Action) { return }
+    if (-not $plan.Machine) { return }
+    $state = $plan.State
+    # Only a record for this package's tool pins is news; an outcome is told once.
+    $report = [bool]($state -and ((Get-CoopToolsFollowRecordTools $state) -eq (Get-CoopStampToolsKey $plan.Stamp)) -and -not ($state.reported -eq $true))
+    $names = if ($plan.Action -eq 'due') { Get-CoopToolsFollowNames } else { '' }
+    $lines = @(Get-CoopToolsFollowLines -Action $plan.Action -Version ([string]$script:CoopVersion) -State $state -Now (Get-Date) -Names $names -Report $report)
+    foreach ($line in $lines) { Coop-Notice $line }
+    # An outcome (finished, failed, a tool in use, a worker that died) is told once;
+    # 'due' replaces the record with the new claim and 'running' is not an outcome.
+    if ($report -and $lines.Count -gt 0 -and (@('wait', 'current') -contains $plan.Action)) { [void](Set-CoopToolsFollowReported $state) }
+  } catch { }
+}
+# Mark the record's outcome told. The plan was decided earlier in the launch
+# (Initialize-CoopLaunch) and the record may have moved since (a worker started by
+# hand, a backoff that ran out and another launch's claim): the write is taken
+# under the profile's mutex, without waiting, over the record as it is now, and
+# only when it is still the outcome that was told. When the mutex is held or the
+# record moved, nothing is written: at worst the line is told once more at the
+# next launch, and no worker's claim or outcome is ever overwritten.
+function Set-CoopToolsFollowReported($Told) {
+  $mutex = Lock-CoopToolsFollow
+  if (-not $mutex) { return $false }
+  try {
+    $now = Get-CoopToolsFollowState
+    if (-not $now) { return $false }
+    foreach ($f in @('stamp', 'result', 'started', 'finished')) { if ([string]$now.$f -ne [string]$Told.$f) { return $false } }
+    $now | Add-Member -NotePropertyName reported -NotePropertyValue $true -Force
+    Write-CoopToolsFollowState $now
+    return $true
+  } finally { Unlock-CoopToolsFollow $mutex }
+}
+# The variables a launch keeps for its own children that a background worker must
+# never inherit: the sign-in token and the window's spec (the list
+# scripts\docs-refresh.ps1 strips for its waiter), and the window's setup console
+# files (COOP_BOOT_LOG, the launch log coop.exe shows on a failed start, and the
+# status file with its phase: a worker that kept them would append its warnings
+# there for as long as it ran).
+$script:CoopLaunchPrivateEnv = @('COOP_FABRIC_MCP_TOKEN', 'COOP_DATA_DOC_ACCESS_TOKEN', 'COOP_DESKTOP_SPEC', 'COOP_DESKTOP_DATA', 'COOP_FIRST_RUN', 'COOP_PRIME_MODEL_LOGIN',
+  'COOP_BOOT_LOG', 'COOP_BOOT_STATUS', 'COOP_BOOT_PHASE', 'COOP_BOOT_STEP', 'COOP_BOOT_STEPS')
+# One argument as a Windows command line parses it back (CommandLineToArgvW's
+# rules): as it is when it holds no space, tab or quote; else quoted, with each
+# inner quote escaped and the backslashes before a quote or the closing quote
+# doubled. An empty argument is "".
+function ConvertTo-CoopWindowsArgument([string]$Value) {
+  if ($null -eq $Value) { $Value = '' }
+  if ($Value -ne '' -and $Value -notmatch '[\s"]') { return $Value }
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.Append('"')
+  $slashes = 0
+  foreach ($ch in $Value.ToCharArray()) {
+    if ($ch -eq '\') { $slashes++; continue }
+    if ($ch -eq '"') { [void]$sb.Append([char]'\', ($slashes * 2 + 1)); [void]$sb.Append('"'); $slashes = 0; continue }
+    if ($slashes -gt 0) { [void]$sb.Append([char]'\', $slashes); $slashes = 0 }
+    [void]$sb.Append($ch)
+  }
+  if ($slashes -gt 0) { [void]$sb.Append([char]'\', ($slashes * 2)) }
+  [void]$sb.Append('"')
+  return $sb.ToString()
+}
+# The built-in Windows PowerShell (never one from coop's install folder, which the
+# update task would count as coop in use); elsewhere this PowerShell.
+# COOP_BUILTIN_POWERSHELL is the fixtures' stand-in.
+function Get-CoopBuiltinPowerShellPath {
+  if ($env:COOP_BUILTIN_POWERSHELL) { return [string]$env:COOP_BUILTIN_POWERSHELL }
+  if ($env:OS -eq 'Windows_NT') { return (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') }
+  return (Get-Process -Id $PID).Path
+}
+# Start a coop script detached from this console, hidden, below normal priority,
+# without the launch's private variables, and return at once. Windows: ShellExecute
+# (no handle of this console is inherited; the window's launcher reads this
+# console's output). Elsewhere: sh puts it in the background with its own output
+# file. Throws when it cannot start.
+function Start-CoopBackgroundScript {
+  param([string]$Script, [string[]]$Arguments = @(), [string]$WorkingDirectory, [string]$OutFile = '')
+  $ps = Get-CoopBuiltinPowerShellPath
+  if (-not $ps -or -not (Test-Path -LiteralPath $ps -PathType Leaf)) { throw "no PowerShell at '$ps'" }
+  if (-not (Test-Path -LiteralPath $Script -PathType Leaf)) { throw "no script at '$Script'" }
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.WorkingDirectory = $WorkingDirectory
+  $kept = @{}
+  foreach ($name in $script:CoopLaunchPrivateEnv) {
+    $value = [Environment]::GetEnvironmentVariable($name)
+    if ($null -ne $value) { $kept[$name] = $value; [Environment]::SetEnvironmentVariable($name, $null) }
+  }
+  try {
+    if ($env:OS -eq 'Windows_NT') {
+      $psi.FileName = $ps
+      $psi.Arguments = ((@('-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $Script) + @($Arguments)) | ForEach-Object { ConvertTo-CoopWindowsArgument $_ }) -join ' '
+      $psi.UseShellExecute = $true
+      $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+      $p = [System.Diagnostics.Process]::Start($psi)
+      if (-not $p) { throw 'the worker did not start' }
+      try { $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
+      $p.Dispose()
+    } else {
+      if (-not $OutFile) { $OutFile = '/dev/null' }
+      else {
+        $outDir = Split-Path -Parent $OutFile
+        if (-not (Test-Path -LiteralPath $outDir -PathType Container)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
+        try { if ((Test-Path -LiteralPath $OutFile -PathType Leaf) -and (Get-Item -LiteralPath $OutFile).Length -gt 1MB) { Remove-Item -LiteralPath $OutFile -Force } } catch { }
+      }
+      $psi.FileName = '/bin/sh'
+      foreach ($a in (@('-c', 'exec "$0" "$@" </dev/null >>"$COOP_BG_OUT" 2>&1 &', $ps, '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $Script) + @($Arguments))) { $psi.ArgumentList.Add($a) }
+      foreach ($name in $script:CoopLaunchPrivateEnv) { [void]$psi.Environment.Remove($name) }
+      $psi.Environment['COOP_BG_OUT'] = $OutFile
+      $psi.UseShellExecute = $false
+      $p = [System.Diagnostics.Process]::Start($psi)
+      [void]$p.WaitForExit(5000)
+      $p.Dispose()
+    }
+  } finally {
+    foreach ($name in $kept.Keys) { [Environment]::SetEnvironmentVariable($name, $kept[$name]) }
+  }
+}
+# One claimant or worker at a time for this profile's tools: a named mutex (one
+# per profile dir, the pattern of Lock-CoopExtensionTree). The window and the
+# terminal started together both decide 'due' before either claims; the claim is
+# taken under the mutex and decided again from the record as it is then, and the
+# worker holds it for its whole run, so two never converge the same pipx
+# environments at once. Never waits: the held mutex, or $null when another
+# launch or worker holds it. A mutex a crashed process left behind counts as
+# acquired. One Windows refuses to open (UnauthorizedAccessException: an elevated
+# coop of the same account created it in this session with its own access list,
+# or the other way round) is one another process of this account holds: $null,
+# never an error out of a launch or a worker.
+function Get-CoopToolsFollowMutexName {
+  $key = ConvertTo-CoopComparablePath (Get-CoopProfileDir)
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try { $hex = -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($key)) | ForEach-Object { $_.ToString('x2') }) }
+  finally { $sha.Dispose() }
+  return 'coop-tools-follow-' + $hex.Substring(0, 16)
+}
+# The named mutex itself (its own function so a fixture can stand in for Windows).
+function New-CoopToolsFollowMutex { return (New-Object System.Threading.Mutex($false, (Get-CoopToolsFollowMutexName)) -ErrorAction Stop) }
+function Lock-CoopToolsFollow {
+  $mutex = $null
+  try { $mutex = New-CoopToolsFollowMutex }
+  catch {
+    $inner = $_.Exception
+    while ($inner -and -not ($inner -is [System.UnauthorizedAccessException]) -and $inner.InnerException) { $inner = $inner.InnerException }
+    if ($inner -is [System.UnauthorizedAccessException]) { return $null }
+    throw
+  }
+  if (-not $mutex) { return $null }
+  $got = $false
+  try { $got = $mutex.WaitOne(0) }
+  catch [System.Threading.AbandonedMutexException] { $got = $true }
+  catch { $mutex.Dispose(); throw }
+  if (-not $got) { $mutex.Dispose(); return $null }
+  return $mutex
+}
+function Unlock-CoopToolsFollow($Mutex) {
+  if (-not $Mutex) { return }
+  try { $Mutex.ReleaseMutex() } catch { }
+  $Mutex.Dispose()
+}
+# The mutex can already be held before the worker has written its running record.
+function Get-CoopToolsFollowBusyLine($State = (Get-CoopToolsFollowState)) {
+  $since = if ($State -and $State.result -eq 'running' -and $State.started) { " (started $(Format-CoopToolsFollowClock $State.started))" } else { '' }
+  return "coop is updating this account's tools right now${since}; check again in a few minutes"
+}
+# Once Pi or the window is started: when the launch decided 'due', claim the run
+# under the profile's mutex, deciding again from the record as it is now (a
+# launch that decided 'due' at the same moment finds this claim, a fresh
+# running record with pid 0, and starts nothing; a worker at work holds the
+# mutex), and start scripts\tools-follow.ps1. Returns 'started', 'none' or
+# 'failed' (the claim is taken back; the next launch tries).
+function Start-CoopToolsFollowAtLaunch {
+  $plan = $script:CoopToolsFollowPlan
+  if (-not $plan -or $plan.Action -ne 'due') { return 'none' }
+  $claimed = $false
+  $mutex = $null
+  try {
+    $mutex = Lock-CoopToolsFollow
+    if (-not $mutex) { return 'none' }
+    $plan = Get-CoopToolsFollowLaunchPlan
+    if ($plan.Action -ne 'due') { return 'none' }
+    $attempts = 1
+    if ($plan.State -and ((Get-CoopToolsFollowRecordTools $plan.State) -eq (Get-CoopStampToolsKey $plan.Stamp))) { try { $attempts = [int]$plan.State.attempts + 1 } catch { $attempts = 2 } }
+    $record = [ordered]@{
+      schema_version = 1; stamp = [string]$plan.Stamp; tools = (Get-CoopStampToolsKey $plan.Stamp); version = [string]$script:CoopVersion; result = 'running'
+      pid = 0; pid_started = 0; started = (Get-Date).ToString('o'); finished = ''; attempts = $attempts; pending = @(); reported = $false
+    }
+    Write-CoopToolsFollowState $record
+    $claimed = $true
+    # The worker takes the mutex itself; released before it starts.
+    Unlock-CoopToolsFollow $mutex
+    $mutex = $null
+    Start-CoopBackgroundScript -Script (Join-Path $script:CoopRoot 'scripts\tools-follow.ps1') -Arguments @('-Run') -WorkingDirectory (Get-CoopProfileDir) -OutFile (Join-Path (Get-CoopProfileDir) 'logs\tools-follow.out')
+    return 'started'
+  } catch {
+    if ($claimed) {
+      # The claim of a worker that never started would hold the next launch off for an hour.
+      $now = Get-CoopToolsFollowState
+      if ($now -and ((Get-CoopToolsFollowPid $now) -eq 0) -and ([string]$now.result -eq 'running')) {
+        if ($plan.State) { try { Write-CoopToolsFollowState $plan.State } catch { } }
+        else { Remove-Item -LiteralPath (Get-CoopToolsFollowFile) -Force -ErrorAction SilentlyContinue }
+      }
+    }
+    return 'failed'
+  } finally { Unlock-CoopToolsFollow $mutex }
+}
+# One timestamped line appended to a log kept under $MaxBytes: past it the file
+# is cut to its newest half, at a line start (the rule scripts\auto-update.ps1
+# keeps for update.log; that script stays standalone, so the worker has its own
+# copy here and loads nothing of it: its Get-CoopFileSha256 runs on Get-FileHash,
+# which a Windows PowerShell 5.1 started with pwsh 7's PSModulePath cannot
+# load, and would have replaced this library's .NET one).
+function Add-CoopBoundedLogLine([string]$File, [string]$Text, [int]$MaxBytes = 1048576) {
+  $dir = Split-Path -Parent $File
+  if (-not (Test-Path -LiteralPath $dir -PathType Container)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $line = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' ' + $Text + "`r`n"
+  if ((Test-Path -LiteralPath $File -PathType Leaf) -and ((Get-Item -LiteralPath $File).Length + $line.Length -gt $MaxBytes)) {
+    $bytes = [System.IO.File]::ReadAllBytes($File)
+    $keep = [Math]::Floor($MaxBytes / 2)
+    if ($bytes.Length -gt $keep) {
+      $tail = New-Object byte[] $keep
+      [Array]::Copy($bytes, $bytes.Length - $keep, $tail, 0, $keep)
+      $text = $utf8.GetString($tail)
+      $nl = $text.IndexOf("`n")
+      if ($nl -ge 0) { $text = $text.Substring($nl + 1) }
+      [System.IO.File]::WriteAllText($File, $text, $utf8)
+    }
+  }
+  [System.IO.File]::AppendAllText($File, $line, $utf8)
+}
+# One line to <profile>\logs\tools-follow.log (kept under 1 MB). Fail-soft.
+function Write-CoopToolsFollowLog([string]$Text) {
+  try { Add-CoopBoundedLogLine (Get-CoopToolsFollowLogFile) $Text } catch { }
+}
+# The running processes as rows (Name, ProcessId, ExecutablePath, CommandLine):
+# Win32_Process where it answers (Windows), else Get-Process (no command line).
+function Get-CoopProcessRows {
+  try { return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Select-Object Name, ProcessId, ExecutablePath, CommandLine) } catch { }
+  try { return @(Get-Process -ErrorAction Stop | Select-Object @{ n = 'Name'; e = { $_.ProcessName } }, @{ n = 'ProcessId'; e = { $_.Id } }, @{ n = 'ExecutablePath'; e = { $_.Path } }, @{ n = 'CommandLine'; e = { '' } }) } catch { return @() }
+}
+# The plan's pipx tools a running process holds open (Windows locks the files a
+# process runs from, so a pipx reinstall over them fails or leaves a half-written
+# environment): a tool when a process runs from its environment
+# (<pipx venvs>\<tool>\...). Pure given $Processes rows (a fixture's fakes); by
+# default Get-CoopProcessRows. Names, in the order asked.
+function Get-CoopToolsInUse {
+  param([string[]]$PipxTools = @(), $Processes = $null, [string]$VenvsDir = '')
+  if ($null -eq $Processes) { $Processes = Get-CoopProcessRows }
+  if (-not $VenvsDir) { $VenvsDir = Get-CoopPipxVenvsDir }
+  $venvKey = ConvertTo-CoopPathKey $VenvsDir
+  $busy = @()
+  foreach ($p in @($Processes)) {
+    if ($null -eq $p) { continue }
+    try { if ($p.ProcessId -and ([int]$p.ProcessId -eq $PID)) { continue } } catch { }
+    $exe = ConvertTo-CoopPathKey ([string]$p.ExecutablePath)
+    foreach ($t in @($PipxTools)) {
+      if (-not $t -or -not $venvKey -or -not $exe) { continue }
+      if ($exe.StartsWith($venvKey + '\' + $t.ToLowerInvariant() + '\') -and ($busy -notcontains $t)) { $busy += $t }
+    }
+  }
+  return @($busy)
+}
+function New-CoopToolsFollowRow([string]$Name, [bool]$Ok, [string]$Message, [bool]$Busy = $false) {
+  return [pscustomobject]@{ Name = $Name; Ok = $Ok; Busy = $Busy; Message = $Message }
+}
+# The worker's work: the fleet plan's per-account tools (the pipx tools, the
+# Fabric CLI), each through the same convergence function install and update run
+# (Invoke-CoopPipxConverge with Sync-CoopToolLibraries inside it,
+# Invoke-CoopFabricCliConverge then Sync-CoopFabricPythonPackages), independent
+# of one another: one failure stops nothing else. A tool a running process holds
+# is left alone, and what that means depends on whether it needs replacing (the
+# judgement Get-CoopDriftedPythonTools makes, the one coop update makes, and the
+# libraries injected into its environment against their pins,
+# Get-CoopDriftedToolLibraries: pyodbc in coop-data-doc, fabric-cicd and pyodbc
+# in the Fabric CLI, which its converge would bring along): a tool with all of
+# that at its pin is ok as it is (a running tool is the common case, not a
+# fault: the window's own MCP servers, a data_doc scan), a tool or a library of
+# its behind the pin is reported busy and tried again later. The check runs per
+# tool, right before its converge, so a tool started a moment ago is seen. Not here: Pi and the npm
+# authoring tools (the package's bundled npm prefix carries them, machine-wide),
+# the extension tree (the sync's), the ODBC driver (the installer's elevated
+# step; doctor reports it), and no Python is installed (coop update's py/winget
+# ladder needs a console). Returns rows @{ Name; Ok; Busy; Message }.
+function Invoke-CoopToolsFollowConverge {
+  $plan = Get-CoopFleetPlan
+  $rows = @()
+  $drifted = @(Get-CoopDriftedPythonTools | ForEach-Object { $_.Name })
+  foreach ($tool in $plan.PythonTools) {
+    if (@(Get-CoopToolsInUse -PipxTools @($tool.Name)).Count) {
+      $libs = @(Get-CoopDriftedToolLibraries $tool.Name)
+      if ($drifted -notcontains $tool.Name -and $libs.Count -eq 0) { $rows += New-CoopToolsFollowRow $tool.Name $true "$($tool.Name) $($tool.Pin) matches manifest (in use by a running process; left as it is)"; continue }
+      $rows += New-CoopToolsFollowRow $tool.Name $false "$($tool.Name) is in use by a running process; skipped$(Format-CoopDriftedToolLibraries $libs)" $true; continue
+    }
+    $r = $null
+    try { $r = Invoke-CoopPipxConverge -Package $tool.Name -Pin $tool.Pin -Edge $false -Force $false } catch { $r = Coop-UnitResult $false "$($tool.Name): $($_.Exception.Message)" }
+    $rows += New-CoopToolsFollowRow $tool.Name ([bool]$r.ok) ([string]$r.msg)
+  }
+  if ($plan.Fabric) {
+    $fab = $plan.Fabric
+    if (@(Get-CoopToolsInUse -PipxTools @($fab.Name)).Count) {
+      $libs = @(Get-CoopDriftedToolLibraries $fab.Name)
+      if ($drifted -notcontains $fab.Name -and $libs.Count -eq 0) { $rows += New-CoopToolsFollowRow $fab.Name $true "Microsoft Fabric CLI $($fab.Pin) matches manifest (in use by a running process; left as it is)" }
+      else { $rows += New-CoopToolsFollowRow $fab.Name $false "the Microsoft Fabric CLI is in use by a running process; skipped$(Format-CoopDriftedToolLibraries $libs)" $true }
+    }
+    else {
+      $fabricPlan = Get-CoopFabricPipxPlan
+      if (-not $fabricPlan) { $rows += New-CoopToolsFollowRow $fab.Name $false 'Microsoft Fabric CLI needs Python 3.10-3.13 (coop update installs one)' }
+      else {
+        $r = $null
+        try { $r = Invoke-CoopFabricCliConverge -Package $fab.Name -Pin $fab.Pin -Edge $false -Force $false -Python ([string]$fabricPlan.Python) -FetchPython ([string]$fabricPlan.FetchFlag) -Command 'coop update' } catch { $r = Coop-UnitResult $false "$($fab.Name): $($_.Exception.Message)" }
+        $rows += New-CoopToolsFollowRow $fab.Name ([bool]$r.ok) ([string]$r.msg)
+        if ($r.ok -and (Get-CoopPipxToolVersion $fab.Name)) {
+          $libsOk = $false
+          try { $libsOk = [bool](Sync-CoopFabricPythonPackages $false) } catch { $libsOk = $false }
+          $rows += New-CoopToolsFollowRow 'Fabric Python runtime' $libsOk $(if ($libsOk) { 'fabric-cicd and pyodbc at their pins' } else { 'the Fabric Python runtime (fabric-cicd, pyodbc) did not converge' })
+        }
+      }
+    }
+  }
+  return @($rows)
+}
+# One worker run (scripts\tools-follow.ps1 -Run): under the profile's mutex,
+# record running with this pid, converge, record the outcome; on a clean outcome,
+# when this version's sync already ran for the account, the setup marker too
+# (the account then matches the package: nothing pending). Returns the
+# result: 'clone', 'first-run' (nothing recorded for the account: the window's
+# first launch installs everything once, and a record from here would make it
+# take a sync for that setup), 'current' (the marker or the record carries this
+# package's tool pins), 'running' (another worker holds the mutex or is alive),
+# 'ok', 'failed' or 'busy'.
+function Invoke-CoopToolsFollowRun {
+  if (-not ($script:CoopBundledRuntime -and (Test-CoopMachineInstall))) { return 'clone' }
+  $want = Get-CoopBundledSetupStamp
+  if (-not $want) { return 'current' }
+  $done = Get-CoopBundledSetupDoneStamp
+  if (-not $done) { return 'first-run' }
+  if ((Get-CoopStampToolsKey $done) -eq (Get-CoopStampToolsKey $want)) { return 'current' }
+  $mutex = Lock-CoopToolsFollow
+  if (-not $mutex) { return 'running' }
+  try { return (Invoke-CoopToolsFollowRunLocked $want) } finally { Unlock-CoopToolsFollow $mutex }
+}
+function Invoke-CoopToolsFollowRunLocked([string]$want) {
+  $state = Get-CoopToolsFollowState
+  $wantTools = Get-CoopStampToolsKey $want
+  $attempts = 1
+  if ($state -and ((Get-CoopToolsFollowRecordTools $state) -eq $wantTools)) {
+    if ([string]$state.result -eq 'ok') { return 'current' }
+    $statePid = Get-CoopToolsFollowPid $state
+    if ([string]$state.result -eq 'running' -and ($statePid -ne 0) -and ($statePid -ne $PID) -and (Test-CoopToolsFollowWorkerAlive $state)) { return 'running' }
+    try { $attempts = [Math]::Max(1, [int]$state.attempts) } catch { $attempts = 1 }
+    # The launch that started this worker counted the attempt; a worker run by hand counts its own.
+    if ([string]$state.result -ne 'running') { $attempts++ }
+  }
+  $myStart = 0
+  try { $myStart = (New-Object System.DateTimeOffset([System.Diagnostics.Process]::GetCurrentProcess().StartTime)).ToUnixTimeSeconds() } catch { $myStart = 0 }
+  $record = [ordered]@{
+    schema_version = 1; stamp = $want; tools = $wantTools; version = [string]$script:CoopVersion; result = 'running'
+    pid = $PID; pid_started = $myStart; started = (Get-Date).ToString('o'); finished = ''; attempts = $attempts; pending = @(); reported = $false
+  }
+  Write-CoopToolsFollowState $record
+  Write-CoopToolsFollowLog "started for coop $($script:CoopVersion) ($want), attempt $attempts"
+  $rows = @()
+  try { $rows = @(Invoke-CoopToolsFollowConverge) } catch { $rows = @(New-CoopToolsFollowRow 'tools' $false "the run stopped: $($_.Exception.Message)") }
+  # A plan with nothing in it is not a clean run: the manifest names tools for every
+  # account, so none read means the manifest could not be read. Recorded, retried.
+  if ($rows.Count -eq 0) { $rows = @(New-CoopToolsFollowRow 'tools' $false 'nothing to converge: the release manifest named no tool for this account (could it not be read?)') }
+  $pending = @()
+  $busyCount = 0
+  foreach ($row in $rows) {
+    Write-CoopToolsFollowLog ("{0}: {1} {2}" -f $row.Name, $(if ($row.Ok) { 'ok' } elseif ($row.Busy) { 'busy' } else { 'failed' }), $row.Message)
+    if (-not $row.Ok) { $pending += "$($row.Name): $($row.Message)"; if ($row.Busy) { $busyCount++ } }
+  }
+  $result = if ($pending.Count -eq 0) { 'ok' } elseif ($busyCount -eq $pending.Count) { 'busy' } else { 'failed' }
+  $record['result'] = $result
+  $record['pending'] = @($pending)
+  $record['finished'] = (Get-Date).ToString('o')
+  Write-CoopToolsFollowState $record
+  if ($result -eq 'ok') {
+    # The tools are the marker's one half; the version's sync (the window's
+    # launch, coop update) is the other, and the marker is written by whichever
+    # finishes second (Resolve-CoopBundledSetupAction when it is the sync).
+    Reset-CoopLaunchPiVersion
+    if (-not (Test-CoopBundledSyncPending)) { Set-CoopBundledSetupDone }
+  }
+  Write-CoopToolsFollowLog "finished: $result ($($rows.Count) component(s), $($pending.Count) behind)"
+  return $result
+}
+# The `coop update --check` row for this account's tools on a machine install.
+function Get-CoopToolsFollowCheckLine {
+  $plan = Get-CoopToolsFollowLaunchPlan
+  switch ($plan.Action) {
+    'current' { return "at this package's pins (version $($script:CoopVersion)); coop update refreshes the extensions and settings" }
+    'due' { return "behind this package's pins; coop updates them by itself at the next coop launch, in the background; coop update does it now" }
+    'running' { return "being updated right now (started $(Format-CoopToolsFollowClock $plan.State.started)); check again in a few minutes" }
+    'wait' { return "behind this package's pins; $(Get-CoopToolsFollowNote); coop update does it now" }
+    'first-run' { return "not set up for this account yet; the coop window's first launch does it, or now: coop update" }
+    'off' { return 'automatic updates are off in this environment (COOP_NO_TOOLS_FOLLOW); coop update does it now' }
+  }
+  return 'not a machine install'
+}
+# The one phrase doctor's "older than manifest" rows and `coop update --check`
+# add on a machine install: what coop does about it by itself. '' elsewhere, and
+# when nothing is pending.
+function Get-CoopToolsFollowNote {
+  try {
+    $plan = Get-CoopToolsFollowLaunchPlan
+    switch ($plan.Action) {
+      'due' { return 'on this machine''s install coop updates this account''s tools by itself at the next coop launch' }
+      'running' { return (Get-CoopToolsFollowBusyLine $plan.State) }
+      'wait' {
+        $since = ConvertTo-CoopToolsFollowTime $plan.State.finished
+        if ($null -eq $since) { $since = ConvertTo-CoopToolsFollowTime $plan.State.started }
+        $retry = if ($null -ne $since) { $since.AddMinutes((Get-CoopToolsFollowRetryMinutes $plan.State)) } else { $null }
+        return "coop's automatic tool update at $(Format-CoopToolsFollowClock $plan.State.started) did not finish ($(Get-CoopToolsFollowPendingText $plan.State 100)); it tries again at a coop launch after $(Format-CoopToolsFollowClock $retry)"
+      }
+      'first-run' { return 'this account''s tools are set up by the coop window''s first launch, or now by coop update' }
+    }
+  } catch { }
+  return ''
 }
 # npm's global package root inside the bundled prefix (npm's own layout:
 # <prefix>\node_modules on Windows, <prefix>/lib/node_modules elsewhere).
@@ -685,14 +1459,38 @@ function Enable-CoopStartupDefault {
 
 # The per-account marker of the version this account last launched.
 function Get-CoopLastSeenVersionFile { return (Join-Path (Get-CoopProfileDir) 'last-seen-version') }
+# Claim before printing so two simultaneous launches cannot announce a version
+# twice. Each kind of notice has its own per-account claim.
+function New-CoopUpdateNoticeClaim([ValidateSet('ready', 'updated', 'nudge')][string]$Kind, [string]$Version) {
+  if ($Version -notmatch '^\d+\.\d+\.\d+$') { return $false }
+  $claim = $null
+  try {
+    $dir = Join-Path (Get-CoopProfileDir) 'update-notices' -ErrorAction Stop
+    $claim = Join-Path $dir "$Kind-$Version" -ErrorAction Stop
+    [void][IO.Directory]::CreateDirectory($dir)
+    $file = [IO.File]::Open($claim, 'CreateNew', 'Write', 'None')
+    $file.Dispose()
+    return $true
+  } catch {
+    # An existing claim belongs to another launch. If storage failed, show the notice.
+    return (-not [IO.File]::Exists($claim))
+  }
+}
+# Only a recorded release followed by a newer release is an installed update.
+function Test-CoopInstalledUpdate([string]$Installed, [string]$LastSeen) {
+  $release = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+  return ($LastSeen -match $release -and $Installed -match $release -and (Test-CoopVersionNewer $Installed $LastSeen))
+}
 # The launch lines about updates, pure: the installed version changed since this
 # account's last launch, and an update waiting for coop to close. @() otherwise.
 function Get-CoopUpdateLines {
-  param([string]$Installed, [string]$LastSeen, $State, [string]$ReleaseUrl = '')
+  param([string]$Installed, [string]$LastSeen, $State, [string]$ReleaseUrl = '', [switch]$Brief)
   $lines = @()
-  if ($LastSeen -and $Installed -and ($LastSeen -ne $Installed)) {
+  if (Test-CoopInstalledUpdate $Installed $LastSeen) {
     $url = if ($ReleaseUrl) { $ReleaseUrl } else { "https://github.com/kabukisensei/coop-agent/releases/tag/v$Installed" }
-    $lines += "coop updated to v$Installed (this machine): $url. Your client's sessions and settings are unchanged."
+    $line = "coop updated to v$Installed (this machine): $url."
+    if (-not $Brief) { $line += " Your client's sessions and settings are unchanged." }
+    $lines += $line
   }
   if ($State -and $State.pending_version -and (([string]$State.last_result) -like 'waiting*') -and (Test-CoopVersionNewer ([string]$State.pending_version) $Installed)) {
     $lines += "An update to v$($State.pending_version) is ready; it installs within the hour after coop closes."
@@ -704,19 +1502,34 @@ function Get-CoopUpdateLines {
 # one waiting; then the per-account marker moves to this version. Fail-soft and
 # silent on the account's very first launch (nothing to compare with).
 function Write-CoopUpdateLines {
+  param([switch]$DeferInstalled)
   if (-not (Test-CoopMachineInstall)) { return }
   try {
     $file = Get-CoopLastSeenVersionFile
     $seen = ''
-    if (Test-Path -LiteralPath $file -PathType Leaf) { $seen = ([System.IO.File]::ReadAllText($file)).Trim() }
+    $unread = $false
+    # A history that exists but cannot be read now stays for a later launch.
+    try { $seen = ([IO.File]::ReadAllText($file)).Trim() } catch { $unread = [IO.File]::Exists($file) }
     $state = Get-CoopUpdateState
     $url = ''
-    if ($state -and ([string]$state.installed_version -eq [string]$script:CoopVersion) -and $state.release_url) { $url = [string]$state.release_url }
-    foreach ($line in (Get-CoopUpdateLines -Installed ([string]$script:CoopVersion) -LastSeen $seen -State $state -ReleaseUrl $url)) {
-      Coop-Info $line
-      if ($null -ne $script:CoopWarnSink) { [void]$script:CoopWarnSink.Add($line) }
+    $installed = [string]$script:CoopVersion
+    # The task may already be linking to the next release while it waits.
+    if ($state -and ([string]$state.installed_version -eq $installed) -and
+        ([string]$state.release_url).EndsWith("/releases/tag/v$installed", [StringComparison]::Ordinal)) {
+      $url = [string]$state.release_url
     }
-    if ($seen -ne [string]$script:CoopVersion) {
+    $lines = @(Get-CoopUpdateLines -Installed $installed -LastSeen $seen -State $state -ReleaseUrl $url -Brief)
+    $changed = Test-CoopInstalledUpdate $installed $seen
+    $pending = $state -and ([string]$state.last_result -like 'waiting*') -and (Test-CoopVersionNewer ([string]$state.pending_version) $installed)
+    if ($pending -and (New-CoopUpdateNoticeClaim 'ready' $state.pending_version)) {
+      Coop-Notice $lines[-1]
+      # Keep the installed notice eligible for the next launch.
+      if ($changed) { return }
+    } elseif ($changed) {
+      if ($DeferInstalled) { return }
+      if (New-CoopUpdateNoticeClaim 'updated' $installed) { Coop-Notice $lines[0] }
+    }
+    if (-not $unread -and $seen -ne [string]$script:CoopVersion) {
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
       [System.IO.File]::WriteAllText($file, [string]$script:CoopVersion)
     }
@@ -3356,9 +4169,8 @@ function Sync-CoopExtensionFleet {
 #
 # Cached: a verified check stamps the tenant id into <agent-dir>/.az-ok. Tokens
 # live ~60 minutes and `az` cold-starts in ~1-3s, so within 30 minutes of a
-# success for the SAME tenant no az call is made. A failed check (or a stale,
-# missing or mismatched marker) re-checks; marker I/O is best-effort and never
-# fails the launch.
+# success for the SAME tenant no az call is made. Failures have a separate
+# ten-minute retry window, invalidated by onboarding or changed CLI login state.
 
 # Resolve the client Azure tenant. The chain and its
 # rules live in one place, `lib/warehouse_mcp.py tenant`. Returns
@@ -3609,8 +4421,8 @@ function Get-CoopAzTokenRc {
 # not exist (the contract's fabric.tenant_id wins over ~/.coop/config), else the
 # token command that shows az's full error.
 function Get-CoopAzFailureHint {
-  param([string]$Tenant)
-  if ($script:CoopAzLastError -like '*AADSTS90002*') {
+  param([string]$Tenant, [bool]$InvalidTenant = ($script:CoopAzLastError -like '*AADSTS90002*'))
+  if ($InvalidTenant) {
     return 'fix the tenant id: run coop onboard --config-only (or fabric.tenant_id in the project''s .coop/project.yml)'
   }
   return (Get-CoopAzTokenHint $Tenant)
@@ -3622,6 +4434,60 @@ function Get-CoopAzFailureText {
   $text = "token check failed for tenant $Tenant (not an auth error)"
   if ($script:CoopAzLastError) { $text += ": $($script:CoopAzLastError)" }
   return $text
+}
+
+# Watch the directory az selects with AZURE_CONFIG_DIR or Python's expanduser("~").
+# Only metadata enters the key. An uncertain path disables the failure shortcut.
+function Get-CoopAzFailureKey([string]$Tenant, [bool]$CanLogin) {
+  try {
+    $dir = $env:AZURE_CONFIG_DIR
+    if (-not $dir) {
+      if ($env:OS -eq 'Windows_NT') {
+        $cliHome = $env:USERPROFILE
+        if (-not $cliHome -and $env:HOMEPATH) { $cliHome = $env:HOMEDRIVE + $env:HOMEPATH }
+      } else {
+        $cliHome = $env:HOME
+        if (-not $cliHome) { $cliHome = [Environment]::GetFolderPath('UserProfile') }
+      }
+      if (-not $cliHome) { return '' }
+      $dir = [IO.Path]::Combine($cliHome, '.azure')
+    }
+    # Relative overrides resolve against az's working directory. Start-Process
+    # on Windows uses the current PowerShell location. Process.Start on Unix
+    # inherits the process working directory. A literal tilde stays literal.
+    if ($env:OS -eq 'Windows_NT') { $dir = [IO.Path]::Combine((Get-Location).ProviderPath, $dir) }
+    $dir = [IO.Path]::GetFullPath($dir)
+    $parts = @($Tenant, $CanLogin, (Get-CoopClientPlatform), $dir)
+    foreach ($name in @('azureProfile.json', 'msal_token_cache.bin', 'msal_token_cache.json', 'service_principal_entries.bin', 'service_principal_entries.json', 'accessTokens.json', 'config', 'clouds.config')) {
+      try {
+        $file = Get-Item -LiteralPath (Join-Path $dir $name) -Force -ErrorAction Stop
+        $parts += "$($file.LastWriteTimeUtc.Ticks)/$($file.Length)"
+      } catch [System.Management.Automation.ItemNotFoundException] { $parts += '-' }
+    }
+    return ($parts -join "`n")
+  } catch { return '' }
+}
+
+# Store only the failure kind. Keep CLI stderr in the original warning only.
+function Write-CoopAzFailureWarning([string]$Kind, [string]$Tenant, [switch]$Cached) {
+  $ending = if ($Cached) { '; not re-checked.' } else { '; continuing.' }
+  switch ($Kind) {
+    'timeout' {
+      Coop-Warn "Azure token check timed out for tenant $Tenant (network or VPN?)$ending" (Get-CoopAzTokenHint $Tenant)
+    }
+    { $_ -in 'token', 'invalid-tenant' } {
+      $reason = if (-not $Cached) { Get-CoopAzFailureText $Tenant }
+        elseif ($Kind -eq 'invalid-tenant') { "token check failed for tenant $Tenant (AADSTS90002): the configured tenant id was invalid" }
+        else { "token check failed for tenant $Tenant (not an auth error)" }
+      Coop-Warn "Azure $reason$ending" (Get-CoopAzFailureHint $Tenant ($Kind -eq 'invalid-tenant'))
+    }
+    default {
+      $reason = if ($Cached) { "Azure sign-in for tenant $Tenant was not verified at the last check" }
+        elseif ($Kind -eq 'login') { "Azure sign-in for tenant $Tenant is not verified" }
+        else { "Azure: not signed in to tenant $Tenant" }
+      Coop-Warn "$reason$ending" (Get-CoopAzLoginHint $Tenant)
+    }
+  }
 }
 
 function Invoke-CoopAzPreflight {
@@ -3643,11 +4509,25 @@ function Invoke-CoopAzPreflight {
     try { $cached = ([System.IO.File]::ReadAllText($marker)).Trim() } catch { }
     if ($cached -ceq $tenant) { return }
   }
-  $rc = Get-CoopAzTokenRc -Tenant $tenant
+  $failure = Join-Path $agentDir '.az-fail'
   $tried = $false
   $interactive = $false
   try { $interactive = (-not [Console]::IsInputRedirected) -and (-not [Console]::IsErrorRedirected) } catch { }
-  if ($rc -eq 1 -and ($interactive -or $env:COOP_ASSUME_YES -eq '1')) {
+  $canLogin = $interactive -or $env:COOP_ASSUME_YES -eq '1'
+  $key = Get-CoopAzFailureKey $tenant $canLogin
+  try {
+    $last = Get-Item -LiteralPath $failure -Force -ErrorAction Stop
+    $age = ([datetime]::UtcNow - $last.LastWriteTimeUtc).TotalMinutes
+    if ($key -and $age -ge 0 -and $age -lt 10) {
+      $kind, $savedKey = [IO.File]::ReadAllText($failure) -split "`n", 2
+      if ($savedKey -ceq $key -and $kind -cin 'login', 'signed-out', 'timeout', 'invalid-tenant', 'token') {
+        Write-CoopAzFailureWarning $kind $tenant -Cached
+        return
+      }
+    }
+  } catch { }
+  $rc = Get-CoopAzTokenRc -Tenant $tenant
+  if ($rc -eq 1 -and $canLogin) {
     $tried = $true
     Coop-Info "Opening Azure sign-in for tenant $tenant..."
     $login = Invoke-CoopAz -Seconds 300 -AzArgs @('login', '--tenant', $tenant, '--allow-no-subscriptions', '--output', 'none')
@@ -3659,21 +4539,27 @@ function Invoke-CoopAzPreflight {
   if ($rc -eq 0) {
     try {
       New-Item -ItemType Directory -Force -Path $agentDir -ErrorAction SilentlyContinue | Out-Null
+      Remove-Item -LiteralPath $failure -Force -ErrorAction SilentlyContinue
       [System.IO.File]::WriteAllText($marker, $tenant)
     } catch { }
     if ($tried) { Coop-Ok "Signed in to Azure for tenant $tenant." }
     return
   }
   Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
-  if ($tried) {
-    Coop-Warn "Azure sign-in for tenant $tenant is not verified; continuing." (Get-CoopAzLoginHint $tenant)
-  } elseif ($rc -eq 124) {
-    Coop-Warn "Azure token check timed out for tenant $tenant (network or VPN?); continuing." (Get-CoopAzTokenHint $tenant)
-  } elseif ($rc -eq 1) {
-    Coop-Warn "Azure: not signed in to tenant $tenant; continuing." (Get-CoopAzLoginHint $tenant)
-  } else {
-    Coop-Warn "Azure $(Get-CoopAzFailureText $tenant); continuing." (Get-CoopAzFailureHint $tenant)
+  $kind = if ($tried) { 'login' }
+    elseif ($rc -eq 124) { 'timeout' }
+    elseif ($rc -eq 1) { 'signed-out' }
+    elseif ($script:CoopAzLastError -like '*AADSTS90002*') { 'invalid-tenant' }
+    else { 'token' }
+  # Keep the snapshot from before the probe. A login during the probe must
+  # invalidate this failure just as one after it would.
+  if ($key) {
+    try {
+      [void][IO.Directory]::CreateDirectory($agentDir)
+      [IO.File]::WriteAllText($failure, "$kind`n$key")
+    } catch { }
   }
+  Write-CoopAzFailureWarning $kind $tenant
 }
 
 # --- Repo staleness (fleet drift) ---------------------------------------------
@@ -3742,8 +4628,8 @@ function Invoke-CoopRepoFetchThrottled {
 # missing, or the count is unknowable, so a checkout that is ahead, diverged or
 # held is never told to run an update that would not move it.
 function Get-CoopRepoBehindCount {
+  param([string]$Tag = (Get-CoopRepoNextRelease))
   $ErrorActionPreference = 'Continue'
-  $tag = Get-CoopRepoNextRelease
   if (-not $tag) { return 0 }
   $out = Get-CoopRepoGitLine @('rev-list', '--count', "HEAD..refs/tags/$tag")
   if ($out -match '^\d+$') { return [int]$out }
@@ -3758,8 +4644,10 @@ function Invoke-CoopUpdateNudge {
   if (-not (Invoke-CoopRepoFetchThrottled)) { return }
   $tag = Get-CoopRepoNextRelease
   if (-not $tag) { return }
-  $behind = Get-CoopRepoBehindCount
-  if ($behind -gt 0) { Coop-Warn "coop-agent is $behind commit(s) behind release $tag — run: coop update" }
+  $behind = Get-CoopRepoBehindCount -Tag $tag
+  if ($behind -gt 0 -and (New-CoopUpdateNoticeClaim 'nudge' $tag.Substring(1))) {
+    Coop-Warn "coop-agent is $behind commit(s) behind release $tag — run: coop update"
+  }
 }
 
 # First output line of a read-only git query against the coop-agent checkout; ''
@@ -4619,6 +5507,37 @@ function Get-CoopSourcedWheel($Source, [string]$Pin) {
 # an optional extra of the package; the pin is python_tools.pyodbc, the one the
 # Fabric CLI environment carries, so the coop window package's wheel serves both.
 $script:CoopToolLibraries = @{ 'coop-data-doc' = @('pyodbc') }
+# The libraries a tool's environment carries beyond the tool: its own
+# (CoopToolLibraries) and, for the Fabric CLI, the Fabric Python runtime
+# (fabric-cicd, pyodbc; Sync-CoopFabricPythonPackages converges those).
+function Get-CoopToolLibraryNames([string]$Package) {
+  $libs = @($script:CoopToolLibraries[$Package] | Where-Object { $_ })
+  if ($Package -eq $script:CoopFabricCliPackage) { $libs += @($script:CoopFabricRuntimeLibraries) }
+  return @($libs)
+}
+# The libraries of a tool's environment that are not at their manifest pin: not
+# there, or another version (one metadata read each; a library without a pin is
+# not judged). Rows @{ Name; Pin; Installed }, in the order of the names. The
+# judgement Sync-CoopToolLibraries and Sync-CoopFabricPythonPackages act on, and
+# the one the tools follow makes before it leaves a running tool as it is.
+function Get-CoopDriftedToolLibraries([string]$Package) {
+  $out = @()
+  foreach ($lib in (Get-CoopToolLibraryNames $Package)) {
+    $pin = Coop-ManifestGet -Key "python_tools.$lib"
+    if (-not $pin) { continue }
+    $installed = [string](Get-CoopVenvDistVersion $Package $lib)
+    if ($installed -ne $pin) { $out += [pscustomobject]@{ Name = [string]$lib; Pin = [string]$pin; Installed = $installed } }
+  }
+  return @($out)
+}
+# The drift rows as one phrase for a message: '' when none, else
+# " (<lib> <installed or 'not installed'>, pin <pin>; ...)".
+function Format-CoopDriftedToolLibraries($Rows) {
+  $parts = @()
+  foreach ($r in @($Rows)) { if ($null -ne $r) { $parts += "$($r.Name) $(if ($r.Installed) { $r.Installed } else { 'not installed' }), pin $($r.Pin)" } }
+  if ($parts.Count -eq 0) { return '' }
+  return " ($($parts -join '; '))"
+}
 # Converge them after the tool itself: a library already at its pin costs one
 # metadata read and no pipx inject. '' when all are in place, else what failed.
 function Sync-CoopToolLibraries([string]$Package) {

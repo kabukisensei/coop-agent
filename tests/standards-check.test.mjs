@@ -104,6 +104,8 @@ assert.equal(out.details.findings.length, 2);
 assert.match(out.content[0].text, /^standards_check: 1 problem\(s\) in the change, 1 pre-existing/);
 assert.equal(calls.length, 1, "exactly one model request");
 const call = calls[0];
+assert.equal(call.model.id, ctx().model.id, "the checker requests the selected model");
+assert.equal(call.model.provider, ctx().model.provider, "the checker requests the selected provider");
 assert.equal(call.model.baseUrl, "https://chatgpt.example/backend-api");
 assert.equal(call.context.messages.length, 1, "no conversation history reaches the checker");
 assert.match(call.context.systemPrompt, /You did not write the change/);
@@ -131,8 +133,10 @@ await unavailable(deps({ loadComplete: async () => async () => { throw new Error
 await unavailable(deps({ loadComplete: async () => async () => ({ stopReason: "error", errorMessage: "429" }) }), ctx(), "request errors");
 await unavailable(deps({ loadComplete: async () => async () => ({ stopReason: "stop", content: [{ type: "text", text: "Looks fine to me!" }] }) }), ctx(), "prose answer");
 
+const callsBeforeLiveOnly = calls.length;
 out = await createStandardsCheck(deps())("id", { files: [] }, undefined, undefined, ctx());
 assert.equal(out.details.state, "no_files");
+assert.equal(calls.length, callsBeforeLiveOnly, "running existing SQL without a file change costs no review request");
 const before = calls.length;
 out = await createStandardsCheck(deps())("id", { files: ["sql/same.sql"] }, undefined, undefined, ctx());
 assert.equal(out.details.state, "nothing_to_check");

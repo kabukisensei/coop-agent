@@ -18,6 +18,19 @@ $ErrorActionPreference = 'Continue'
 # Sync-CoopExtDeps, the pi-ai/pi-tui aligner the launch preflight also calls).
 . (Join-Path $PSScriptRoot '../lib/common.ps1')
 
+# coop sync takes no flags (install, update and doctor --fix run it bare). Help
+# prints the usage and exits 0; anything else on the line prints it and exits 2,
+# before anything is installed or written (a blank argument is no flag).
+$syncHelp = $args -ccontains '--help' -or $args -ccontains '-h' -or $args -ccontains '-?'
+foreach ($a in $args) {
+  if ([string]::IsNullOrWhiteSpace([string]$a)) { continue }
+  if (-not $syncHelp) { Coop-Err "sync: unknown flag '$a'" }
+  Coop-Say 'Usage: coop sync'
+  Coop-Say "  Brings coop's Pi extensions to their pins and places the read-only MCP config and brand assets (no flags)."
+  if ($syncHelp) { exit 0 }
+  exit 2
+}
+
 # coop renders its own footer/splash — no third-party powerline footer. The
 # extension fleet itself comes from the release manifest (Get-CoopFleetPlan).
 $PI_AGENT = Get-CoopPiAgentDir
@@ -92,9 +105,12 @@ if ($settingsPy) {
 }
 
 # --- 4. Managed Fabric Python runtime ----------------------------------------
-# Repair an existing Fabric environment, but never install Fabric itself.
+# Repair an existing Fabric environment, but never install Fabric itself. With
+# no keyboard (the window's launch runs this with its input redirected) a missing
+# ODBC driver is said, not asked about: the installer's elevated step installs
+# it, and a refused question here would fail every window launch.
 if ($env:COOP_SKIP_FABRIC_SYNC -ne '1' -and ($env:COOP_FABRIC_PYTHON -or (Get-CoopVenvPythonPath $script:CoopFabricCliPackage))) {
-  if ((Sync-CoopFabricPythonPackages) -and (Ensure-CoopFabricOdbcDriver $true)) {
+  if ((Sync-CoopFabricPythonPackages) -and (Ensure-CoopFabricOdbcDriver $true ([Console]::IsInputRedirected))) {
     $sqlStatus = Get-CoopFabricSqlRuntimeStatus
     if ($sqlStatus.state -eq 'ready') { Coop-Ok 'Fabric SQL Python runtime ready (pyodbc + ODBC Driver 18+)' }
     elseif ($sqlStatus.state -eq 'driver_missing') { Coop-Ok 'Fabric SQL Python packages converged (ODBC Driver 18+ remains operator-managed)' }

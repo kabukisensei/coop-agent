@@ -65,7 +65,10 @@ A new tip is picked on `session_start` and again on every `turn_start`, so the l
 
 Vibes are loaded from the **vibes directory** (see `COOP_VIBES_DIR`): each
 `*.txt` file is a "set", one tip per line; blank lines and `#` comments are
-ignored. If no vibe files are found, a small built-in fallback set of client-safe tips is used.
+ignored. Until someone picks a set, the rotation is the `professional` and `tips`
+sets only (what shows by default is on client screens); `coop-internal` (crew
+in-jokes) shows only when it is picked by name. If no vibe files are found, a small
+built-in fallback set of client-safe tips is used.
 A line may contain `{user}`; when shown it becomes the COOP profile name
 (`~/.coop/user.json`, the file `coop-profile` reads), else the OS login name, else
 `Dave`. Keep the placeholder to easter-egg lines so tips stay literal.
@@ -107,7 +110,9 @@ hook stays passive there.
 - **`/coop-vibe [set|all]`** — pick a vibe set, or show a fresh vibe.
   - `/coop-vibe` shows a new vibe from the current set.
   - `/coop-vibe <name>` switches to the set `<name>.txt` (warns if unknown).
-  - `/coop-vibe all` draws from every set, including `coop-internal` (the default rotation).
+  - `/coop-vibe all` draws from every set except `coop-internal`.
+  - `/coop-vibe coop-internal` is the only way to see the crew's set.
+  - With no set picked, the rotation is `professional` + `tips`.
 - **`/coop-splash`** — re-show the splash header (handy after the screen
   scrolls or clears).
 - **`/exit`** — quit coop, the same as Pi's `/quit` (people type it).

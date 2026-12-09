@@ -32,7 +32,8 @@ const N = 200;
 const text = (i) => Array.from({ length: 120 }, (_, n) => `SELECT ${n} AS c${n}, '${i}' AS v; -- line ${n}`).join("\n");
 
 function load(on) {
-  writeFileSync(join(HOME, ".coop", "config"), JSON.stringify({ features: { history: on } }));
+  // Every write here is a .md: history.paths "all" so each one is recorded (the cost measured is of recording).
+  writeFileSync(join(HOME, ".coop", "config"), JSON.stringify({ features: { history: on }, history: { paths: "all" } }));
   const handlers = {};
   cg.default({ on: (ev, h) => { handlers[ev] = h; }, registerCommand() {}, exec: async () => ({ stdout: "", stderr: "", code: 0 }) });
   return handlers;

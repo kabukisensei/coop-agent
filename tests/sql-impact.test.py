@@ -46,10 +46,23 @@ SQL_TOKEN = jwt("sql")
 # --- object names: identifier only, schema optional, brackets allowed -------------
 assert si.parse_object_name("dbo.vw_Sales") == ("dbo", "vw_Sales")
 assert si.parse_object_name("vw_Sales") == ("dbo", "vw_Sales")
-assert si.parse_object_name("[finance].[Ledger Transactions]") is None, "spaces need quoting the catalog cannot bind safely"
 assert si.parse_object_name("[finance].[Ledger_Transactions]") == ("finance", "Ledger_Transactions")
 assert si.parse_object_name("  sales.Orders  ") == ("sales", "Orders")
-for bad in ("", "a.b.c", "dbo.vw;DROP", "dbo.'x'", 'dbo."x"', "dbo.x--", "OtherDb.dbo.x", None, 5, "x" * 129):
+# Bracketed names are bound parameters, so a space, non-ASCII or a ] (written ]])
+# is a real object name. Unbracketed non-ASCII letters are too; a space still needs brackets.
+assert si.parse_object_name("[finance].[Ledger Transactions]") == ("finance", "Ledger Transactions")
+assert si.parse_object_name("[dbo].[Order Details]") == ("dbo", "Order Details")
+assert si.parse_object_name("[Sales].[売上]") == ("Sales", "売上")
+assert si.parse_object_name("dbo.Café") == ("dbo", "Café")
+assert si.parse_object_name("[dbo].[Café]") == ("dbo", "Café")
+assert si.parse_object_name("[dbo].[Order]]Details]") == ("dbo", "Order]Details")
+assert si.parse_object_name("[" + ("é" * 128) + "]") == ("dbo", "é" * 128)
+assert si._bracketed("dbo", "Order]Details") == "[dbo].[Order]]Details]"
+assert si._bracketed("Sales", "売上") == "[Sales].[売上]"
+assert si._bracketed("a]b", "c]d") == "[a]]b].[c]]d]"
+for bad in ("", "a.b.c", "dbo.vw;DROP", "dbo.'x'", 'dbo."x"', "dbo.x--", "OtherDb.dbo.x",
+            "finance.Ledger Transactions", "[OtherDb].[dbo].[x]", "[" + ("x" * 129) + "]",
+            "é" * 129, None, 5, "x" * 129):
     assert si.parse_object_name(bad) is None, bad
 assert si._like_pattern("a_b%c[d]") == "%a\\_b\\%c\\[d]%"
 
@@ -61,11 +74,16 @@ with mock.patch.object(sq, "open_connection", side_effect=AssertionError("no con
 
 
 class FakeCursor:
-    """Answers each fixed query from a table keyed by its SQL text; records bound params."""
+    """Answers each fixed query from a table keyed by its SQL text; records bound params.
 
-    def __init__(self, answers, failing=()):
+    `errors` raises for one (sql, params) pair, so one dependent can fail to bind
+    while the others still answer.
+    """
+
+    def __init__(self, answers, failing=(), errors=None):
         self.answers = answers
         self.failing = set(failing)
+        self.errors = errors or {}
         self.calls: list[tuple[str, tuple]] = []
         self.pending: list = []
 
@@ -73,6 +91,9 @@ class FakeCursor:
         assert params is not None and isinstance(params, tuple), "every catalog query binds its parameters"
         assert "'" not in "".join(str(p) for p in params) or sql is si.MODULE_MENTION_SQL
         self.calls.append((sql, params))
+        message = self.errors.get((sql, params))
+        if message:
+            raise RuntimeError(message)
         if sql in self.failing:
             raise RuntimeError("Invalid object name 'sys.dm_sql_referencing_entities' " + str(params))
         self.pending = list(self.answers.get(sql, []))
@@ -140,6 +161,66 @@ with mock.patch.object(sq, "open_connection", return_value=(FakeConnection(no_re
 assert without["downstream"]["column_references"] == "unavailable" and without["downstream"]["count"] == 2
 assert all("columns" not in item for item in without["downstream"]["items"])
 assert "Invalid object name" not in json.dumps(without)
+# One dependent that does not bind used to mark the whole column section
+# unavailable and drop the columns already collected. It is that item only.
+# A later "invalid object" (some other missing name) is the same: the DMV is
+# missing only when the first call fails that way.
+mixed_rows = [("rpt", "vw_Ok", "VIEW"), ("dbo", "vw_Stale", "VIEW"), ("dbo", "vw_Also", "VIEW")]
+mixed_answers = {**answers, si.DOWNSTREAM_SQL: mixed_rows}
+stale_key = (si.COLUMN_REFERENCES_SQL, ("[dbo].[vw_Stale]", "[dbo].[vw_Sales]"))
+mixed = FakeCursor(mixed_answers, errors={stale_key: "Could not bind entity dbo.vw_Stale"})
+with mock.patch.object(sq, "open_connection", return_value=(FakeConnection(mixed), target(), "d", None)):
+    mixed_out = si.execute({"object": "vw_Sales"})
+assert mixed_out["downstream"]["column_references"] == "ok", mixed_out["downstream"]
+assert mixed_out["downstream"]["count"] == 3
+assert mixed_out["downstream"]["items"][0]["columns"] == ["amount", "region"]
+assert mixed_out["downstream"]["items"][1]["columns"] == "not readable"
+assert mixed_out["downstream"]["items"][2]["columns"] == ["amount", "region"]
+assert "Could not bind" not in json.dumps(mixed_out)
+later_invalid = FakeCursor(mixed_answers, errors={stale_key: "Invalid object name 'dbo.Missing'."})
+with mock.patch.object(sq, "open_connection", return_value=(FakeConnection(later_invalid), target(), "d", None)):
+    later = si.execute({"object": "vw_Sales"})
+assert later["downstream"]["column_references"] == "ok", later["downstream"]
+assert later["downstream"]["items"][0]["columns"] == ["amount", "region"]
+assert later["downstream"]["items"][1]["columns"] == "not readable"
+assert later["downstream"]["items"][2]["columns"] == ["amount", "region"]
+assert "Invalid object name" not in json.dumps(later)
+first_bind = FakeCursor(
+    mixed_answers,
+    errors={(si.COLUMN_REFERENCES_SQL, ("[rpt].[vw_Ok]", "[dbo].[vw_Sales]")): "The dependencies reported for entity dbo.vw_Ok do not include all columns."},
+)
+with mock.patch.object(sq, "open_connection", return_value=(FakeConnection(first_bind), target(), "d", None)):
+    first = si.execute({"object": "vw_Sales"})
+assert first["downstream"]["column_references"] == "ok", first["downstream"]
+assert first["downstream"]["items"][0]["columns"] == "not readable"
+assert first["downstream"]["items"][1]["columns"] == ["amount", "region"]
+assert first["downstream"]["items"][2]["columns"] == ["amount", "region"]
+# The DMV itself is missing: the first call fails with "invalid object", the
+# section stays unavailable, and no further dependent is asked.
+missing_dmv = FakeCursor(
+    mixed_answers,
+    errors={(si.COLUMN_REFERENCES_SQL, ("[rpt].[vw_Ok]", "[dbo].[vw_Sales]")): "Invalid object name 'sys.dm_sql_referenced_entities'."},
+)
+with mock.patch.object(sq, "open_connection", return_value=(FakeConnection(missing_dmv), target(), "d", None)):
+    missing = si.execute({"object": "vw_Sales"})
+assert missing["downstream"]["column_references"] == "unavailable" and missing["downstream"]["count"] == 3
+assert all("columns" not in item for item in missing["downstream"]["items"])
+assert [c[1] for c in missing_dmv.calls if c[0] is si.COLUMN_REFERENCES_SQL] == [("[rpt].[vw_Ok]", "[dbo].[vw_Sales]")]
+assert "Invalid object name" not in json.dumps(missing)
+# A ] in a server-returned name is escaped as ]] on the way back into OBJECT_ID.
+bracketed_answers = {
+    si.RESOLVE_SQL: [("dbo", "Order]Details", "VIEW")],
+    si.DOWNSTREAM_SQL: [("dbo", "a]b", "VIEW")],
+    si.UPSTREAM_SQL: [],
+    si.COLUMNS_SQL: [],
+    si.COLUMN_REFERENCES_SQL: [("amount",)],
+}
+bracketed = FakeCursor(bracketed_answers)
+with mock.patch.object(sq, "open_connection", return_value=(FakeConnection(bracketed), target(), "d", None)):
+    named = si.execute({"object": "[dbo].[Order]]Details]"})
+assert named["ok"] and named["object"]["name"] == "Order]Details", named
+assert bracketed.calls[0][1] == ("[dbo].[Order]]Details]",)
+assert [c[1] for c in bracketed.calls if c[0] is si.COLUMN_REFERENCES_SQL] == [("[dbo].[a]]b]", "[dbo].[Order]]Details]")]
 up = out["upstream"]["items"]
 assert up[0] == {"schema": "dbo", "name": "Orders", "type": "USER_TABLE", "resolved": True}
 assert up[1]["resolved"] is False and up[1]["mentioned_in_definition"] is True and up[1]["type"] == "unknown"

@@ -6,9 +6,9 @@ Help me build or change a SQL load: a silver table from a source system, or a go
 view or stored procedure. Guide me one step at a time and do not write anything
 until I approve the spec.
 
-1. **Ask** which layer (silver or gold), the object to create or change, its
-   sources, and what it should produce. Ask which folder or repository the SQL
-   lives in when the project file does not say.
+1. Resolve the layer (silver or gold), object, sources, expected output and
+   SQL folder from the brief and project first.
+   Follow the workflow’s “When to ask” rule for any gaps.
 2. **Look first.** Read the object's file and each source's file (SQL repository,
    then the catalog snapshot), and its lineage with `data_doc`
    (`command="lineage"`). Run `sql_impact` before changing any live object, and

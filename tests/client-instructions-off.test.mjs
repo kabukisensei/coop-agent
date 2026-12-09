@@ -39,6 +39,12 @@ const traceCapture = async (opts) => {
 
 const dist = process.env.COOP_TEST_DIST;
 const golden = JSON.parse(readFileSync(new URL("./fixtures/cw1-off-golden.json", import.meta.url), "utf8"));
+// Keep the historical capture intact on disk. The live-read wording changed for
+// every session, independently of the client-instructions switch.
+assert.equal(digest(golden.capture), golden.sha256);
+const sqlRead = golden.capture.tools.find((tool) => tool.name === "fabric_sql_query");
+sqlRead.promptSnippet = "Post-MCP-failure pyodbc fallback for one bounded Fabric SELECT TOP read";
+golden.sha256 = digest(golden.capture);
 const fx = makeFixture();
 useHome(fx.home);
 const config = join(fx.home, ".coop", "config");

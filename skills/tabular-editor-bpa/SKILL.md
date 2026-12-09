@@ -174,7 +174,8 @@ the repo and referenced from `.coop/project.yml`.
 
 ## Workflow
 
-1. **Scope.** Confirm the model, audience, and categories to enforce.
+1. **Scope.** Settle the model, audience, and categories to enforce from the
+   request and project. Follow the workflow’s “When to ask” rule for gaps.
 2. **Inspect.** Read the model via TMDL, `.bim`, or the TE CLI / Fabric MCP.
 3. **Draft.** Write one rule at a time; start with a simple expression.
 4. **Validate.** Check JSON syntax, scope names, and expression safety.

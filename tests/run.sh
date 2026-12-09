@@ -30,6 +30,9 @@ export COOP_ROOT="$ROOT"
 # The Daily lineage refresh is on by default: no launch fixture may leave a
 # waiter behind (the docs-refresh fixtures clear this to test it).
 export COOP_NO_DOCS_REFRESH=1
+# On a machine install a launch starts the worker that brings the account's tools
+# to the package's pins: no launch fixture may start one.
+export COOP_NO_TOOLS_FOLLOW=1
 # Launches sign in to Azure automatically (H2). No test may reach a runner's or a
 # developer's real Azure CLI; the sign-in fixtures opt back in with a fake az.
 export COOP_SKIP_AZ=1
@@ -201,6 +204,8 @@ echo "→ the shared project file (C1): team status, get, share, the client home
 node "$ROOT/tests/project-share.test.mjs"
 echo "→ a SQL target kind change (Azure SQL <-> Fabric) writes a target the Python parser accepts"
 node "$ROOT/tests/sql-target-kind-change.test.mjs"
+echo "→ the project file made clear: targets at a glance, the Schema Manager section, Azure to Fabric equivalents"
+COOP_TEST_DIST="$TMP" node "$ROOT/tests/project-config-clarity.test.mjs"
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/project-share-runtime.test.mjs"
 echo "→ contract-driven daily log default tests"
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/daily-log-default.test.mjs"
@@ -227,14 +232,21 @@ echo "→ daily lineage refresh (CW6): the session-start line from the last run 
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/docs-refresh-notice.test.mjs"
 echo "→ change history (CW2): the store, real writes through the guardrails, restore, the folder block"
 COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history.test.mjs"
+echo "→ change history (CW2): the recording scope (SQL, TMDL, Power BI definitions, the daily log; history.paths all or a list; the real path decides)"
+COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history-scope.test.mjs"
 echo "→ change history (CW2): live SQL writes recorded through the guardrails, their day folders and 30-day retention"
 COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history-live.test.mjs"
+echo "→ dev safety net: before-definitions captured ahead of dev/test live writes (fail open), the undo script, /history restore through the governed path, the nudge"
+COOP_TEST_DIST="$TMP" node --test --test-reporter=spec "$ROOT/tests/action-history-undo.test.mjs"
+echo "→ dev safety net: the before-definition reader as a process (the stdin/stdout frame, the Python candidates; extended: a stop takes the helper's children)"
+node "$ROOT/tests/live-definitions-process.test.mjs"
 echo "→ change history (CW2) off: no history code on the tool path (the store module stubbed and counted)"
-# The guardrails with lib/action-history.mjs left as an import, two folders down,
-# so it resolves to the counting stub the test writes at history-stub/lib/.
+# The guardrails with lib/action-history.mjs and lib/live-definitions.mjs left as
+# imports, two folders down, so they resolve to the counting stubs the test writes
+# at history-stub/lib/.
 mkdir -p "$TMP/history-stub/x/y"
 (cd "$ROOT" && npx -y esbuild "extensions/coop-guardrails/index.ts" --bundle --format=esm --platform=node --packages=external \
-  --external:../../lib/action-history.mjs --outfile="$TMP/history-stub/x/y/coop-guardrails.mjs" >/dev/null 2>&1)
+  --external:../../lib/action-history.mjs --external:../../lib/live-definitions.mjs --outfile="$TMP/history-stub/x/y/coop-guardrails.mjs" >/dev/null 2>&1)
 COOP_TEST_HISTORY_STUB_DIST="$TMP/history-stub" node "$ROOT/tests/action-history-off.test.mjs"
 echo "→ client instructions (CW1) across /new: the installed Pi's own extension loader"
 # The Pi package behind `pi` on PATH (the pinned one, when the caller puts it first).
@@ -274,6 +286,8 @@ COOP_TEST_DIST="$TMP" node "$ROOT/tests/setupbridge-integration.test.mjs"
 
 echo "→ workflow slice tests"
 node "$ROOT/tests/workflow.test.mjs"
+echo "→ deployment runbook schedule tests"
+node --test "$ROOT/tests/runbook-schedule.test.mjs"
 echo "→ FocusTime contract tests"
 node "$ROOT/tests/focustime-contract.test.mjs"
 echo "→ sql-formatting skill tests"
@@ -301,7 +315,7 @@ echo "→ Coop terminal-title branding tests"
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/powerline.test.mjs"
 
 echo "→ vibes & feature-discovery tips contract tests"
-node "$ROOT/tests/vibes.test.mjs"
+COOP_TEST_DIST="$TMP" node "$ROOT/tests/vibes.test.mjs"
 
 echo "→ release gate: CI verdict reader, origin parser, tree check, bump and tag in disposable repositories (scripts/release.sh)"
 bash "$ROOT/tests/release-gate.test.sh"
@@ -358,6 +372,8 @@ node "$ROOT/tests/pilock.test.mjs"
 bash "$ROOT/tests/mcp-config.test.sh"
 python3 "$ROOT/tests/sql-query.test.py"
 python3 "$ROOT/tests/sql-impact.test.py"
+echo "→ dev safety net: the before-definition reader (lib/sql_definitions.py) runs fixed catalog reads with bound names, dev/test only"
+python3 "$ROOT/tests/sql-definitions.test.py"
 echo "→ committed dev catalog snapshot (SQ9: one file per object, manifest, staleness, never production)"
 python3 "$ROOT/tests/catalog-snapshot.test.py"
 echo "→ lineage docs from the live dev database (dev targets only, token in the child's environment, fresh snapshots never connect)"

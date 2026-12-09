@@ -31,6 +31,10 @@ const MANAGED = join(AGENT, "mcp-adapter.json");
 const lib = await import(pathToFileURL(join(ROOT, "lib", "action-history.mjs")).href);
 const view = await import(pathToFileURL(join(ROOT, "desktop", "lib", "history-view.mjs")).href);
 const cg = await import(pathToFileURL(`${process.env.COOP_TEST_DIST}/coop-guardrails.mjs`).href);
+// The dev safety net's before-definition reader would look for the Fabric Python
+// on this machine; these tests are about the rows, so it answers "unavailable"
+// at once (tests/action-history-undo.test.mjs drives the capture itself).
+cg.definitionReader.run = async () => ({ ok: false, state: "python_unavailable" });
 
 const repo = join(root, "client");
 mkdirSync(repo, { recursive: true });
@@ -123,11 +127,11 @@ test("reads are not recorded; ambiguous SQL that ran is recorded as a write", as
   await g.start();
   await g.sql("SELECT TOP 5 * FROM dbo.T");
   await g.sql("SELECT a FROM dbo.T WHERE id = 1");
-  // A read this fixture's target cannot vouch for still asks, and an asked call
-  // keeps its label-only row as before; it is never a live SQL row.
+  // A read this fixture's target cannot vouch for still asks; an asked call leaves
+  // no row of any kind (the label-only rows are gone), and never a live SQL row.
   const reads = await all();
-  assert.equal(reads.filter((e) => e.kind === "live-sql").length, 0, "reads leave no live SQL row");
-  assert.ok(reads.every((e) => e.kind === "record-only" && e.target === "live read"), "only today's label rows for asked reads");
+  assert.equal(g.asked(), 2, "both reads asked");
+  assert.equal(reads.length, 0, "asked reads leave no row");
   await g.sql("DBCC CHECKIDENT ('dbo.T')");
   const rows = (await all()).filter((e) => e.kind === "live-sql");
   assert.equal(rows.length, 1);

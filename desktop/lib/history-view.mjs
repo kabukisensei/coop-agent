@@ -1,8 +1,9 @@
 // Change history (FEATURES-DESIGN CW2) for the Changes pane's History view:
 // this repository's recorded changes and one change's diff, read-only, from the
 // store lib/action-history.mjs keeps under <profile dir>/history. Nothing here
-// writes; Restore in the pane only fills the prompt with /history restore <id>.
-import { configuredLiveRetentionDays, earlierLiveChange, entryDiff, findEntry, liveRetentionText, liveStatement, readEntries, storeFor } from "../../lib/action-history.mjs";
+// writes; Restore in the pane only fills the prompt with /history restore <id>
+// (a file edit, or a live dev/test change with saved before-definitions).
+import { configuredLiveRetentionDays, earlierLiveChange, entryDiff, findEntry, liveRetentionText, liveStatement, liveUndoNote, readEntries, storeFor } from "../../lib/action-history.mjs";
 import { configPath } from "../../lib/paths.mjs";
 import { unifiedDiff } from "../../lib/text-diff.mjs";
 import { LIMITS } from "./changes.mjs";
@@ -19,10 +20,18 @@ export function historyOnIn(view) {
 export function historyRows(dir, { on, env = process.env, limit = HISTORY_ROWS } = {}) {
   if (!on) return { success: false, error: OFF };
   const { repoRoot, store } = storeFor(dir, env);
-  const entries = readEntries(store, { limit }).map(({ id, ts, session, tool, target, approval, result, kind, excluded, before, environment, class: statementClass, objects, truncated }) =>
-    kind === "live-sql"
-      ? { id, ts, session, tool, target, approval, result, kind, excluded: excluded || "", created: false, environment: environment || "unknown", class: statementClass || "other", objects: Array.isArray(objects) ? objects : [], truncated: truncated === true }
-      : { id, ts, session, tool, target, approval, result, kind, excluded: excluded || "", created: before === "absent" });
+  const entries = readEntries(store, { limit }).map((entry) => {
+    const { id, ts, session, tool, target, approval, result, kind, excluded, before, environment, class: statementClass, objects, truncated, restorable, restoreOf, definitions } = entry;
+    if (kind !== "live-sql") return { id, ts, session, tool, target, approval, result, kind, excluded: excluded || "", created: before === "absent" };
+    // Dev safety net: a live row with saved before-definitions has an undo
+    // (definitions only); `undoNote` says why one has none. Blob names stay here.
+    return {
+      id, ts, session, tool, target, approval, result, kind, excluded: excluded || "", created: false, environment: environment || "unknown", class: statementClass || "other",
+      objects: Array.isArray(objects) ? objects : [], truncated: truncated === true,
+      restorable: restorable === "definitions", undoNote: liveUndoNote(entry), restoreOf: typeof restoreOf === "string" ? restoreOf : "",
+      defined: definitions && typeof definitions === "object" ? Object.keys(definitions) : [],
+    };
+  });
   // Said once for the list, not on every row.
   const liveNote = entries.some((e) => e.kind === "live-sql") ? liveRetentionText(configuredLiveRetentionDays(configPath(env))) : "";
   return { success: true, data: { repoRoot, entries, liveNote } };
@@ -61,9 +70,9 @@ export function historyDiff(dir, id, { on, env = process.env } = {}) {
   const entry = findEntry(store, id);
   if (!entry) return { success: false, error: "that change is not in this repository's history; refresh it" };
   if (entry.kind === "live-sql") {
-    if (entry.excluded) return { success: true, data: { live: true, error: `Its statement was not kept (${entry.excluded}). Coop cannot undo a live change.` } };
+    if (entry.excluded) return { success: true, data: { live: true, error: `Its statement was not kept (${entry.excluded}), so there is no diff to show.` } };
     const statement = liveStatement(store, entry);
-    if (statement === null) return { success: true, data: { live: true, error: "Its statement is gone (removed by the cleanup?). Coop cannot undo a live change." } };
+    if (statement === null) return { success: true, data: { live: true, error: "Its statement is gone (removed by the cleanup?)." } };
     return { success: true, data: { live: true, statement, ...liveDiff(store, entry, statement) } };
   }
   if (entry.kind !== "file") return { success: true, data: { error: "Not a file edit (a live change or a command), so there is no diff here and it is not restorable here." } };

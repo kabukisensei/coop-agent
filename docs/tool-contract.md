@@ -338,8 +338,8 @@ nearest `.coop/project.yml` pins a Warehouse/Lakehouse target
 agent-visible, `display: false` note (`customType: "coop-fabric-target"`) carrying
 the workspace and item ids and telling coop to call `fabric-sqlendpoint` with them
 directly for a one-row query, listing, or connection check — no team-knowledge,
-memory, skill, or catalog detour. The approval prompt before Warehouse SQL is
-unchanged. Silent when the contract has no usable target.
+memory, skill, or catalog detour. The guardrails are unchanged: a plain read
+never asks, a Warehouse SQL write does. Silent when the contract has no usable target.
 
 There is deliberately no data-doc `session_start` hook: missing or unbuilt docs
 stay silent, and users opt into setup later with `/setup-docs`, `/start`, or
@@ -353,12 +353,15 @@ row SQ4), implemented by `lib/sql_impact.py` over the same connection path as
 dev or test `sql_targets` default, or the managed Fabric target when the contract
 has no `sql_targets`; same identity pinning, driver, encryption and timeouts). The
 tool accepts exactly one field, `object` (`schema.name` or `name`, `dbo` assumed,
-brackets allowed, identifier characters only), and runs three fixed, parameterized
-catalog queries with the name bound through `OBJECT_ID(?)`, never spliced in:
+brackets allowed). An unbracketed part is a regular identifier (letters, including
+non-ASCII, digits and `_@#$`; a space still needs brackets). Inside brackets any
+character is allowed, with `]` written as `]]`, up to 128 characters. A three-part
+name is still refused. It runs three fixed, parameterized catalog queries with the
+name bound through `OBJECT_ID(?)`, never spliced in:
 
 | Section | Query | Notes |
 | --- | --- | --- |
-| `downstream` | `sys.dm_sql_referencing_entities(?, 'OBJECT')` joined to `sys.objects` | who references the object, resolved at call time; where the target rejects that function (Fabric Warehouse), the `sys.sql_expression_dependencies` rows whose `referenced_id` is the object. Each dependent then carries `columns`, the object's columns it reads, from one bound `sys.dm_sql_referenced_entities(?, 'OBJECT')` query per dependent filtered to `referenced_minor_name` (SQ8; the first 50 dependents, the section's `column_references` says `ok`, `partial`, `unavailable` or `none`) |
+| `downstream` | `sys.dm_sql_referencing_entities(?, 'OBJECT')` joined to `sys.objects` | who references the object, resolved at call time; where the target rejects that function (Fabric Warehouse), the `sys.sql_expression_dependencies` rows whose `referenced_id` is the object. Each dependent then carries `columns`, the object's columns it reads, from one bound `sys.dm_sql_referenced_entities(?, 'OBJECT')` query per dependent filtered to `referenced_minor_name` (SQ8; the first 50 dependents, the section's `column_references` says `ok`, `partial`, `unavailable` or `none`). A dependent that does not bind carries `columns` set to `not readable`; the others keep the columns already collected. `unavailable` means the DMV itself is missing (the first call failed with "invalid object"), not that one dependent failed |
 | `upstream` | `sys.sql_expression_dependencies` for the object's referenced entities, joined to `sys.objects` | each item carries `resolved`; an unresolved or ambiguous one (dropped, cross-database) adds `mentioned_in_definition` from a `sys.sql_modules` `LIKE` check |
 | `columns` | `INFORMATION_SCHEMA.COLUMNS` | name, type, nullability, position, so a before/after comparison knows what to count |
 
@@ -384,15 +387,13 @@ by hand or by `/setup-project`, gets `contract_changed` and connects nowhere unt
 guardrails' trusted snapshot did not authorize.
 
 Governance (`extensions/coop-guardrails`): `sql_impact` is a metadata read, so it
-runs without a prompt when the trusted contract snapshot resolves a dev or test
-target (the ready `sql_targets` default, or the managed Fabric entry's environment
-without `sql_targets`); a production or unresolved target asks once per call (and
-is blocked headlessly); a call carrying any field beyond `object` is blocked. The
+runs without a prompt on every environment, including production or an
+unresolved target. A call carrying any field beyond `object` is blocked. The
 audit records a fixed label and the environment, never the object name. The tool's
 text output adds a `data_doc` lineage hint when built docs exist in the folder, and
 the `coop-workflow` skill calls `sql_impact` before
 any live SQL edit. The text lists every item in each section (`- schema.name (type)`,
-unresolved references flagged, dependents with `uses <columns>`; columns as
+unresolved references flagged, dependents with `uses <columns>` or `columns not readable` when that dependent's column query failed; columns as
 `- name type NULL|NOT NULL`). With a declared `power_bi.table_mapping`, an
 empty downstream list also says which semantic-model table the mapping expects
 to load the object, and that the catalog cannot see Power BI, so `data_doc
@@ -457,17 +458,35 @@ and no prompt is asked (the read is dev only, catalog views only, read-only inte
 
 | Command | What it does |
 | --- | --- |
-| `setup` | Every dev target of the contract (`sql_targets.dev` and each `sql_targets.named.<set>.dev`) becomes a `live_sources` entry (`dev`, `dev_<set>`) with `environment: dev`, pointing at the repo `sql` or `sql_<set>` under `live/`. The host is resolved exactly as a read (`lib/sql_query.py` `resolve_target` and `resolve_connection`) and written through `coop-data-doc config-set`; coop never writes `coop-data-doc.yml` itself. A target that does not resolve as dev is `target_not_dev`. |
-| `refresh` | For each `live_sources` entry that is one of those dev targets (same host, same database), runs `coop-data-doc snapshot <name> --json` with the tenant-pinned token in the child's `COOP_DATA_DOC_ACCESS_TOKEN`. An entry the contract does not name is `not_a_dev_target` and gets no token. With `max_age_days`, a younger snapshot is skipped before anything is resolved or minted. With `mint: true` (the Daily lineage refresh, below) and no launch token, it mints the launch identity itself once everything else was checked. | Before each snapshot the helper hashes the object files the previous manifest names and, after it, reports the objects added, changed and removed since that read (`since`, `changes`, by `schema.name (type)`) and puts the same as a dated section at the top of `live/dev-changes.md` (`changes_file`); a first read has nothing to compare with and gets neither. |
+| `setup` | Every dev target of the contract (`sql_targets.dev` and each `sql_targets.named.<set>.dev`) becomes a `live_sources` entry (`dev`, `dev_<set>`) with `environment: dev`, pointing at the repo `sql` or `sql_<set>` under `live/`. The host is resolved exactly as a read (`lib/sql_query.py` `resolve_target` and `resolve_connection`) and written through `coop-data-doc config-set`; coop never writes `coop-data-doc.yml` itself. A target that does not resolve as dev is `target_not_dev`. Once the config is written it writes `live/.gitignore` (below), so a setup that fails leaves no `live/` behind; the answer carries `live_ignore`. |
+| `refresh` | For each `live_sources` entry that is one of those dev targets (same host, same database), runs `coop-data-doc snapshot <name> --json` with the tenant-pinned token in the child's `COOP_DATA_DOC_ACCESS_TOKEN`. An entry the contract does not name is `not_a_dev_target` and gets no token. With `max_age_days`, a younger snapshot is skipped before anything is resolved or minted. With `mint: true` (the Daily lineage refresh, below) and no launch token, it mints the launch identity itself once everything else was checked. Just before the first snapshot under `live/` runs it writes `live/.gitignore` (below), so a refresh that reads nothing writes nothing, and the answer carries `live_ignore`. | Before each snapshot the helper hashes the object files the previous manifest names and, after it, reports the objects added, changed and removed since that read (`since`, `changes`, by `schema.name (type)`) and puts the same as a dated section at the top of `live/dev-changes.md` (`changes_file`); a first read has nothing to compare with and gets neither. |
 | `status` | The age of each source's snapshot from its `.coop-data-doc-snapshot.json`; reads files only. |
-| `build` | The Daily lineage refresh's rebuild (`scripts/docs-refresh.ps1`): writes `live/.gitignore` when missing, runs `coop-data-doc build --non-interactive` in the config's folder (no other command; an optional `timeout_seconds` caps it, `tool_timeout`) and answers `files_changed`, the files in the config's `output.dir` and `site_dir` whose content changed (a hash before and after). `build_failed` when the build exits non-zero. |
+| `build` | The Daily lineage refresh's rebuild (`scripts/docs-refresh.ps1`): writes `live/.gitignore` (below) when the folder exists and the file is missing, runs `coop-data-doc build --non-interactive` in the config's folder (no other command; an optional `timeout_seconds` caps it, `tool_timeout`) and answers `files_changed`, the files in the config's `output.dir` and `site_dir` whose content changed (a hash before and after). `build_failed` when the build exits non-zero. |
+
+`live/.gitignore` (one line, `*`) is written by one function (`ensure_live_ignore`)
+at `setup`, `refresh` and `build`, so the dev definitions are ignored before the
+first snapshot lands and never reach `git add -A`, a commit or a sync: only when the
+file is missing (create-new, LF; an existing one is never overwritten), only once
+the work that needs `live/` is certain to run (`setup` after the config is written,
+`refresh` just before the first snapshot under `live/`, at any depth below it, so a
+run that fails or reads nothing leaves no folder behind), only in the `live/` folder
+beside `coop-data-doc.yml`, the folder `setup` puts the snapshot repos under (a
+snapshot repo someone moved elsewhere by hand gets none), and never through a
+`live/` that is a link or junction or over a `.gitignore` that is a link or a folder
+(on Windows the reparse tag decides: a symbolic link or a junction is a link, a
+OneDrive or other Cloud Files folder is the folder itself). `live_ignore` in the
+answer is `written`, `present` or `not_written` (the folder or file could not be
+created, or is a link); `not_written` stops nothing, and `/setup-docs`, `/setup-docs
+refresh` and the session-start refresh say it in one warning line.
 
 `setup` and `refresh` never resolve or mint for a dev entry that names production (`dev_is_prod`): the same server and database, workspace and item, or Lakehouse `sql_endpoint_id` as any `prod` entry (`sql_targets.prod` or a named set's), or, when the dev entry's own set has no real production entry (a `TODO` template names nothing), a server, database or set name that reads as production (`prod`, `production`, `prd`, `live`, as `lib/sqlsc.mjs` checks) or equals `fabric.environment_names.prod`. `setup` stops with `dev_is_prod`; `refresh` skips that target (a source on it is `not_a_dev_target`) and answers `dev_is_prod` when it was the only one.
 
 `/setup-docs` offers "The live dev database" when the contract has a dev SQL
 target: `setup`, then `refresh`, then the usual wizard (for Power BI and the
 output folder) and a build. `coop-data-doc.yml` is the committed, shared setting;
-`live/` gets a `.gitignore` so definitions are never committed. At session start,
+`live/` gets its `.gitignore` at setup (once the config is written), before the first read, so definitions are
+never committed (coop may build its own local copy from the dev read, but it is
+never committed or synced to Fabric). At session start,
 when the config in the session folder has `live_sources`, coop runs `refresh` with
 `max_age_days: 7` in the background and rebuilds the docs when a snapshot was
 taken, so each teammate's docs are at most a week behind dev. After the rebuild
@@ -477,7 +496,10 @@ the weekly "what changed in dev" summary. A failure is one
 notice and never blocks the session. `/setup-docs live` skips the question and
 takes the live choice; `/setup-docs refresh` runs `refresh` with no age limit and
 rebuilds. The window's Docs pane shows when dev was last read (the oldest
-`taken_at` under `live/`) and sends those two commands to the tab's session
+`taken_at` of the config's `live_sources`, each from the manifest in its own repo
+folder and only when that manifest names the server and database the config names
+now; "dev not read yet" until every configured source has such a read) and sends
+those two commands to the tab's session
 ("Use the live dev database", "Refresh from dev"): the window itself never signs
 in or reads a database. The token, the host and exception text are
 never printed. The live read needs `pyodbc` in coop-data-doc's own pipx
@@ -550,9 +572,8 @@ manifest says so; tables still land. A machine without the package answers
 `tool_timeout` and `tool_failed` are the package not answering.
 
 Governance (`extensions/coop-guardrails`): `status` runs without a prompt or an
-audit row (it reads a folder); `snapshot` follows the `sql_impact` rule (a resolved
-dev or test target runs without a prompt, production or an unresolved target asks
-once per call and is blocked headlessly, any other field or command is blocked).
+audit row (it reads a folder); `snapshot` reads catalog metadata without a prompt on every
+environment. The guardrails block any extra field or unknown command.
 The session-start note names the snapshot's state so coop reads the object's file
 before writing SQL, offers a refresh when it is stale, and offers the first
 snapshot when none exists (only where the contract has a `sql_targets` section;
@@ -588,7 +609,7 @@ The tool accepts these optional fields:
 
 | Field | Values | Default |
 | --- | --- | --- |
-| `source` | `dev`, `test`, `prod` (or `<env>@<set>` for an environment of a `sql_targets.named` set, for example `dev@lakehouse`), `snapshot` (the committed catalog snapshot, read from its folder with no connection) or `repo[:<name>[/<subfolder>]]` | the contract's default dev/test entry |
+| `source` | `dev`, `test`, `prod` (or `<env>@<set>` for an environment of a `sql_targets.named` set, for example `dev@reporting`), `snapshot` (the committed catalog snapshot, read from its folder with no connection) or `repo[:<name>[/<subfolder>]]` | the contract's default dev/test entry |
 | `target` | `dev`, `test`, `prod`, `<env>@<set>` or `repo[:<name>[/<subfolder>]]` | `prod`, of the source's set when the source names one |
 | `schemas` | schema names: compare only these | the project file's `schemas`, else all |
 | `exclude` | schema names to leave out; added to the project file's list | the project file's `exclude_schemas` |
@@ -683,7 +704,11 @@ files than the limit or an oversized or unreadable file, each named in `notes`;
 an object such a side may hold is an `unknown` change, never an add or a drop)
 and `path`: the folder
 `.coop/schema-compare/<source>-to-<target>/` beside the contract, holding
-`report.md` (the same table for people) and `deploy.sql`. The result line tells the
+`report.md` (the same table for people), `deploy.sql` and, with coop-schema-compare 0.1.17
+or later, `report-detail.md` (what differs in each object, for a reviewer: written in the same
+run from the catalogs already read, so it adds no read, connection or approval; the result's
+`detail` is its bare file name, empty when the package wrote none, and the result line points a
+person to it without the model reading it). The result line tells the
 model that the list is the whole diff (report.md repeats it, so it is not read)
 and that `deploy.sql` is opened only to promote, so a compare costs one tool
 result.
@@ -954,7 +979,7 @@ Per `.coop/project.yml` and `docs/guardrails.md`:
 | Server | Allowed by default | Requires explicit approval |
 |--------|--------------------|----------------------------|
 | `fabric` | `list`, `read`, `inspect` (read-only **by policy**) | `create`, `update`, `delete`, `deploy` |
-| `fabric-sqlendpoint` | separate managed direct HTTP SQL endpoint | every `executeSQL` / `execute_query` call; DDL/DML/destructive SQL is classified before row-read handling |
+| `fabric-sqlendpoint` | plain reads on the managed HTTP SQL endpoint, including production | writes and ambiguous SQL through `executeSQL` / `execute_query` |
 | `powerbi-modeling-mcp` (`--readwrite`) | `Get`, `List`, `Export`, connect, trace | `Create`, `Update`, `Rename`, refresh (session approval allowed); `Delete`, imports, `DeployToFabric`, unknown operations and production (every time) |
 | `microsoft-learn` | docs lookups (always-current) | — |
 
@@ -966,7 +991,16 @@ explicit approval — regardless of what the server is capable of.
 `.coop/project.yml` can name every SQL environment an engagement reaches and which
 one coop works on (master plan section 8 item 1, row SQ1). `lib/sql_targets.py`
 is the one reader (`doctor-lines`, `show`, `default`; `--project <yml>` or the
-nearest contract), dependency-free like the rest of `lib/`:
+nearest contract), dependency-free like the rest of `lib/`.
+
+In plain words (the README's "Targets at a glance" has the worked example):
+`sql_targets.dev`, `.test` and `.prod` are the client's **main database in each
+environment**, named `dev`, `test` and `prod`, and `default_environment` picks the
+one coop works on when nobody names one. `sql_targets.named.<set>` is an **extra,
+named group of databases** beside the main one (a second warehouse, a reporting
+database, a Lakehouse SQL endpoint) with its own `dev`, `test` and `prod` entries,
+named `<env>@<set>` and never the default. A client with one database per
+environment needs no named set.
 
 ```yaml
 sql_targets:
@@ -1014,7 +1048,9 @@ guardrails' resolved scope read this section; the managed `fabric-sqlendpoint`
 target below still comes from `fabric.default_sql_endpoint`.
 
 A second engine beside the main one is a **named set** (deployment call
-2026-10-23: the client's Lakehouse bronze views beside the Warehouse):
+2026-10-23: the client's Lakehouse bronze views beside the Warehouse). The
+example project file shows both `dev@reporting` for a reporting database and
+`dev@lakehouse` for a Lakehouse SQL endpoint:
 
 ```yaml
 sql_targets:
@@ -1028,7 +1064,8 @@ sql_targets:
 ```
 
 Each named entry follows the same kind, host and credential rules; `coop doctor`
-prints one row per named entry (`sql_targets.named.<set>.<env>`). A native tool
+prints one row per named entry (`sql_targets.named.<set>.<env>`; a ready row ends
+with the name to use, `(named set: use it as <env>@<set>)`). A native tool
 or `coop schema compare` names one as `<env>@<set>` (`dev@lakehouse`); the
 default never comes from a named set, and a named `prod` is production.
 
@@ -1041,6 +1078,75 @@ declares (`sql_targets` when `fabric.default_sql_endpoint` exists;
 doctor-lines`, one warning per gap) and once per folder in a hidden session note
 that tells coop to offer `/setup-project` when work one of them governs comes up.
 Nothing fills a gap in on its own.
+
+### Azure to Fabric equivalents (`platform_equivalents:` in the project contract)
+
+An optional top-level list for a client moving from Azure to Fabric: each entry
+pairs where something is on Azure today with the Fabric item it becomes, so that
+"move this from here to here" resolves through the file.
+
+```yaml
+platform_equivalents:
+  - name: warehouse
+    azure:
+      target: dev                 # a sql_targets entry: dev, test, prod or <env>@<set>
+      note: "contoso_dw on the Azure SQL dev server"
+    fabric:
+      workspace: "Contoso Dev"    # the workspace's display name
+      item: "Contoso_DW"
+      kind: warehouse             # warehouse | lakehouse | sql_database
+      note: "the dev Warehouse"
+```
+
+`lib/project-contract.mjs` is the one reader (`platformEquivalents`,
+`platformEquivalentsNote`, `platformEquivalentsDoctorLines`); nothing writes the
+list. When `/setup-project` or the Project pane saves another setting, the list
+keeps its contents. Saving normalizes CRLF line endings to LF. It is read
+**fail-soft**: an entry that breaks a rule below is left out with one doctor
+warning, the other entries still load, and nothing here stops a launch or a turn;
+a line at column 0 that reads as `key:` ends the list, even inside an entry (a
+colon in a comment, in quotes or inside `[...]` or `{...}` does not make it one).
+
+| Field | Rule |
+| --- | --- |
+| `name` | Required and unique regardless of case. Start with an ASCII letter or digit. Use up to 64 ASCII letters, digits, spaces, `_`, `.` or `-` in total. |
+| `azure.target` | Required: `dev`, `test`, `prod` or `<env>@<set>`. The entry must exist under `sql_targets` (with a known `kind`), and its kind must be an Azure one (`azure_sql` or `synapse_serverless`); a Fabric kind there is refused. |
+| `fabric.workspace`, `fabric.item` | Required display names, up to 128 characters. |
+| `fabric.kind` | Required: `warehouse`, `lakehouse` or `sql_database`. |
+| `azure.note`, `fabric.note` | Optional text of up to 160 characters. |
+| any of the above | A value starting with uppercase `TODO` at a word boundary is a placeholder (for example, `TODO: fill in`). Names such as `Todo Items` and `TODO_1` are usable. |
+
+The list itself must be a block list (`- name:` entries on their own lines).
+`[]`, `~`, `null` or the key with nothing after it is an empty list: doctor
+prints an `ok` row (`no entries yet`) and no warning. A value that is neither
+(a scalar such as `yes`, an inline `[warehouse]` or `{ name: x }`, or a mapping
+block with no `- name:` entry) is ignored with one warning. Entries left under
+a value on the key's line (`[]` not removed above them) are not read; the
+sections after them, `sql_targets` included, load as they do without the list. When
+other lines come before the first `- name:` entry (for example the list nested
+under a `pairs:` key), those lines get one warning and the entries after them are
+read. More than 20 entries: the first 20 are read. The Python reader of the
+project file (`lib/_yaml.py`, which `sql_targets` and `coop doctor` load through)
+keeps to the same 20 and decodes nothing past them. A value it cannot convert,
+such as an unquoted number thousands of digits long, leaves that one entry
+unread; `sql_targets` and every other section load as they do without the list.
+It reads a list nested under a key such as `pairs:` the same way, and counts the
+20 across every list under `platform_equivalents`.
+
+**What the model sees.** Only when the file has the key and at least one usable
+entry, the `coop-tools` `before_agent_start` hook adds one hidden note, once per
+contract per session, beside the SQL targets note (`customType:
+"coop-platform-equivalents"` when it is the only note): a heading, one line per
+pair (`- warehouse: Azure dev (Azure SQL Database) -> Fabric Warehouse
+"Contoso_DW" in workspace "Contoso Dev"`), followed by a reminder to identify the pair and use configured SQL targets. The list grants
+nothing. The note has its own cap of 4,000 UTF-8 bytes: pairs past it are counted
+in one closing line, not listed. Without the key, or with no usable entry, no note
+is built and the turn carries exactly what it carried before. The list is not a
+guardrail input: the guardrails' session snapshot never reads it.
+
+**Doctor.** `lib/project-gaps.mjs doctor-lines` (the Project contract section)
+prints one `ok` row naming the usable pairs and one warning per entry or shape it
+left out, each saying why. A file without the key gets no row.
 
 ### Managed Warehouse SQL endpoint MCP
 
@@ -1094,13 +1200,10 @@ validated once, by `lib/fabric_token_runner.mjs`, against `WARNING_STATES` in
 `lib/warehouse_mcp.py`. Live dev/test verification remains pending on the
 signed-in user, tenant, target, and Fabric permissions.
 
-For a verified managed target, one approved session scope covers matching single
-`SELECT` calls with a literal `TOP` bound, including bracketed names such as
-`[Calendar Month Date]` and escaped `]]` inside identifiers. Dynamic namespace and
-central-proxy calls share that grant. Identifier text cannot hide a three-part or
-four-part cross-database name. Double-quoted identifiers, unfamiliar SQL, batches,
-and mutations do not inherit this grant; scope expansion asks again. Rejecting an
-expansion retains the earlier grant; revocation and a new session clear it.
+The managed endpoint accepts a plain SQL read through either the dynamic
+namespace or the central proxy without an approval prompt, including in
+production. A literal `TOP` limit is optional on this MCP route. The guardrails
+classify writes and ambiguous statements separately.
 
 For a managed Fabric target the live SQL route is that MCP server. `fabric_sql_query`
 is coop's native bounded read: the route for `sql_targets:` entries (the workflow's
@@ -1164,6 +1267,57 @@ entry the call's `environment` field names (`dev`, `test` or `prod`, or
 `dev@serverless` for a serverless pool beside the dev Warehouse; reads only, each
 read as its environment, so a named `prod` is production). When the file declares
 two or more targets, coop names them for the agent once per session.
+
+### Dev safety net: before-definitions and undo (`lib/sql_definitions.py`, `lib/live-definitions.mjs`)
+
+Change history's live rows carry, for a dev or test write that creates, alters or
+drops a view, procedure, function, trigger or table, each object's definition
+before and after the write, and `/history restore <id>` undoes the definitions
+(never row data). The reader is `lib/sql_definitions.py`, a stdin/stdout helper
+in the shape of `lib/sql_query.py`: `{"objects": [{"name", "kind"}], "environment":
+"dev"|"test"|null, "timeout_seconds": 1..120}` in, `{"ok", "state", "target",
+"definitions": [{"name", "exists", "kind", "definition", "note"}]}` out. It
+resolves the target first (`sql_query.resolve_target`: the contract's ready
+`sql_targets` entry the environment names, or the legacy managed Fabric
+endpoint) and requires it to be labelled dev or test **before any token is minted
+or connection opened**, as `lib/catalog_snapshot.py` does: a contract entry's own
+label, or on the legacy path the managed entry's `_coop_target.environment`;
+production, a blank or unknown label and an entry the contract lacks are refused
+(`target_not_dev_or_test`, `target_invalid`). Only then does it connect through
+`sql_query.open_connection` (the same tenant-pinned token and driver rules; a
+connection that resolved to another target is `target_mismatch`), and runs only
+fixed catalog `SELECT`s with bound names: `sys.objects` joined to `sys.schemas`
+and `sys.sql_modules` for a module's text (the text the catalog snapshot writes;
+a bare name is bound as `[name]`, so the server resolves it in the principal's
+default schema as it did for the statement), `INFORMATION_SCHEMA.COLUMNS` for a
+table under the catalog's own schema and name, rendered as the snapshot-shaped
+`CREATE TABLE` (`[name] type [IDENTITY(1,1)] NULL|NOT NULL`, one column per
+line; a target without `COLUMNPROPERTY` gets the same without identity). At
+most 25 objects; the query timeout is `timeout_seconds` (the capture budget,
+8 s when absent); definitions over 1 MB, a table whose columns the catalog does
+not give (none, or over 1,000) and a name that is not a one- or two-part object
+name (a `#temp` table, a three-part name) are answered per object with
+`definition: null` and a note, the others still read; a definition the principal
+may not view is `exists: true` with `definition: null`. The answer's `target`
+names the label that was checked. No row data, credential, connection string or
+server name is in the answer. `lib/live-definitions.mjs` runs it from the
+guardrails with the Fabric Python found in the same places as `fabric_sql_query`
+(`COOP_FABRIC_PYTHON`, the `ms-fabric-cli` pipx venv, then
+`Get-CoopFabricPython`, whose answer is kept for ten minutes either way so a
+machine without it pays no PowerShell start per write), under the capture
+budget (`history.capture_seconds`, default 8; a stop ends the helper's whole
+process tree, and a stopped turn ends the wait), checks that the reader reached
+the write's own target (its database and environment; another one is a failed
+capture), and fails open. The same module builds the undo (`undoPlan`,
+`undoBatches`): `CREATE OR ALTER` from a module's before text, `DROP <kind>` for
+an object that did not exist before, column-level `ALTER TABLE ... ADD <col>
+<type> NULL` and `DROP COLUMN` for tables, and MANUAL for anything that could
+lose data that existed before. Coop runs it through the Warehouse SQL MCP
+(`execute_query`) after the person approves it in the restore card, one call per
+batch (a module's `CREATE OR ALTER` is the only statement in its batch, as T-SQL
+requires; the DROP and ALTER TABLE steps between two run together), so it meets
+the same guardrails as any write; `docs/guardrails-reference.md` has the row
+fields and the approval flow.
 
 ### Microsoft skills catalog
 

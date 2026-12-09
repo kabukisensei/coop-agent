@@ -289,6 +289,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert out["target"]["environment"] == "prod" and out["target"]["tables"] == 11
         assert out["counts"]["total"] == 2 and out["counts"]["destructive"] == 1 and len(out["changes"]) == 2 and out["changes_truncated"] is False
         assert out["script"]["statements"] == 2 and out["complete"] is True
+        assert out["detail"] == "", "a package that wrote no report-detail.md names none"
         assert out["choices"] == ["changed tables: ALTER where the target allows it, a manual rebuild note where it does not (default)", "destructive statements: active, marked DESTRUCTIVE (default)"], out["choices"]
         assert out["notes"] == ["schema sqlsc (SQL source control's locks) is left out of the compare", "target: unavailable definitions"], out["notes"]
         text = json.dumps(out)
@@ -300,6 +301,14 @@ with tempfile.TemporaryDirectory() as tmp:
         with mock.patch.dict(os.environ, {"COOP_TEST_ANSWER": str(big)}):
             out = sc.compare({}, cwd=root)
         assert out["ok"] and out["complete"] is False and len(out["changes"]) == 200 and out["changes_truncated"] is True and out["source"]["tables"] == 0, out["counts"]
+
+        # report-detail.md: only a bare file name the package wrote beside report.md is passed on.
+        for named, kept in (("report-detail.md", "report-detail.md"), ("../outside.md", ""), ("C:\\\\x\\\\d.md", ""), ("detail.sql", ""), (None, "")):
+            note = Path(tmp) / "detail.json"
+            note.write_text(json.dumps({"ok": True, "state": "ok", "complete": True, "taken_at": "t", "counts": {"total": 0}, "changes": [], "script": {}, "notes": [], "source": {}, "target": {}, "detail": named}), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"COOP_TEST_ANSWER": str(note)}):
+                out = sc.compare({}, cwd=root)
+            assert out["ok"] and out["detail"] == kept, (named, out.get("detail"))
 
         # The package's failure comes back as its state; coop's own layer states carry the tool's name.
         with mock.patch.dict(os.environ, {"COOP_TEST_ANSWER": str(failure)}):

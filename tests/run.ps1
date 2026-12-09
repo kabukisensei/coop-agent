@@ -41,10 +41,14 @@ if (-not $psExe) { $psExe = 'pwsh' }
 # developer's real Azure CLI; the sign-in fixture opts back in with a fake az.
 $priorSkipAz = $env:COOP_SKIP_AZ
 $priorNoDocsRefresh = $env:COOP_NO_DOCS_REFRESH
+$priorNoToolsFollow = $env:COOP_NO_TOOLS_FOLLOW
 $env:COOP_SKIP_AZ = '1'
 # The Daily lineage refresh is on by default: no launch fixture may leave a
 # waiter behind (the docs-refresh fixtures clear this to test it).
 $env:COOP_NO_DOCS_REFRESH = '1'
+# On a machine install a launch starts the worker that brings the account's tools
+# to the package's pins: no launch fixture may start one (tools-follow clears this).
+$env:COOP_NO_TOOLS_FOLLOW = '1'
 
 # Bounded child-exit propagation probe. The normal suite invokes this mode with
 # a deliberately failing Fabric fixture and proves a later success cannot erase
@@ -692,6 +696,7 @@ print("resume verdict contract OK")
     @{ Name = 'bootstrap';              Lane = 'gate';     Head = 'scripts/bootstrap.ps1: one command downloads and runs the window installer (D1k; dry run, Windows-only guard, no winget)' },
     @{ Name = 'bundled-tools';          Lane = 'gate';     Head = 'the window package''s bundled Git, Python, pipx, Azure CLI, wheels and ODBC (D1k)' },
     @{ Name = 'machine-install';        Lane = 'gate';     Head = 'one install per machine (F3): machine-install.ps1 and auto-update.ps1 pure parts, the dry run, the lib helpers, coop update and doctor on a machine install' },
+    @{ Name = 'tools-follow';           Lane = 'gate';     Head = 'this account''s tools follow the package (F3): the decision, the record, the notices, the worker against stubbed convergence, the launch hook, doctor and update --check' },
     @{ Name = 'installer-failure-cleanup'; Lane = 'gate';  Head = 'the installer exits 3 on a failed machine setup and its callers say so; the uninstall drops this install''s sign-in Run value; the elevated sweep follows no link' },
     @{ Name = 'azcache';                Lane = 'gate';     Head = 'Azure sign-in preflight (tenant chain, token check, automatic sign-in, .az-ok cache)' },
     @{ Name = 'doctor-warehouse';       Lane = 'gate';     Head = 'doctor.ps1 Warehouse tenant and fabric MCP rows' },
@@ -701,6 +706,8 @@ print("resume verdict contract OK")
     @{ Name = 'catalog-cli';            Lane = 'gate';     Head = 'coop catalog status from a repository the client home repository lists (SQ9, C1)' },
     @{ Name = 'classifier-keys';        Lane = 'gate';     Head = 'the doctor third-party classifier-key row; no router-trial command (J0 removed)' },
     @{ Name = 'near-command';           Lane = 'gate';     Head = 'a mistyped coop command names the command it is close to instead of opening a session' },
+    @{ Name = 'lifecycle-flags';        Lane = 'gate';     Head = 'coop install / update / sync / uninstall: --help prints the usage (exit 0), an unknown flag prints it (exit 2), and neither runs the command' },
+    @{ Name = 'uninstall-incomplete';   Lane = 'gate';     Head = 'coop uninstall: a leftover folder or a failed tool uninstall is named, exit 1, no "uninstall complete"; a full, repeat and --keep-tools run exit 0 (#652)' },
     @{ Name = 'pi-lock';                Lane = 'gate';     Head = 'config/pi-lock.json: Pi dependency tree pinned at install, pending/applied marker, doctor drift row (U3)' },
     @{ Name = 'seeddocs';               Lane = 'gate';     Head = 'coop init --seed-docs shows the config-set status (not runnable = warning)' },
     @{ Name = 'data-doc-summary';       Lane = 'gate';     Head = 'coop data-doc summarizes the graph its config names (subfolder, --config, failures)' },
@@ -800,6 +807,7 @@ finally {
   if ($priorHomeVars) { foreach ($name in $priorHomeVars.Keys) { [Environment]::SetEnvironmentVariable($name, $priorHomeVars[$name]) } }
   if ($null -eq $priorSkipAz) { Remove-Item Env:\COOP_SKIP_AZ -ErrorAction SilentlyContinue } else { $env:COOP_SKIP_AZ = $priorSkipAz }
   if ($null -eq $priorNoDocsRefresh) { Remove-Item Env:\COOP_NO_DOCS_REFRESH -ErrorAction SilentlyContinue } else { $env:COOP_NO_DOCS_REFRESH = $priorNoDocsRefresh }
+  if ($null -eq $priorNoToolsFollow) { Remove-Item Env:\COOP_NO_TOOLS_FOLLOW -ErrorAction SilentlyContinue } else { $env:COOP_NO_TOOLS_FOLLOW = $priorNoToolsFollow }
   if ($null -eq $priorCoopDir) { Remove-Item Env:\COOP_DIR -ErrorAction SilentlyContinue } else { $env:COOP_DIR = $priorCoopDir }
   if ($null -eq $priorCoopAgentDir) { Remove-Item Env:\COOP_AGENT_DIR -ErrorAction SilentlyContinue } else { $env:COOP_AGENT_DIR = $priorCoopAgentDir }
   if ($null -eq $priorPiAgentDir) { Remove-Item Env:\PI_CODING_AGENT_DIR -ErrorAction SilentlyContinue } else { $env:PI_CODING_AGENT_DIR = $priorPiAgentDir }

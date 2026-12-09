@@ -109,6 +109,7 @@ function Invoke-CoopOnboard {
   param([string[]]$Rest)
   $py = Get-CoopPython
   if (-not $py) { Coop-Die 'python3 is required for coop onboard' }
+  Remove-Item -LiteralPath (Join-Path (Get-CoopEffectiveAgentDir) '.az-fail') -Force -ErrorAction SilentlyContinue
   & $py (Join-Path $script:CoopRoot 'scripts\onboard.py') onboard @Rest
   exit $LASTEXITCODE
 }
@@ -1132,12 +1133,23 @@ function Initialize-CoopLaunch {
   Invoke-CoopLaunchPreflight
   Write-CoopLaunchTiming 'extension check' $timing
 
-  # A terminal launch never runs the account's setup (it takes minutes); the
-  # window's first launch or `coop update` does. Say so when this package's
-  # pins have not reached this account yet (B6; Aaron 2026-10-21).
+  # A terminal launch never runs the account's setup in this console (it takes
+  # minutes); the window's first launch or `coop update` does. On a machine
+  # install whose pins have not reached this account yet, the tools follow the
+  # package in the background (Write-CoopToolsFollowLines says so, below); the
+  # lines here cover what that does not: nothing recorded for the account yet,
+  # or the extensions and settings of a new version (B6; Aaron 2026-10-21).
+  $script:CoopToolsFollowPlan = Get-CoopToolsFollowLaunchPlan
+  $setupHint = ''
   if (-not $Window -and (Test-CoopBundledSetupPending)) {
-    if (Test-CoopBundledToolsPending) { Coop-Warn 'new tool pins for this coop: run coop update' }
-    else { Coop-Warn 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)' }
+    if (@('due', 'running', 'wait') -contains $script:CoopToolsFollowPlan.Action) { }
+    elseif (Test-CoopBundledToolsPending) {
+      $setupHint = 'new tool pins for this coop: open the coop window once, or run: coop update'
+    } elseif (Test-CoopBundledSyncPending) {
+      $setupHint = 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)'
+    }
+    if ($setupHint) { Coop-Warn $setupHint }
+    # Else both halves are there (the follow finished after the window's refresh): the window's next launch records it.
   }
 
   # Point the managed Warehouse MCP entry at THIS folder's project: the shared
@@ -1160,7 +1172,7 @@ function Initialize-CoopLaunch {
   if ($Window) { Write-CoopSeveralContractsWarning (Get-Location).Path }
   Write-CoopLaunchTiming 'client folder and project file' $timing
   # F3: on a machine install, the lines about an update that installed since this account's last launch, or one waiting (console and the window's notices).
-  Write-CoopUpdateLines
+  Write-CoopUpdateLines -DeferInstalled:([bool]$setupHint)
   # coop at Windows sign-in: on by default on a machine install, once, unless this account opted out.
   Enable-CoopStartupDefault
   # Sessions, backups and drafts older than the cleanup age (45 days): once a day, fail-soft.
@@ -1168,6 +1180,13 @@ function Initialize-CoopLaunch {
   # The window's first launch wrote the profile with the account's name: say so once.
   if ($Window) { Write-CoopProfileDefaultedLine }
   Write-CoopLaunchTiming 'update lines, sign-in startup and daily cleanup' $timing
+  # Then this account's tools following the package (the plan was decided above):
+  # what starts in the background once Pi or the window is up
+  # (Start-CoopToolsFollowAtLaunch), or how the last run went, once (console and
+  # the window's notices). Its own timing line: the up-to-date path is a few
+  # milliseconds (three small files, no process).
+  Write-CoopToolsFollowLines
+  Write-CoopLaunchTiming 'this account''s tools follow the package' $timing
   # The shared mcp-adapter.json plus this launch's own copy, so a coop started
   # later on another folder never retargets this one (Get-CoopFolderMcpConfigPath),
   # from one generator run.
@@ -1228,6 +1247,9 @@ function Invoke-LaunchPi {
   # console until it exits). The waiter never gets the launch token or the
   # first-run marker (scripts\docs-refresh.ps1 Start-CoopDocsRefreshWaiter).
   [void](Start-CoopDocsRefreshAtLaunch)
+  # This account's tools follow the package (a machine install whose pins are
+  # behind): the detached worker starts now, as Pi takes this console.
+  [void](Start-CoopToolsFollowAtLaunch)
   try {
     Invoke-CoopPiProcess -PiArgs $allArgs
   } finally {
@@ -1329,22 +1351,53 @@ function Invoke-CoopDesktop {
   Set-Location -LiteralPath $cwd
   if (-not $appExe -and $script:CoopWindowExe) { $appExe = $script:CoopWindowExe }
   $setupWatch = [System.Diagnostics.Stopwatch]::StartNew()
-  if (-not $printSpec -and (Test-CoopBundledSetupPending) -and -not (Test-CoopBundledToolsPending)) {
-    # A new version with the tool pins this account already has (most releases):
-    # the extensions and settings are refreshed, nothing is reinstalled, and the
-    # window opens in seconds instead of minutes (suite review pick 3).
+  # An account this package's setup never ran on (nothing recorded) gets the full
+  # setup below; on a machine install, an account set up by an earlier version is
+  # refreshed in seconds, once per version, and its tools follow the package in
+  # the background once the window is open (a per-account package has no follow:
+  # its new pins still run the full setup here). Resolve-CoopBundledSetupAction
+  # decides, from the setup marker, the sync record and the follow's record.
+  $setup = if ($printSpec) { [pscustomobject]@{ Action = 'none'; ToolsPending = $false; ToolsFollow = $false } } else { Resolve-CoopBundledSetupAction }
+  if ($setup.Action -eq 'sync') {
+    # A new version (an upgrade): the extensions and settings are refreshed now,
+    # nothing is reinstalled here, and the window opens in seconds instead of
+    # minutes (suite review pick 3). With the tool pins this account already has
+    # (most releases) that is all; with new pins, the tools follow once the window
+    # is open (Start-CoopToolsFollowAtLaunch; the dev VM, 2026-12-02: until then
+    # the full setup ran here, minutes before the window, and a terminal-only
+    # account never got it), and the setup marker is written when they are there.
+    # The refresh is recorded for this version when it finishes, so a worker
+    # still behind at the next launch does not run it again.
+    $toolsPending = [bool]$setup.ToolsPending
     Coop-Head 'New coop version: refreshing this account'
-    Coop-Info 'the tool pins are the ones already installed here, so only the extensions and settings are refreshed; the window opens once that finishes'
-    Set-CoopSetupPhase 1 1 "Refreshing this account for coop $($script:CoopVersion)" 'the extensions and settings; the tools installed here are already current'
+    if ($toolsPending) {
+      Coop-Info 'the extensions and settings are refreshed now; this version''s tools are updated in the background once the window is open (coop stays usable)'
+      Set-CoopSetupPhase 1 1 "Refreshing this account for coop $($script:CoopVersion)" 'the extensions and settings; the tools follow once the window is open'
+    } else {
+      Coop-Info 'the tool pins are the ones already installed here, so only the extensions and settings are refreshed; the window opens once that finishes'
+      Set-CoopSetupPhase 1 1 "Refreshing this account for coop $($script:CoopVersion)" 'the extensions and settings; the tools installed here are already current'
+    }
+    # With the tools left to the worker, the Fabric runtime (the Fabric CLI's
+    # fabric-cicd and pyodbc, a pip run) is the worker's too: the sync skips it
+    # rather than do it here, before the window, and again there.
+    $priorSkipFabricSync = $env:COOP_SKIP_FABRIC_SYNC
+    if ($toolsPending) { $env:COOP_SKIP_FABRIC_SYNC = '1' }
     $setupRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\sync.ps1')
     Reset-CoopLaunchPiVersion
+    if ($null -eq $priorSkipFabricSync) { Remove-Item Env:COOP_SKIP_FABRIC_SYNC -ErrorAction SilentlyContinue } else { $env:COOP_SKIP_FABRIC_SYNC = $priorSkipFabricSync }
     if ($setupRc -ne 0) {
       Coop-Warn ('the refresh did not finish (the lines above say why; they are also in ' + (Join-Path (Get-CoopProfileDir) 'desktop\launch.log') + '). The window opens anyway; the next launch tries again, or run: coop doctor')
-    } else {
+    } elseif (-not (Test-CoopBundledToolsPending)) {
+      # Asked again after the sync (a follow may have finished meanwhile): the
+      # tools are there too, so the account matches the package.
       Set-CoopBundledSetupDone
+    } else {
+      # The refresh is done for this version; the worker writes the setup marker
+      # once the tools are there.
+      Set-CoopBundledSyncDone
     }
   }
-  elseif (-not $printSpec -and (Test-CoopBundledSetupPending)) {
+  elseif ($setup.Action -eq 'install') {
     Coop-Head 'First launch of the coop window: setting up this computer'
     # The installer is the user's "yes" (D1k): the package carries Git, Python,
     # the Azure CLI and every coop tool, so this installs from the package with
@@ -1360,7 +1413,10 @@ function Invoke-CoopDesktop {
     Set-CoopSetupPhase 0 8 "Setting up coop $($script:CoopVersion) for this account" 'starting the setup'
     $setupRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\install.ps1') @('--prereqs', 'auto', '--unattended')
     Reset-CoopLaunchPiVersion
-    if ($setupRc -ne 0) {
+    if ($setupRc -eq 3) {
+      $setupNote = Get-CoopToolsFollowBusyLine
+      Coop-Info $setupNote
+    } elseif ($setupRc -ne 0) {
       # Not the end of the launch (the dev VM, 2026-10-20: three tool installs
       # failed and the window never opened, with the reason in a console that
       # closed at once). When Pi and Node are there the window opens anyway,
@@ -1384,6 +1440,7 @@ function Invoke-CoopDesktop {
 
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   if ($setupNote) { [void]$script:CoopWarnSink.Add($setupNote) }
+  [void](Set-CoopProjectYmlEnv)
   $token = ''
   if (-not $printSpec) {
     Initialize-CoopLaunch -Window
@@ -1392,7 +1449,6 @@ function Invoke-CoopDesktop {
     $token = Get-CoopFabricMcpToken
     Write-CoopLaunchTiming 'Warehouse token' $tokenWatch
   }
-  [void](Set-CoopProjectYmlEnv)
   [void](Set-CoopClientFolderEnv)
   $piArgs = Build-CoopPiArgs
   $envMap = Get-CoopLaunchEnvMap
@@ -1488,10 +1544,14 @@ function Invoke-CoopDesktop {
   # open, once the token and the launch spec have left this environment.
   # Already its own hidden process, so this console can exit.
   [void](Start-CoopDocsRefreshAtLaunch)
+  # This account's tools follow the package: the detached worker starts now the
+  # window is open (its notice went into the spec above).
+  [void](Start-CoopToolsFollowAtLaunch)
   # Explicit exit 0: both Windows PowerShell 5.1 and pwsh then report success.
   # A script that merely ends can keep an earlier native command's code, and
   # the shortcut would treat that as a failed launch and wait for Enter.
-  # Failures above already called Coop-Die (exit 1).
+  # Failures above already called Coop-Die (exit 1). The tools worker and the
+  # docs refresh are already separate processes, so this console can exit.
   exit 0
 }
 
@@ -2055,7 +2115,7 @@ switch -CaseSensitive ($cmd) {
     # (flags, files, a quoted message) goes straight to pi as before.
     $near = ''
     if ($argList.Count -eq 1) { $near = Get-CoopNearCommand $cmd }
-    if ($near) { Coop-Die ("unknown command '{0}'. Did you mean: coop {1}   (coop help lists the commands; to send the word to coop as a message: coop pi {0})" -f $cmd, $near) }
+    if ($near) { Coop-Die ("unknown command '{0}'. Did you mean: coop {1}   (coop help lists the commands; to send the word to coop as a message: coop -p {0})" -f $cmd, $near) }
     Invoke-LaunchPi -PassArgs $argList
     break
   }

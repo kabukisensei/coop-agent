@@ -5,8 +5,10 @@ Use the `coop-workflow` skill.
 Help me clean up a Power BI semantic model against our standards. Read first, fix
 only what I approve.
 
-1. **Ask** which semantic model (the `.SemanticModel` folder, TMDL or `.bim` file)
-   and whether there is a part to focus on. Look up the model's lineage with
+1. Use the named semantic model or the sole model in the repo. Review the
+   whole model unless I named a focus.
+   Follow the workflow’s “When to ask” rule for any gaps.
+   Look up the model's lineage with
    `data_doc` (`command="lineage"`) so we know which reports use it.
 2. **Review it** against the semantic model standards you were given (Model
    Metadata, Measure Metadata, Relationships, Fact Tables, DAX, M Query,

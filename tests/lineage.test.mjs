@@ -373,6 +373,19 @@ await t("sql_impact and fabric_sql_query render their items and rows as text", a
     "Columns: unavailable (INFORMATION_SCHEMA.COLUMNS query failed)",
   ]);
   assert.deepEqual(sqlRowLines({ columns: ["id", "name"], rows: [[1, "a"], [2, null]] }), ['Columns: ["id","name"]', '[1,"a"]', "[2,null]"]);
+  assert.deepEqual(sqlImpactLines({
+    downstream: {
+      state: "ok", count: 2, truncated: false, column_references: "ok",
+      items: [
+        { schema: "rpt", name: "vw_Ok", type: "VIEW", columns: ["amount"] },
+        { schema: "dbo", name: "vw_Stale", type: "VIEW", columns: "not readable" },
+      ],
+    },
+  }).slice(0, 3), [
+    "Downstream (2):",
+    "- rpt.vw_Ok (VIEW) uses amount",
+    "- dbo.vw_Stale (VIEW) columns not readable",
+  ]);
 });
 
 // --- C2: the declared mapping, checked by lineage and sql_impact -----------------

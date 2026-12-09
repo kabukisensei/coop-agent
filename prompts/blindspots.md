@@ -5,7 +5,7 @@ Use the `coop-workflow` skill.
 Find what I don't know I don't know about this task, before you start it. Read-only:
 make no edits and run no writes.
 
-1. **My hypothesis first.** Ask me for my own guess at the answer or approach in a
+1. **My hypothesis first.** Use the hypothesis I already gave. If I have yet to give one, ask me for my own guess at the answer or approach in a
    sentence or two. A bad guess is fine. If I have none, say so and go on with what I
    told you.
 2. Take what I gave you (the request, the objects, the constraints) and what you can

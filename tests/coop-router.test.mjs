@@ -197,6 +197,7 @@ assert.equal(routeRequest({ reason: "user", thinkingLevel: "medium", messages: [
 assert.equal(editedThisTurn([user("a"), toolResult("edit"), user("b"), toolResult("read")]), false, "an edit before the last user message does not count");
 // The contract's daily log entry is bookkeeping, not implementation: a write under docs/agent/logs/ neither hands over nor counts as a failure.
 const logWrite = [user("brief"), toolCall("c1", "write", "docs/agent/logs/daily/2026-10-19.md"), toolResult("write", false, "c1")];
+assert.equal(editedThisTurn([user("brief"), toolCall("c1", "write", "@docs/agent/logs/daily/x.md"), toolResult("write", false, "c1")]), false);
 assert.equal(editedThisTurn(logWrite), false, "a log write does not hand the turn to the build model");
 assert.equal(failedEditsThisTurn([...logWrite.slice(0, 2), toolResult("write", true, "c1")]), 0, "a failed log write is not a failed edit");
 assert.equal(editedThisTurn([...logWrite, toolCall("c2", "edit", "sql\\views\\v_sales.sql"), toolResult("edit", false, "c2")]), true, "a real edit after the log write does");

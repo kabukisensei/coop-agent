@@ -2,7 +2,7 @@
 Ask coop to inspect Fabric through its read-only-by-policy tools.
 Ask coop to inspect a semantic model with the Power BI Modeling tools.
 Run /fabric-architecture-review to review workspaces, OneLake, and deployment stages.
-Run /semantic-model-review to audit relationships, DAX, and star schemas.
+Run /clean-model to check a semantic model against the standards, then fix what you pick.
 Ask coop to build a Deneb visual and handle the PBIR details.
 Ask coop to create or audit theme.json against report-theme standards.
 Ask coop for a Power BI report review covering accessibility and usability.

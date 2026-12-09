@@ -45,6 +45,8 @@ try {
   if ($ended) { $text = $proc.StandardOutput.ReadToEnd() + $proc.StandardError.ReadToEnd() } else { try { $proc.Kill($true) } catch { } }
   if ($ended -and $proc.ExitCode -ne 0 -and $text -match "unknown command 'docter'" -and $text -match 'coop doctor') { Ok 'coop docter names coop doctor and exits non-zero, no session opens' }
   else { Ko "coop docter must name coop doctor and exit non-zero (ended=$ended exit=$(if ($ended) { $proc.ExitCode } else { 'hung' }))" }
+  if ($text -match 'coop -p docter') { Ok 'coop docter gives the governed message command' }
+  else { Ko 'coop docter must show coop -p docter' $text }
 }
 finally {
   Restore-Env $saved

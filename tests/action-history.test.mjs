@@ -45,7 +45,11 @@ writeFileSync(join(repo, "README.md"), "# Client\n");
 git("add", "-A");
 git("commit", "-q", "-m", "init");
 
-const setSwitch = (on) => writeFileSync(CONFIG, JSON.stringify({ features: { history: on } }));
+// These tests exercise the store and restore over .md files, so they set
+// history.paths to "all" (every file edit, the behaviour before the default scope
+// narrowed to SQL, TMDL, Power BI definitions and the daily log; that scope is
+// tests/action-history-scope.test.mjs).
+const setSwitch = (on) => writeFileSync(CONFIG, JSON.stringify({ features: { history: on }, history: { paths: "all" } }));
 
 /** A fresh guardrails instance (it reads the switch at load, as after /new). */
 function load({ confirm = async () => true, hasUI = true, sessionId = "sess-1" } = {}) {
@@ -122,12 +126,12 @@ test("off (an explicit false): no history folder, no /history, the write goes th
   assert.equal(existsSync(HISTORY), false, "a broken config is off too (fail safe)");
 });
 
-test("on by default: no config registers /history and records the write", async () => {
+test("on by default: no config registers /history and records a SQL write (the default scope)", async () => {
   reset();
   rmSync(CONFIG, { force: true });
   const g = load();
   assert.ok(g.commands.history, "/history is registered with no config (the default)");
-  const r = await g.fileTool("write", "docs/default.md", "default\n");
+  const r = await g.fileTool("write", "views/default.sql", "SELECT 1\n");
   assert.equal(r.blocked, false);
   await settled();
   assert.equal(existsSync(HISTORY), true, "the default records into the history folder");
@@ -244,26 +248,30 @@ for (let i = 0; i < 150; i++) recordCallOnly({ cwd: ${JSON.stringify(repo)}, too
   assert.equal(lib.readEntries(s, { limit: Infinity }).length, 300, "torn and broken lines are skipped");
 });
 
-test("approval paths: asked once, record-only lines for a shell command the guardrails asked about", async () => {
+test("only file edits and live SQL writes: a shell command the guardrails asked about leaves no row; an old record-only row still reads", async () => {
   reset();
   setSwitch(true);
   const g = load({ confirm: async () => true });
   const r = await g.call("bash", { command: "rm -rf build" });
   assert.equal(r.blocked, false);
-  const [e] = await lines(1);
-  assert.equal(e.kind, "record-only");
-  assert.equal(e.tool, "bash");
-  assert.equal(e.approval, "asked-once");
-  assert.equal(e.target, "rm -rf", "the audit's fixed label, never the command text");
-  assert.match(lib.notRestorable(e), /not restorable here/);
-  // A plain read-only command that asks nothing is not recorded.
+  await settled();
+  assert.equal(existsSync(HISTORY), false, "an asked shell command is not recorded (no store, no row)");
+  // A plain read-only command that asks nothing is not recorded either.
   await g.call("bash", { command: "ls docs" });
   await settled();
-  assert.equal(lib.readEntries(store(), { limit: Infinity }).length, 1);
+  assert.equal(existsSync(HISTORY), false);
   // A read is never recorded, even one that asked.
   await g.call("read", { path: ".env" });
   await settled();
-  assert.equal(lib.readEntries(store(), { limit: Infinity }).length, 1);
+  assert.equal(existsSync(HISTORY), false);
+  // A record-only row an older coop wrote is still read and still not restorable.
+  const old = await lib.recordCallOnly({ cwd: repo, tool: "bash", approval: "asked-once", label: "rm -rf" });
+  const [e] = await lines(1);
+  assert.equal(e.id, old.id);
+  assert.equal(e.kind, "record-only");
+  assert.equal(e.target, "rm -rf", "the audit's fixed label, never the command text");
+  assert.match(lib.notRestorable(e), /not restorable here/);
+  assert.match(lib.historyLines([e])[0], /not restorable here/);
 });
 
 test("/history lists the last 20, newest first, to the person only", async () => {
@@ -275,8 +283,9 @@ test("/history lists the last 20, newest first, to the person only", async () =>
   await g.command("history", "");
   const text = g.notices.at(-1).m;
   assert.match(text, /^Change history for .*client \(newest first/);
-  assert.equal(text.split("\n").length, 21, "a header and 20 rows");
+  assert.equal(text.split("\n").length, 22, "a header, 20 rows and the line saying what is recorded");
   assert.match(text.split("\n")[1], /write\s+docs\/list\.md\s+\[none-needed\]/);
+  assert.equal(text.split("\n")[21], "Recorded: every file edit (history.paths: all), and every live SQL write (a dev or test one with saved definitions can be undone: /history restore <id>).");
 });
 
 test("restore: clean, keeping a later edit (git merge-file), refused conflict and the separate overwrite; backup first; its own line", async () => {
@@ -343,8 +352,9 @@ test("restore refuses: headless, a record-only line, an unknown id, a path outsi
   assert.equal(readFileSync(join(repo, "docs", "h.md"), "utf8"), "2\n");
   await g.command("history", "restore 0123abcd");
   assert.match(g.notices.at(-1).m, /no change 0123abcd/);
-  await g.call("bash", { command: "rm -rf build" });
-  const [rec] = await lines(3);
+  // A record-only row from an older coop's log (a shell command is no longer recorded).
+  const rec = await lib.recordCallOnly({ cwd: repo, tool: "bash", approval: "asked-once", label: "rm -rf" });
+  await lines(3);
   await g.command("history", `restore ${rec.id}`);
   assert.match(g.notices.at(-1).m, /not restorable here/);
   // A line whose target points outside the repository (a hand-edited log) is refused.
