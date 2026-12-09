@@ -245,8 +245,11 @@ Pi's command list, and its "Add / Edit / No" question (No first) is a question
 card like any extension's.
 
 Change history (after `/new`) adds a History view to the Changes pane, beside
-"Uncommitted", only while the switch is on: coop's own edits in the repository,
-newest first, with time, tool, file, how each was approved and the session. A row
+"Uncommitted", only while the switch is on: coop's own recorded edits in the
+repository (by default SQL and TMDL files, `*.Report` and `*.SemanticModel`
+folders and the daily log; `history.paths` in `~/.coop/config` widens it), plus
+live SQL writes, newest first, with time, tool, file, how each was approved and
+the session. The pane shows what was recorded and filters nothing itself. A row
 opens its diff in the same diff view (read-only: no comments or "Fix this line"
 there), and Restore puts `/history restore <id> <repo>` (the repository the
 picker chose; none for the open folder's own) in the prompt for the person to
@@ -258,9 +261,17 @@ terminal. The main process only reads the store (`desktop/lib/history-view.mjs`)
 A live SQL write's row reads "Live SQL" with its environment, statement class,
 objects and ok/error; opening it shows the full statement as a diff in the file
 diff viewer (against the earlier live change to the same objects, else all new,
-with a line saying which), takes review comments when Diff review comments is on,
-has a Copy button, and no Restore (coop cannot undo a live change). The summary line says once
-how long live SQL rows are kept (30 days, or `cleanup.days` when shorter).
+with a line saying which), takes review comments when Diff review comments is on
+and has a Copy button. A dev or test row with saved before-definitions (the dev
+safety net: a CREATE, ALTER or DROP of a view, procedure, function, trigger or
+table) has Restore, which puts `/history restore <id>` in the prompt as a file
+row's does; the undo itself is the guardrails' command, which shows the undo
+script and its diff, says when the object changed again since, asks, and then
+has coop run the script through the Warehouse SQL tool with the usual approvals
+(definitions only, never row data). A row without them says why there is no undo
+(row data, or `before not captured: <why>`). A row that is an undo says "undo of
+<id>". The summary line says once how long live SQL rows are kept (30 days, or
+`cleanup.days` when shorter).
 
 ## Tabs (several sessions at once)
 

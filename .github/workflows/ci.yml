@@ -70,7 +70,9 @@ jobs:
     # exercise the product itself on Windows on every PR.
     name: logic tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The gate lane takes 11 to 15 minutes on a hosted runner (it was 10 at v0.46.1);
+    # a 15-minute limit cancelled it twice for being slow, not for failing.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -105,7 +107,10 @@ jobs:
     # cross-edition check.)
     name: powershell 5.1 (Windows)
     runs-on: windows-latest
-    timeout-minutes: 25
+    # This job takes 22 to 25 minutes on a hosted runner, so a 25-minute limit
+    # cancelled it whenever the runner was slow (the log showed no failing test,
+    # and the `gate` job then failed with 'windows finished with cancelled').
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: parse every .ps1 under Windows PowerShell 5.1 (the runtime coop.cmd uses)

@@ -358,6 +358,9 @@ def compare(payload: Any, *, cwd: Path | None = None) -> dict[str, Any]:
     changes = [change for change in (out.get("changes") or []) if isinstance(change, dict)]
     counts = out.get("counts") if isinstance(out.get("counts"), dict) else {"total": len(changes)}
     script = out.get("script") if isinstance(out.get("script"), dict) else {}
+    # A bare file name the tool wrote beside report.md; anything else is dropped.
+    detail = _text(out.get("detail"))
+    detail = detail if re.fullmatch(r"[A-Za-z0-9._-]+\.md", detail) else ""
     return sql_query.result(
         "ok",
         source=_summary(source_side, out.get("source")),
@@ -370,6 +373,9 @@ def compare(payload: Any, *, cwd: Path | None = None) -> dict[str, Any]:
         changes=changes[:MAX_CHANGES_IN_RESULT],
         changes_truncated=len(changes) > MAX_CHANGES_IN_RESULT,
         script=script,
+        # report-detail.md beside report.md (coop-schema-compare 0.1.17+): the reviewer's
+        # account of what differs. An older tool or a failed write gives "".
+        detail=detail,
         choices=choices,
         notes=notes,
     )

@@ -13,6 +13,8 @@
 #     --prereqs auto Install missing prerequisites visibly (winget), then stop
 #                    and ask for a new terminal
 #     --yes, -y      Assume yes for prompts
+#     --help, -h, -? Print the usage and exit 0; a flag this script does not know
+#                    prints it and exits 2. Neither installs anything.
 #
 $ErrorActionPreference = 'Continue'
 
@@ -68,27 +70,84 @@ $FORCE = $false; $NO_FABRIC = $false; $NO_PREREQS = $false; $EDGE = $false; $PRE
 # --platform <fabric|azure_sql|both> answers the client platform question (master
 # plan section 8 item 7) without a prompt: onboarding reads COOP_CLIENT_PLATFORM,
 # and step 8 saves it even when onboarding does not run (non-interactive install).
-function Set-CoopInstallPlatform([string]$Value) {
-  if ($Value -cin @('fabric', 'azure_sql', 'both')) { $env:COOP_CLIENT_PLATFORM = $Value }
-  else { Coop-Warn "install: --platform takes one value: fabric, azure_sql or both (got '$Value')" }
+function Show-CoopInstallUsage {
+  Coop-Say 'Usage: coop install [--force] [--edge] [--no-fabric] [--no-prereqs] [--prereqs auto] [--platform <fabric|azure_sql|both>] [--yes]'
+  Coop-Say '  --force        reinstall Pi and the pipx / npm tools even when they are at their pins'
+  Coop-Say '  --edge         upstream latest for Pi and the tools (extensions stay pinned)'
+  Coop-Say '  --no-fabric    skip the Microsoft Fabric CLI (ms-fabric-cli)'
+  Coop-Say '  --no-prereqs   report missing prerequisites but continue anyway'
+  Coop-Say '  --prereqs auto install missing prerequisites visibly (winget), then stop and ask for a new terminal'
+  Coop-Say '  --platform <fabric|azure_sql|both>  answer the client platform question without a prompt'
+  Coop-Say '  --yes, -y      assume yes for prompts'
+  Coop-Say '  coop install <source> adds a Pi extension instead (the same as: coop add <source>)'
 }
+# Help anywhere on the line (even where a value was expected) prints the usage
+# and stops before anything is read, installed or written.
+foreach ($a in $args) { if ($a -cin @('-h', '--help', '-?')) { Show-CoopInstallUsage; exit 0 } }
 for ($ai = 0; $ai -lt $args.Count; $ai++) {
   $a = $args[$ai]
-  if ($a -is [string] -and $a.StartsWith('--platform=')) { Set-CoopInstallPlatform $a.Substring(11); continue }
+  $option, $value = $a -split '=', 2
+  if ($option -cin @('--prereqs', '--platform')) {
+    if ($null -eq $value -and $ai + 1 -lt $args.Count -and $args[$ai + 1] -notlike '-*') {
+      $ai++
+      $value = $args[$ai]
+    }
+    if ([string]::IsNullOrWhiteSpace($value)) {
+      Coop-Err "install: missing value for $option"
+    } elseif ($option -ceq '--prereqs') {
+      if ($value -ceq 'auto') { $PREREQS_AUTO = $true; continue }
+      Coop-Err "install: --prereqs takes one value: auto (got '$value')"
+    } else {
+      if ($value -cin @('fabric', 'azure_sql', 'both')) { $env:COOP_CLIENT_PLATFORM = $value; continue }
+      Coop-Err "install: --platform takes one value: fabric, azure_sql or both (got '$value')"
+    }
+    Show-CoopInstallUsage
+    exit 2
+  }
   switch -CaseSensitive ($a) {
     '--force'      { $FORCE = $true }
     '--no-fabric'  { $NO_FABRIC = $true }
     '--no-prereqs' { $NO_PREREQS = $true }
-    '--prereqs=auto' { $PREREQS_AUTO = $true }
     # The window's first launch and the machine updater: nobody reads this console,
     # so a clean run ends without the doctor report (coop doctor shows it any time).
     '--unattended'   { $UNATTENDED = $true }
-    '--prereqs'    { $ai++; if ($ai -lt $args.Count -and $args[$ai] -eq 'auto') { $PREREQS_AUTO = $true } else { Coop-Warn "install: --prereqs takes one value: auto" } }
-    '--platform'   { $ai++; if ($ai -lt $args.Count) { Set-CoopInstallPlatform ([string]$args[$ai]) } else { Coop-Warn "install: --platform takes one value: fabric, azure_sql or both" } }
     '--edge'       { $EDGE = $true }
     '--yes'        { $env:COOP_ASSUME_YES = '1' }
     '-y'          { $env:COOP_ASSUME_YES = '1' }
-    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Warn "install: ignoring unknown flag '$a'" } }
+    # A flag this script does not know stops the install (exit 2): a mistyped
+    # flag must never run it without the flag (a blank argument is no flag).
+    default       { if (-not [string]::IsNullOrWhiteSpace($a)) { Coop-Err "install: unknown flag '$a'"; Show-CoopInstallUsage; exit 2 } }
+  }
+}
+
+if ((Test-CoopBundledRuntime) -and (Test-CoopMachineInstall)) {
+  $mutexName = Get-CoopToolsFollowMutexName
+  if ($env:COOP_TOOLS_INSTALL_MUTEX -eq $mutexName) {
+    # This synchronous child is covered by the waiting install or update.
+    Remove-Item Env:COOP_TOOLS_INSTALL_MUTEX
+  } else {
+    $mutex = Lock-CoopToolsFollow
+    if (-not $mutex) {
+      Coop-Info (Get-CoopToolsFollowBusyLine)
+      # A window setup caller records success on exit 0. Leave it due for retry.
+      if ($UNATTENDED) { exit 3 }
+      exit 0
+    }
+    # Keep ownership on one thread while the child runs its usual prerequisite
+    # checks and Coop-Unit jobs under the same edition of PowerShell.
+    try {
+      $env:COOP_TOOLS_INSTALL_MUTEX = $mutexName
+      $global:LASTEXITCODE = $null
+      & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @args
+      if ($null -eq $LASTEXITCODE) { exit 1 }
+      exit $LASTEXITCODE
+    } catch {
+      Coop-Err 'could not run the account setup'
+      exit 1
+    } finally {
+      Remove-Item Env:COOP_TOOLS_INSTALL_MUTEX -ErrorAction SilentlyContinue
+      Unlock-CoopToolsFollow $mutex
+    }
   }
 }
 

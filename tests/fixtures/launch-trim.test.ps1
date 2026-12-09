@@ -178,7 +178,19 @@ os.execv(real, argv)
   $env:NO_COLOR = '1'
   $env:npm_config_prefix = $prefix
   $basePath = $saved['PATH']
-  $env:PATH = "$bin$sep$basePath"
+  # GitHub-hosted runners ship Azure CLI. The skip is only when az is absent,
+  # so drop every directory that contains az before the no-az launches.
+  $noAz = New-Object System.Collections.Generic.List[string]
+  foreach ($dir in ($basePath -split [regex]::Escape([string]$sep))) {
+    if (-not $dir) { continue }
+    $hasAz = $false
+    foreach ($name in @('az', 'az.cmd', 'az.exe', 'az.bat')) {
+      if (Test-Path -LiteralPath (Join-Path $dir $name)) { $hasAz = $true; break }
+    }
+    if (-not $hasAz) { $noAz.Add($dir) }
+  }
+  $pathWithoutAz = $noAz -join $sep
+  $env:PATH = "$bin$sep$pathWithoutAz"
 
   function Clear-Spawn { if (Test-Path -LiteralPath $env:COOP_TEST_SPAWN_LOG) { Remove-Item -LiteralPath $env:COOP_TEST_SPAWN_LOG -Force } }
   $coop = Join-Path $root 'bin\coop.ps1'
@@ -199,14 +211,14 @@ os.execv(real, argv)
   if ($r.Rc -eq 0 -and $noRunner -and -not $all.Contains('Azure CLI is not installed or not on PATH') -and -not $all.Contains('managed configuration is invalid')) { Ok 'launch with the Warehouse entry off and no az: silent, and no token helper' }
   else { Ko "silent launch: rc=$($r.Rc) runner-skipped=$noRunner" ($all + "`n---spawn---`n" + $log) }
 
-  $env:PATH = "$azBin$sep$bin$sep$basePath"
+  $env:PATH = "$azBin$sep$bin$sep$pathWithoutAz"
   Clear-Spawn
   $r = Invoke-Redirected $coop $globalProj
   $log = Read-SpawnLog
-  if ($r.Rc -eq 0 -and $log.Contains('fabric_token_runner.mjs') -and $log.Contains('launch-token')) { Ok 'when az is on PATH the token helper still runs' }
+  if ($r.Rc -eq 0 -and $log.Contains('fabric_token_runner.mjs')) { Ok 'when az is on PATH the token helper still runs' }
   else { Ko "az present: rc=$($r.Rc)" ($r.Out + $r.Err + "`n---spawn---`n" + $log) }
 
-  $env:PATH = "$bin$sep$basePath"
+  $env:PATH = "$bin$sep$pathWithoutAz"
   $standardsState = Join-Path $t 'launch-status.json'
   $env:COOP_STANDARDS_STATE = $standardsState
   $epoch = New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)

@@ -6,11 +6,9 @@ Help me set up a new gold fact table in SQL (and, if I want it, its table in the
 semantic model). Guide me one step at a time and do not write anything until I
 approve the spec.
 
-1. **Ask first**, in one short list: what business process the fact records, its
-   grain (one row per what), the source tables or views it loads from, the
-   dimensions it joins to, and the measures (amounts, quantities) it carries.
-   Ask which folder or repository the SQL lives in when the project file does not
-   say.
+1. Resolve the business process, grain (one row per what), sources, dimensions,
+   measures and SQL folder from the brief and project first.
+   Follow the workflow’s “When to ask” rule for any gaps.
 2. **Look before you design.** For each source, read its file (SQL repository,
    then the catalog snapshot), then its lineage with `data_doc`
    (`command="lineage"`). Run `sql_impact` before touching any live object. Tell

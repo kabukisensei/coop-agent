@@ -23,6 +23,7 @@ const NOTICE_RULES = [
  * Get-CoopUpdateLines; each shows once per account per version).
  */
 const INFO_RULES = [
+  { test: /^coop is updating this account's tools right now\b/i, id: "tools-updating" },
   { test: /^coop updated to v\S+/i, id: "updated" },
   { test: /^an update to v\S+ is ready\b/i, id: "update-ready" },
   { test: /^coop now opens ready when you sign in\b/i, id: "startup" },
@@ -74,6 +75,22 @@ export function setupItems({ loginPresent = true, notices = [] } = {}) {
 export function setupItem(raw) {
   const text = String(raw || "").trim();
   if (!text) return null;
+  // Preflight supplies a tenant-specific remedy. Keep the command and the
+  // recorded reason together, including when the last check was cached.
+  if (/^Azure(?: sign-in for tenant|: not signed in to tenant)/i.test(text)) {
+    const login = text.match(/run: (az login --tenant [a-z0-9.-]+ --allow-no-subscriptions)$/i);
+    if (login) return { id: "azure", text: "Azure sign-in needs verification.", command: login[1], detail: text };
+  }
+  if (/^Azure token check (failed|timed out) for tenant/i.test(text)) {
+    if (text.includes("AADSTS90002") && text.includes("fix the tenant id: run coop onboard --config-only")) {
+      return { id: "azure-tenant", text: "Check the configured Azure tenant ID.", command: "coop onboard --config-only", detail: text };
+    }
+    const token = text.match(/run: (az account get-access-token --tenant [a-z0-9.-]+ --resource https:\/\/[a-z0-9./-]+)$/i);
+    if (token) {
+      const timeout = /^Azure token check timed out/i.test(text);
+      return { id: timeout ? "azure-timeout" : "azure-token", text: timeout ? "The Azure token check timed out." : "The Azure token check failed.", command: token[1], detail: text };
+    }
+  }
   const rule = NOTICE_RULES.find((r) => r.test.test(text));
   if (rule) return { id: rule.id, text: rule.text, command: rule.command, detail: text };
   return { id: `notice:${text.slice(0, 80)}`, text, command: "", detail: "" };

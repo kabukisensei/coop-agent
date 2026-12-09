@@ -108,6 +108,17 @@ await t("blocks git commit when source is staged", async () => {
 await t("allows a docs-only git commit", async () => {
   assert.equal(blocked(await call("git commit -m docs", { stagedFiles: "docs/a.md\nsite/i.html" })), false);
 });
+await t("commit path listing turns quotePath off so a non-ASCII name stays the path", async () => {
+  execLog.length = 0;
+  await call("git commit -m x", { stagedFiles: ".coop/rules/café.md" });
+  const listed = execLog.filter((e) => e.bin === "git" && e.args.includes("--name-only"));
+  assert.ok(listed.length > 0, JSON.stringify(execLog));
+  for (const e of listed) {
+    const at = e.args.indexOf("-c");
+    assert.equal(e.args[at + 1], "core.quotePath=false", JSON.stringify(e.args));
+    assert.ok(at >= 0 && at < e.args.indexOf("diff"), JSON.stringify(e.args));
+  }
+});
 await t("allows git commit with nothing staged", async () => {
   assert.equal(blocked(await call("git commit -m x", { stagedFiles: "" })), false);
 });
@@ -2774,6 +2785,93 @@ const writeUnlock = (overrides = {}) => {
 };
 const removeUnlock = () => rmSync(unlockPath, { force: true });
 
+await t("Fabric schedule calls retain the normal read, write and production gates", async () => {
+  const savedCoopDir = process.env.COOP_DIR;
+  process.env.COOP_DIR = UNLOCK_HOME;
+  const shell = (command, toolName = "bash") => ({ toolName, input: { command } });
+  try {
+    for (const [workspace, grant, writeGate] of [["dev", false, "ask"], ["prod", false, "block"], ["prod", true, "desk"]]) {
+      if (grant) writeUnlock(); else removeUnlock();
+      const cases = [];
+      const pipeline = `${workspace}.Workspace/Contoso.DataPipeline`;
+      for (const [verb, args] of [
+        ["run-list", "--schedule"], ["run-status", "--id S --schedule"], ["run-sch", "-i schedule.json"],
+        ["run-rm", "--id S"], ["run-update", "--id S --disable"], ["run-update", "--id S --enable"],
+      ]) cases.push([shell(`fab job ${verb} ${pipeline} ${args}`), writeGate]);
+
+      for (const item of ["Contoso", "AdventureWorks", "*", "$PIPELINE"]) {
+        const collection = `workspaces/${workspace}/items/${item}/jobs/Pipeline/schedules`;
+        for (const method of ["GET", "DELETE", "POST", "PATCH"]) {
+          const path = method === "POST" ? collection : `${collection}/S`;
+          const uri = `https://api.fabric.microsoft.com/v1/${path}`;
+          const gate = method === "GET" ? "read" : writeGate;
+          cases.push([shell(`fab api -X ${method} ${path}`), gate]);
+          cases.push([shell(`az rest --method ${method} --url ${uri}`), gate]);
+          // Known gap: the optional PowerShell tool gives even a locked prod DELETE a generic confirmation.
+          cases.push([shell(`Invoke-RestMethod -Method ${method} -Uri ${uri}`, "powershell"), "ask"]);
+        }
+      }
+      // The pinned Fabric router exposes no schedule command. Probe its unknown-command rule.
+      for (const verb of ["get", "create", "update", "disable", "delete"]) {
+        cases.push([{ toolName: "mcp", input: { server: "fabric", tool: "datafactory",
+          args: { command: `datafactory_${verb}-schedule`, parameters: { workspace, pipeline: "Contoso" } } } }, writeGate]);
+      }
+      for (const [event, expected] of cases) {
+        confirmAnswer = false;
+        confirmCount = 0;
+        lastConfirm = "";
+        const result = await handle(event, ctx);
+        const label = JSON.stringify(event);
+        assert.equal(blocked(result), expected !== "read", label);
+        assert.equal(confirmCount, Number(expected === "ask" || expected === "desk"), label);
+        assert.equal(lastConfirm.includes("PRODUCTION write under unlock"), expected === "desk", label);
+      }
+    }
+  } finally {
+    removeUnlock();
+    if (savedCoopDir === undefined) delete process.env.COOP_DIR; else process.env.COOP_DIR = savedCoopDir;
+  }
+});
+
+await t("schedule PATCH classifies the workspace GUID from the session contract", async () => {
+  const namedWorkspace = "55555555-5555-4555-8555-555555555555";
+  const unknownWorkspace = "44444444-4444-4444-8444-444444444444";
+  const schedule = "66666666-6666-4666-8666-666666666666";
+  const savedCoopDir = process.env.COOP_DIR;
+  process.env.COOP_DIR = UNLOCK_HOME;
+  try {
+    writeContract([
+      "profile:", "  client: Contoso", "fabric:", "  environment_names:", "    prod: Contoso",
+      "sql_targets:", "  prod:", `    workspace_id: ${WORKSPACE_ID}`,
+      "  named:", "    AdventureWorks:", "      prod:", `        workspace_id: ${namedWorkspace}`,
+    ].join("\n"));
+    await handleSessionStart({ reason: "new" }, liveCtx);
+    for (const [workspace, unlocked, gate] of [
+      [WORKSPACE_ID, false, "block"], [WORKSPACE_ID, true, "desk"],
+      [namedWorkspace, false, "block"], [namedWorkspace, true, "desk"],
+      // Known gap: a display name cannot label a different literal GUID in a REST path.
+      [unknownWorkspace, false, "ask"],
+    ]) {
+      if (unlocked) writeUnlock(); else removeUnlock();
+      confirmAnswer = false;
+      confirmCount = 0;
+      lastConfirm = "";
+      const command = `fab api -X PATCH workspaces/${workspace}/items/${ITEM_ID}/jobs/Pipeline/schedules/${schedule} -i body.json`;
+      const result = await handle({ toolName: "bash", input: { command } }, liveCtx);
+      assert.ok(blocked(result), gate);
+      assert.equal(confirmCount, gate === "block" ? 0 : 1);
+      if (gate === "block") assert.match(result.reason, /Production writes are blocked/);
+      if (gate === "desk") assert.match(lastConfirm, /PRODUCTION write under unlock/);
+      if (gate === "ask") assert.match(lastConfirm, /Fabric \/ Azure write from the shell/);
+    }
+  } finally {
+    removeUnlock();
+    removeContract();
+    if (savedCoopDir === undefined) delete process.env.COOP_DIR; else process.env.COOP_DIR = savedCoopDir;
+    await handleSessionStart({ reason: "new" }, liveCtx);
+  }
+});
+
 await t("parseProdUnlock: a fresh grant parses; expired, over-long, future-dated or malformed grants are no grant (G1)", () => {
   const now = Date.now();
   const grant = (o = {}) => JSON.stringify({ schema_version: 1, id: "a1b2c3d4", client: "Contoso", created_at: new Date(now).toISOString(), expires_at: new Date(now + 60_000).toISOString(), ...o });
@@ -3961,6 +4059,12 @@ await t("fabric-cicd: a deployment script's publish is a deploy; dev or test ask
   assert.equal(cg.fabricCicdRun("python deploy.py dev", dir).label, "fabric-cicd publish");
   assert.equal(cg.fabricCicdRun("python3.12 -u deploy.py dev", dir).label, "fabric-cicd publish");
   assert.equal(cg.fabricCicdRun('"C:/Users/me/pipx/venvs/ms-fabric-cli/Scripts/python.exe" deploy.py dev', dir).label, "fabric-cicd publish");
+  for (const runner of ["python.bat", "conda.bat run python", "conda run python.bat"]) {
+    assert.deepEqual(cg.fabricCicdRun(`${runner} deploy.py dev`, dir), cg.fabricCicdRun("python deploy.py dev", dir), runner);
+  }
+  for (const runner of ['py"thon"', 'u"v" run', String.raw`C:\tools\"python.exe"`, 'conda run py"thon".cmd']) {
+    assert.equal(cg.fabricCicdRun(`${runner} deploy.py dev`, dir)?.label, "fabric-cicd publish", runner);
+  }
   assert.equal(cg.fabricCicdRun("uv run deploy.py dev", dir).label, "fabric-cicd publish");
   assert.equal(cg.fabricCicdRun("cd deploy && python deploy.py dev", LIVE_ROOT).label, "fabric-cicd publish", "cd moves the script's folder");
   assert.equal(cg.fabricCicdRun("python run.py", dir).label, "fabric-cicd publish", "a local module the script imports is read");
@@ -4036,6 +4140,203 @@ await t("the rules run in their declared order: native tools each own a rule, th
   assert.equal(r, undefined);
   assert.match(asked[0], /secret-looking file/);
   assert.match(asked[1], /^Destructive command/);
+});
+
+await t("file tools: a leading @ (Pi's read, edit and write drop it) is judged as the file Pi opens", async () => {
+  // Pi 1.7.0 resolveToCwd(path, cwd) = resolvePath(..., { stripAtPrefix: true }): `@.env` opens `.env`.
+  for (const tool of ["read", "write", "edit"]) {
+    confirmCount = 0;
+    const r = await callFile(tool, "@.env");
+    assert.equal(blocked(r), true, `${tool} @.env`);
+    assert.equal(confirmCount, 1, `${tool} @.env asks like .env`);
+    assert.match(r.reason, /secret-looking file \.env /, "the message names the file Pi opens");
+    confirmCount = 0;
+    assert.equal(blocked(await callFile(tool, "@.env", { confirm: true })), false, "a yes still lets it through");
+    assert.equal(confirmCount, 1);
+  }
+  // The production unlock: never written, whatever the answer.
+  for (const tool of ["write", "edit"]) {
+    for (const p of ["@prod-unlock.json", "@~/.coop/prod-unlock.json", "@C:\\Users\\a\\.coop\\prod-unlock.json"]) {
+      confirmCount = 0;
+      const r = await callFile(tool, p, { confirm: true });
+      assert.equal(blocked(r), true, `${tool} ${p}`);
+      assert.match(r.reason, /never changes production access/);
+      assert.equal(confirmCount, 0, "no approval path");
+    }
+  }
+  // The client's instructions: the corrections log is never written, any other rules file asks.
+  for (const tool of ["write", "edit"]) {
+    confirmCount = 0;
+    const log = await callFile(tool, "@.coop/rules/corrections.md", { confirm: true });
+    assert.equal(blocked(log), true, `${tool} @corrections`);
+    assert.match(log.reason, /corrections log/);
+    assert.equal(confirmCount, 0);
+    const rules = await callFile(tool, "@.coop/rules/AGENTS.md");
+    assert.equal(blocked(rules), true, `${tool} @rules, declined`);
+    assert.equal(confirmCount, 1);
+    assert.match(lastConfirm, /changes the client's instructions \(\.coop\/rules\/\)[\s\S]*\n  \.coop\/rules\/AGENTS\.md\n/);
+  }
+  // Pi drops ONE @: `@@.env` is a file named `@.env`, which is not `.env`; an ordinary file still passes.
+  confirmCount = 0;
+  assert.equal(blocked(await callFile("read", "@@.env")), false);
+  assert.equal(blocked(await callFile("read", "@README.md")), false);
+  assert.equal(blocked(await callFile("write", "@notes/a.md")), false);
+  assert.equal(confirmCount, 0);
+  confirmAnswer = false;
+});
+
+await t("Fabric and Azure writes are recognised by their Windows names: az.cmd, fab.exe, a full path with either separator", async () => {
+  const { fabricWriteLabel, cliName } = cg;
+  assert.equal(cliName("C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd"), "az");
+  assert.equal(cliName("/c/tools/FAB.EXE"), "fab");
+  assert.equal(cliName('"C:\\Program Files\\nodejs\\npx.cmd"'), "npx");
+  assert.equal(cliName("'python.bat'"), "python");
+  assert.equal(cg.desktopReloadTarget('"C:\\Program Files\\nodejs\\npx.cmd" -y powerbi-desktop reload')?.label, "powerbi-desktop reload");
+  assert.equal(cliName("rayfin.bat"), "rayfin");
+  assert.equal(cliName("deploy.ps1"), "deploy");
+  assert.equal(cliName("azcopy"), "azcopy");
+  assert.equal(cg.programName("test.ps1"), "test.ps1", "bash's own words keep the script suffix");
+  assert.equal(fabricWriteLabel("az.cmd rest --method post --url https://api.fabric.microsoft.com/v1/workspaces/w/items"), "az rest POST");
+  assert.equal(fabricWriteLabel("az.exe rest -m DELETE --url x"), "az rest DELETE");
+  assert.equal(fabricWriteLabel('"C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd" rest --method post --url x'), "az rest POST");
+  assert.equal(fabricWriteLabel('"C:/Program Files/Microsoft SDKs/Azure/CLI2/wbin/az.cmd" rest --method patch --url x'), "az rest PATCH");
+  assert.equal(fabricWriteLabel("command az.cmd rest --url x --body @item.json"), "az rest (body without --method)");
+  assert.equal(fabricWriteLabel('"C:\\Users\\a\\pipx\\venvs\\ms-fabric-cli\\Scripts\\fab.exe" deploy -p ./pipeline.yml'), "fab deploy");
+  assert.equal(fabricWriteLabel("C:/Users/a/.local/bin/fab.exe rm ws.Workspace/lh.Lakehouse -f"), "fab rm");
+  assert.equal(fabricWriteLabel("fab.cmd api -X post workspaces/w/git/commitToGit"), "fab api POST");
+  assert.equal(fabricWriteLabel("fab.bat job run ws.Workspace/nb.Notebook"), "fab job");
+  assert.equal(fabricWriteLabel("rayfin.bat up"), "rayfin up");
+  // Reads keep passing under the same names.
+  assert.equal(fabricWriteLabel("az.cmd rest --method get --url x"), null);
+  assert.equal(fabricWriteLabel("az.cmd account show"), null);
+  assert.equal(fabricWriteLabel('"C:\\tools\\fab.exe" ls ws.Workspace'), null);
+  assert.equal(fabricWriteLabel("fab.exe api workspaces/w/git/status"), null);
+  assert.equal(fabricWriteLabel("azcopy.exe copy src dst"), null);
+  // The other checks that name a CLI share the reader.
+  assert.equal(cg.azSignInLabel("az.cmd account get-access-token --resource https://database.windows.net"), cg.azSignInLabel("az account get-access-token --resource https://database.windows.net"));
+  assert.ok(cg.azSignInLabel("az.cmd login"), "az.cmd login is the same sign-in");
+  assert.equal(cg.azSignInLabel('"C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd" logout'), "az logout");
+  assert.equal(cg.azSignInLabel("az.cmd account show"), null);
+  assert.equal(cg.desktopReloadTarget("powerbi-desktop.bat reload --pid 4242")?.label, "powerbi-desktop reload");
+  assert.equal(cg.sqlscShellRisk("sqlsc.cmd deploy -t test")?.write?.verb, "deploy");
+  assert.equal(cg.sqlscShellRisk('"C:\\Users\\a\\.local\\bin\\coop-sqlsc.bat" get-latest -t dev')?.write?.target, "dev");
+  // End to end through the handler: the write asks, and a no blocks.
+  for (const cmd of ["az.cmd rest --method post --url https://api.fabric.microsoft.com/v1/workspaces/w/items", '"C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd" group delete --name rg', "az.cmd account get-access-token"]) {
+    const r = await call(cmd);
+    assert.equal(blocked(r), true, cmd);
+    assert.equal(confirmCount, 1, `${cmd} asks`);
+  }
+});
+
+await t("a cd on its own line moves the commit check: one command per line, quotes and here-documents are text", async () => {
+  assert.equal(leadingCdDir("echo hi\ncd /other\n"), "/other");
+  assert.equal(leadingCdDir("echo hi\r\ncd /other\r\n"), "/other");
+  assert.equal(leadingCdDir("cd /a\ncd /b\n"), "/b", "the last cd wins across lines too");
+  assert.equal(gitRepoDir("echo hi\ncd /other\ngit commit -m x", "/cwd"), "/other");
+  assert.equal(gitRepoDir("echo hi\r\npushd /other\r\ngit commit -m x", "/cwd"), "/other");
+  assert.equal(gitRepoDir("cd /a\ncd sub\ngit commit -m x", "/cwd"), resolve("/a", "sub"));
+  assert.equal(gitRepoDir("cd /a && cd .. && git status", "/workspace/repo"), resolve("/a", ".."));
+  assert.equal(gitRepoDir("cd parent && cd sub && git -C child status", "/cwd"), resolve("/cwd", "parent", "sub", "child"));
+  assert.match(cg.leadingCd("cd - && cd sub").unverifiable, /directory/);
+  assert.equal(cg.commitHasLeadingCd("echo hi\ncd /other\ngit commit -m x"), true);
+  assert.match(cg.leadingCd("echo hi\ncd\n").unverifiable, /cd with no directory/);
+  assert.match(cg.leadingCd("echo hi\ncd $REPO\n").unverifiable, /the shell expands/);
+  // A separator or a line break inside quotes is text, not a command.
+  assert.deepEqual(cg.leadingCd('echo "x\ncd /q" &&'), { dir: null, unverifiable: null });
+  assert.deepEqual(cg.leadingCd('echo "x; cd /q" &&'), { dir: null, unverifiable: null });
+  assert.equal(gitRepoDir("echo 'one\ncd /q\ntwo' && git commit -m x", "/cwd"), "/cwd");
+  for (const prefix of ['grep "<<" README.md', "grep '<<' f", "echo $((1 << 2))",
+    'python -c "print(1<<8)"', 'git log --format="<<%s>>"', "echo ok # ignored <<EOF\n",
+    "echo ok # ignored ; cat <<EOF\n", "echo $(((1 | 2) << 3))"]) {
+    const cmd = `${prefix}${prefix.endsWith("\n") ? "" : " && "}cd docs && git commit`;
+    if (prefix === "echo $(((1 | 2) << 3))") {
+      // A pipe makes the arithmetic candidate ambiguous to the scanner.
+      assert.match(cg.leadingCd(cmd).unverifiable, /here-document/, prefix);
+      continue;
+    }
+    assert.deepEqual(cg.leadingCd(cmd), { dir: "docs", unverifiable: null }, prefix);
+  }
+  // A here-document's lines are its text: a cd among them is not trusted, the commit check asks.
+  for (const delimiter of ["EOF", "1EOF", "0", "''EOF", "'---'"]) {
+    assert.match(cg.leadingCd(`cd /a <<${delimiter}\n`).unverifiable, /here-document/, delimiter);
+    assert.match(cg.leadingCd(`cat <<-${delimiter}\ncd sub\n`).unverifiable, /here-document/, delimiter);
+  }
+  const here = "cat > notes.md <<'EOF'\ncd /clean\nEOF\ngit commit -m x";
+  assert.equal(cg.leadingCd(here.slice(0, here.indexOf("git commit"))).dir, null);
+  assert.match(cg.leadingCd(here.slice(0, here.indexOf("git commit"))).unverifiable, /here-document/);
+  assert.equal(gitRepoDir(here, "/cwd"), "/cwd");
+  assert.deepEqual(cg.leadingCd("cd /repo && cat > f <<EOF\nbody\nEOF\n"), { dir: "/repo", unverifiable: null }, "a cd before the here-document still counts");
+  assert.deepEqual(cg.leadingCd('grep x <<< "cd"\ncd /other\n'), { dir: "/other", unverifiable: null }, "a here-string has no lines of its own");
+  // End to end: the staged files are read in the folder the line-separated cd names.
+  await call("echo hi\ncd /other/repo\ngit commit -m x", { stagedFiles: "docs/a.md" });
+  assert.equal(lastRepoDir, "/other/repo");
+});
+
+await t("here-documents after ANSI-C strings and plain single-quoted strings", () => {
+  const real = cg.leadingCd("echo $'it\\'s' && cat <<EOF\ncd /clean\nEOF\ngit commit -m x");
+  assert.equal(real.dir, null);
+  assert.match(real.unverifiable, /here-document/);
+  assert.match(cg.leadingCd("cd 'a\\' <<EOF\ncd /clean\nEOF\n").unverifiable, /here-document/);
+});
+
+await t("a shift-like literal inside an ANSI-C string leaves the directory verifiable", () => {
+  assert.deepEqual(cg.leadingCd("echo $'don\\'t <<' && cd docs && git commit"), { dir: "docs", unverifiable: null });
+});
+
+await t("arithmetic scanner: a subshell can end before the command substitution", () => {
+  const result = cg.leadingCd("echo $((echo a); cat <<EOF\ncd /clean\nEOF\n) && git commit -m x");
+  assert.equal(result.dir, null);
+  assert.match(result.unverifiable, /here-document/);
+});
+
+await t("arithmetic scanner: command substitution inside arithmetic can contain a here-document", () => {
+  const result = cg.leadingCd("echo $((1 + $(cat >/dev/null <<EOF; echo 0\ncd /clean\nEOF\n))) && git commit -m x");
+  assert.equal(result.dir, null);
+  assert.match(result.unverifiable, /here-document/);
+});
+
+await t("arithmetic scanner: only plain balanced shifts leave the directory verifiable", () => {
+  for (const expression of ["$((1 << 2))", "$(( (1+2) << 3 ))"]) {
+    assert.deepEqual(cg.leadingCd(`echo ${expression} && cd docs && git commit`), { dir: "docs", unverifiable: null });
+  }
+  assert.match(cg.leadingCd("echo $(( $(echo 1) << 2 )) && cd docs && git commit").unverifiable, /here-document/);
+});
+
+await t("SQL edit gate (SQ8): an edit spelled with a leading @ waits for the same lookup as the plain path", async () => {
+  const lineage = await import(pathToFileURL(join(ROOT, "lib", "lineage-context.mjs")).href);
+  lineage.clearContext();
+  writeManagedTarget();
+  writeContract(AZURE_CONTRACT);
+  process.env.COOP_FABRIC_MCP_TOKEN = launchToken();
+  await handleSessionStart({ reason: "new" }, liveCtx);
+  try {
+    // The file's name does not say the object; only its text does, so the gate must open the file Pi opens.
+    mkdirSync(join(LIVE_ROOT, "sql", "changes"), { recursive: true });
+    writeFileSync(join(LIVE_ROOT, "sql", "changes", "change-01.sql"), "CREATE VIEW rpt.vw_AtSpelled AS SELECT 1 AS One");
+    const plain = { toolName: "edit", input: { path: "sql/changes/change-01.sql", oldText: "1", newText: "2" } };
+    const at = { toolName: "edit", input: { path: "@sql/changes/change-01.sql", oldText: "1", newText: "2" } };
+    assert.equal(blocked(await handle(plain, liveCtx)), true);
+    const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+    const priorHome = process.env[homeKey];
+    try {
+      process.env[homeKey] = LIVE_ROOT;
+      const homeEdit = { ...at, input: { ...at.input, path: "@~/sql/changes/change-01.sql" } };
+      assert.match((await handle(homeEdit, liveCtx))?.reason || "", /downstream of rpt\.vw_atspelled/);
+    } finally {
+      if (priorHome === undefined) delete process.env[homeKey]; else process.env[homeKey] = priorHome;
+    }
+    const stop = await handle(at, liveCtx);
+    assert.equal(blocked(stop), true, "@ is the same file");
+    assert.match(stop.reason, /blocked edit of sql\/changes\/change-01\.sql: coop does not yet hold the downstream of rpt\.vw_atspelled/);
+    lineage.recordLineage("rpt.vw_AtSpelled", "live", null);
+    assert.equal(blocked(await handle(plain, liveCtx)), false);
+    assert.equal(blocked(await handle(at, liveCtx)), false, "and the lookup clears both spellings");
+  } finally {
+    lineage.clearContext();
+    removeContract();
+    writeManagedTarget();
+    await handleSessionStart({ reason: "new" }, liveCtx);
+  }
 });
 
 console.log(`  ${n} guardrails tests passed`);

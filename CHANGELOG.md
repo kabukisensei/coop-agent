@@ -5,12 +5,6 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
-### Added
-- **Critical-thinking prompts.** `/blindspots` lists what you may not know you don't
-  know before a task, `/devil` argues the other side of a decision you have taken a
-  stance on, and `/quiz` asks you 3 to 5 questions about a change before you accept it.
-  All three are read-only and stay on the model coop is signed in to.
-
 ### Changed
 - **Launch reuses the MCP config when every generator input is unchanged.** A
   hash of the config, project file, working folder, release manifest, generator
@@ -26,6 +20,500 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   (`Azure CLI is not installed or not on PATH`, or the invalid-config warning, or
   nothing when there is no token to mint). When `az` is on PATH the helper runs
   as before.
+
+## [0.47.0] — 2026-12-08
+
+### Added
+- **Pause a production pipeline schedule during a deployment.** A client
+  runbook can name one Fabric workspace, DataPipeline and schedule ID and the
+  five steps pause, deploy, verify deployment, resume and verify restoration
+  (see `docs/extending.md`). `/runbook` then pauses the schedule in place,
+  deploys, and puts the schedule back as it was. It uses Microsoft's
+  [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule)
+  endpoint, and the [job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
+  explains who owns a schedule.
+- Before it pauses a schedule, `/runbook` checks that the runbook file on disk
+  names the same workspace, pipeline and schedule ID as the committed one. It
+  saves the original schedule to the client's backups folder. It also lists
+  the other enabled schedules on the pipeline, checks for active runs and
+  confirms that the prod unlock lasts through verification. After the pause it
+  checks active runs again and asks before deploying if another schedule could
+  fire during the work.
+- Schedule writes use `fab api` and show the full schedule ID and the JSON body
+  before each write. For a production workspace, the operator runs each
+  schedule write by default. coop runs the read-only steps and shows the exact
+  command, the full schedule ID and the JSON body file, and it checks that the
+  workspace ID was labelled prod in the project file loaded at session start.
+  If that file changed since session start, or the check is uncertain, the
+  command goes to the operator or coop asks for a fresh session. The operator
+  is told that each write makes the identity running it the schedule's owner,
+  and is warned that a past start time can trigger a run as soon as the
+  schedule is enabled again. coop waits for their go-ahead before enabling it.
+- If the operator declines a schedule update, the runbook stops. Deleting and
+  recreating the schedule is considered only after the service rejects a valid
+  update with an error saying it is not supported (an invalid request body is
+  corrected and approved again first). The operator sees that
+  error word for word, and the step then needs the committed runbook or the
+  operator to authorize it. Each write still needs its own approval. Before deleting,
+  coop checks that create can reproduce a complete copy of the saved settings
+  and that a new schedule ID and owner are acceptable, and an uncertain create
+  is checked before any retry.
+- After the deployment, `/runbook` compares the schedule's writable settings
+  with the saved copy and lists recent pipeline runs. If a step fails, it
+  reports what still needs restoring. If it cannot confirm the restore, the
+  summary opens with "Schedule restoration unverified" and gives the last
+  observed state and the check that failed.
+- **Azure to Fabric pairs in the project file.** Add the optional
+  `platform_equivalents` list to `.coop/project.yml` to pair an Azure SQL
+  target with the Fabric workspace and item it becomes. When at least one pair
+  is usable, coop names it during migration work, and schema compare and
+  `/runbook` get migration guidance. Without the list, or with no usable pair,
+  the launch context and command text are the same as before.
+- `coop doctor` names the usable pairs and gives one warning for each entry it
+  leaves out, with the reason. Reasons include a SQL target kind in the wrong
+  case (such as `AZURE_SQL`), a SQL target with no valid kind, or a numeric
+  name that needs quotes so YAML reads it as text; long target and kind values
+  are shortened in the warning. An empty list (`[]`, `~`,
+  `null` or a bare `platform_equivalents:` key) shows `no entries yet` without
+  a warning. An unsupported inline list or scalar value (such as `[warehouse]`
+  or `yes`) gets one warning. coop reads only the first 20 entries, and doctor
+  says so once when there are more.
+- A badly formed `platform_equivalents` list never hides `sql_targets` or the
+  later sections of `.coop/project.yml`: an unreadable entry is skipped on its
+  own, entries left under `platform_equivalents: []` are ignored, stray lines
+  are skipped up to the next aligned entry, and a list nested under a key such
+  as `pairs:` gets one warning while its entries still load. `docs/tool-contract.md`
+  has the full rules.
+- Names such as "Todo Items" are usable: only a value that starts with the
+  word `TODO` in uppercase, such as `TODO: fill in`, is a placeholder. An empty
+  note or a comment after `note:` leaves a pair usable. In the launch context,
+  migration notes are quoted, names and notes are marked as project labels,
+  invisible formatting controls are removed and control characters are
+  replaced with spaces. The Azure side is named by its target and kind, not its
+  database label.
+
+### Changed
+- **Tool updates.** coop-data-doc 1.6.7, coop-schema-compare 0.1.20 and
+  coop-sql-source-control 1.0.22 are pinned. They stop a corrupt snapshot file
+  from letting an unread object be published as deleted, keep an older stale
+  definition out of a schema compare when the file for an object could not be
+  read, make `status` say incomplete for a merge conflict in `Migrations/`, and
+  stop long varchar static data with a line break being cut at 4,000
+  characters.
+- Each account sees each release notice once per version: the update-ready
+  notice, the installed release link and the developer checkout's
+  **coop-agent is N commit(s) behind release vX.Y.Z** reminder. When the
+  update-ready notice and the installed release link are both due, coop shows
+  the waiting release first and keeps the installed link for a later launch.
+  The installed-release line now ends at the link (the sentence "Your client's
+  sessions and settings are unchanged." is gone).
+- coop announces an installed release only when the account has a recorded
+  older release. A notice coop cannot save in the account profile is still
+  shown.
+- While manual tool setup or a version sync is needed, a terminal shows the
+  hint at every launch, and the installed release link waits until setup
+  finishes; it can then appear even if the account already saw the
+  update-ready notice. Developer checkouts check for a new release at most once a day and
+  reuse that result for the launch reminder.
+- If an Azure check fails, reopening coop within ten minutes skips another
+  probe and sign-in attempt. The terminal and the window repeat the remedy for
+  that failure, whether it was a sign-in failure, a timeout, an invalid tenant
+  or another token error. Changing the watched Azure CLI profile or running
+  `coop onboard` allows an immediate check.
+- The window's set-up card gives the exact command for an Azure warning: the
+  tenant sign-in command,
+  the token command after a timeout or other token error, or
+  `coop onboard --config-only` for an invalid tenant ID. For these warnings it
+  replaces the general "missing or expired" line and the plain `az login`.
+- On contract-labelled dev, run a named script, create or alter one live object
+  from the user's own script text, or move up to three named tables between dev
+  databases. A named script that moves tables has the same limit of three
+  explicitly named tables. These live-only operations skip the PLAN approval turn and the
+  standards self-check. They edit no SQL, DAX or model file, so there is no
+  `standards_check` request to skip. With SQL source control on, a live object
+  change is a source edit: it takes the quick lane when eligible or the full
+  sequence. Coop still appends the task log when required.
+  It can write the copy and count queries for a qualifying move. A live object
+  change uses the shortcut only after an impact check on that object's database.
+  When coop authors
+  or rewrites SQL, DAX or model source or an object definition, anything beyond
+  the user's own script text, it takes the quick lane when eligible or the full
+  sequence. Write approvals are unchanged, including a
+  session approval already given. Moves report counts. Any drop, rename, truncate,
+  wider scope or unexpected result returns to the full checklist.
+- A dev target is outside the dev lane when a test or prod entry has the same
+  server and database together, or the same item ID or lakehouse SQL endpoint ID,
+  including when a named target shares the primary target's endpoint. A
+  different database on the same server is a different target.
+  A script target that cannot be resolved from its text takes the full sequence.
+- `/runbook` shows every step and target up front, and outside the dev lane it
+  waits for the go-ahead before it starts. Small edits keep the quick lane's
+  existing dependency check for drops, renames and retypes.
+- coop uses answers already in the conversation, the project file or the repo.
+  It records obvious defaults in its summary and asks about conflicts,
+  material ambiguity and decisions that need the owner. When a required fact
+  has no stated or obvious default, it asks once, in one message. `/spec-first` asks
+  once about an open audience, scope or finish line and marks its own
+  assumptions. The Start menu guide explains this and says when a dev edit goes
+  through `/spec-first` and `/slice-next`.
+- **SQL targets explained in plain words.** `sql_targets.dev`, `test` and
+  `prod` are the client's main database in each environment. A named set
+  (`sql_targets.named.<set>`) is an extra database beside it, such as a
+  reporting database or a Lakehouse SQL endpoint, and you refer to it as
+  `<env>@<set>` (for example `dev@reporting`). The README's new "Targets at a
+  glance" section, the example project file (with made-up dev and prod entries
+  for both a reporting database and a Lakehouse SQL endpoint), `/setup-project`
+  and the Project pane now explain this, `coop doctor` ends each ready
+  named-set row with the `<env>@<set>` name to use, and the target table and
+  setup help say that SQL source control accepts only the main `dev`, `test`
+  and `prod` entries. No key was renamed and nothing
+  resolves differently.
+- **The Data Warehouse Manager section is easier to find.** In the project file
+  it is the Schema Manager, the `warehouse_manager` block. It applies to Azure
+  SQL and Fabric clients alike, and its own `platform` setting says where its
+  pipelines run (Fabric pipelines or Azure Data Factory). The example project
+  file, the README, the `/setup-project` question and the Project pane say so,
+  and the guide explains that answering No when editing a project keeps an
+  existing block. The section itself is unchanged.
+
+### Fixed
+- **Update notices on a machine install are accurate.** When a newer release was
+  waiting, "coop updated to ..." showed the waiting release's link instead of
+  the installed one. A downgrade or an unreadable or malformed last-seen
+  version could announce an update that had not happened, or hide the waiting
+  release's notice. The link now points to the installed release, an update is
+  announced only after a recorded older release, and an unreadable history
+  still shows a waiting release and is left as it was for a later launch.
+- **`coop uninstall` no longer reports success when something was left
+  behind.** When a folder could not be removed (for example because a coop or
+  Pi session was still open) or a tool's npm or pipx uninstall failed, it still
+  printed "uninstall complete" and exited 0. Every step still runs, but now the
+  summary says "uninstall incomplete", names each leftover and exits 1. A
+  component that is already gone, or a tool kept by `--keep-tools`, does not
+  count as a failure.
+- **The window's Docs pane no longer shows an old read as the current one.**
+  After a live source was pointed at another database, "read from dev ..."
+  still showed the previous database's read, and a snapshot outside `live/` was
+  never found. The date now comes from each configured live source's own repo
+  folder and counts only when the snapshot names the server and database that
+  the config names now. Until every configured source has such a read, the
+  pane says "dev not read yet".
+
+## [0.46.3] — 2026-12-05
+
+### Changed
+- **New tool pin: coop-schema-compare 0.1.19.** A schema compare no longer reads a
+  repo it could not read as an empty one: a folder that could not be listed counts
+  as unread, an unreadable `sqlsc.yml` marks that side as partial, and a damaged
+  snapshot `manifest.json` stops the compare with `snapshot_incomplete`. Each of
+  these could before look like a repo with nothing in it and script false drops. An
+  edited `deploy.sql` is kept as its own bytes, also on Windows when a folder
+  already has the name for the kept copy. On a machine install, coop updates each
+  set-up account's tools in the background the next time it starts (unless
+  automatic tool updates are off); a tool in use is retried later.
+
+## [0.46.2] — 2026-12-04
+
+### Changed
+- **`/semantic-model-review` is retired; use `/clean-model`.** Both reviewed a
+  Power BI semantic model against the standards. `/clean-model` covers the same
+  checks in more detail (model and measure metadata, relationships, DAX, BPA when
+  configured, the reports a fix could break) and then fixes only what you pick;
+  the remaining steps of the old prompt (project file, plan and approval, backup,
+  docs and daily log, never commit source) come from the `coop-workflow` skill
+  both use. The two tips that named the old command now name `/clean-model`.
+- **The tips coop shows by default are the client-safe ones.** With no vibe set
+  picked, the terminal's working line and the window's splash rotated through
+  every file in `vibes/`, including `coop-internal.txt` (crew in-jokes, two lines
+  with swearing), on screens clients see. This reverses 0.23.0's "the default
+  rotation also includes `coop-internal`". The default rotation is now the
+  `professional` and `tips` sets only; `/coop-vibe all` is every set except
+  `coop-internal`; `/coop-vibe coop-internal` (by name) is the only way to see
+  the crew's set, and `/coop-vibe <set>` works as before. The terminal
+  (`extensions/coop-powerline`) and the window (`desktop/lib/vibes.mjs`) follow
+  the same rule; a custom `COOP_VIBES_DIR` without those two sets shows its own
+  sets.
+
+### Fixed
+- **A mistyped command now offers `coop -p <word>` to send the word as a
+  message with coop's guardrails.** The raw Pi command remains available.
+- **The window uses the selected project's tenant and resource for SQL sign-in.**
+  Opening a folder that relies on a remembered or neighboring project file
+  previously allowed an inherited project file to direct the token request.
+- **Manual setup and the automatic tool update take turns on a machine install.**
+  `coop update`, `coop install` and `coop doctor --fix` report when this
+  account's tools are already updating. A launch during manual setup leaves
+  the account's pipx environments to the command that is running. When a worker
+  holds the lock at window setup, the window reports the update in progress
+  and retries setup on the next launch.
+- **A file path spelled with a leading `@` is judged as the file it opens.** Pi's
+  `read`, `edit` and `write` drop one leading `@` from a path before they open it,
+  and the guardrails' file rule read the path as written, so `read("@.env")` did
+  not ask, `write("@prod-unlock.json")` and a write of
+  `@.coop/rules/corrections.md` were not blocked, an edit of `@.coop/rules/AGENTS.md`
+  did not ask, and an edit of `@changes/x.sql` could skip the lineage lookup. The
+  rule now drops the same `@` first and every check below it (production unlock,
+  change history, client instructions, backups and drafts, secret files, the SQL
+  edit lookup) uses that path; the lineage lookup coop-tools runs before a SQL
+  edit does the same. Both SQL checks expand a leading `~`. Daily logging and
+  model routing also recognize a log edit spelled with a leading `@`. The daily
+  log check expands home-relative paths such as `@~/repo/docs/agent/logs/...`.
+- **Fabric and Azure writes are recognised by their Windows program names.**
+  `az.cmd rest --method post ...`, `"C:\...\az.cmd" rest ...`, a full path to
+  `fab.exe` written with backslashes, `fab.cmd` / `fab.bat` and `rayfin.bat` were
+  not read as `az` / `fab` / `rayfin`, so the write did not ask. One reader now
+  drops the folder on either separator and the `.exe`, `.cmd`, `.bat` or `.ps1`
+  suffix; the same reader names `az` for the sign-in and token check
+  (`az.cmd account get-access-token`, `az.cmd login`) and the delete check
+  (`az.cmd group delete`), `sqlsc` for the SQL source control check, and the
+  Power BI Desktop reload check. Desktop reloads through a Windows `npx`
+  launcher receive the same checks as their plain command name, as do
+  fabric-cicd scripts run by Windows Python or Conda launchers (including when
+  only part of the program name is quoted).
+- **A `cd` on its own line moves the commit check to that folder.** The check
+  that finds the repository of a `git commit` split the command on `&&`, `||`,
+  `;`, `&` and `|` only, so `echo hi`, `cd /other`, `git commit` on three lines
+  was judged against the session folder. It now reads one command per line with
+  the same quote-aware splitter that finds the git command (a `;` or a line break
+  inside quotes is text). A `cd` line that follows a here-document cannot be told
+  from the document's text, so that commit asks. Successive relative directory
+  changes and a relative `git -C` now use the preceding directory. The check
+  also recognizes here-documents attached to a directory change and numeric
+  or quoted delimiters. Quoted text, comments and arithmetic shifts containing
+  `<<` allow the following directory change to be resolved normally.
+- **`--help` and a mistyped flag no longer run `coop install`, `coop update`,
+  `coop sync` or `coop uninstall`.** `coop install --help` and `coop update
+  --help` warned "ignoring unknown flag" and ran the full install or update,
+  `coop sync` ignored everything on its line, a mistyped `coop update --chek` ran
+  the real update, and `coop uninstall --keep-tool --yes` removed the tools. Each
+  of the four now prints its usage and exits 0 for `-h`, `--help` or `-?` (given
+  anywhere on the line, including `coop sync --bogus --help`), and prints the usage and exits 2 for a flag it does not
+  know. A missing or invalid `coop install --prereqs` or `--platform` value also
+  prints usage and exits 2 before installation starts. Every flag they
+  accepted before still works, including `--pi-latest` (deprecated, still warns)
+  and the ones coop passes itself (`--prereqs auto`, `--unattended`).
+- **coop no longer tells the model that a production read asks.** With two or
+  more SQL targets in the project file, every session was handed "Production
+  entries still ask before reading, as always", while the guardrails (and
+  `docs/guardrails.md`) let a plain read run without a question on every
+  environment, production included; only writes ask. The note now says so. The
+  same stale claim is corrected where it was repeated: the Fabric target note
+  ("the guardrails' approval prompt before Warehouse SQL still applies"), the
+  team-knowledge skill, the Microsoft skills README, `docs/tool-contract.md`,
+  and the `approval_policy` lists in this repository's `.coop/project.yml`, the
+  example project file and the project file `/setup-project` writes (three
+  "read ... rows / production metadata" lines moved out of `ask_first`).
+- **`/discovery` and `/fabric-architecture-review` no longer tell coop to scan or
+  build lineage docs on its own.** `/discovery` step 3 said to run `coop-data-doc
+  scan` and then `build` when no manifest exists, and `/fabric-architecture-review`
+  said to run `scan`, while the `data_doc` tool, `docs/guardrails.md` and the
+  lineage note all say never to scan or build unasked. `/discovery` loses the
+  step; `/fabric-architecture-review` reads the existing docs and lineage. `/discovery`'s
+  `git status` and `git pull` step stays: the workflow and the approval policy
+  allow it. The impact-analysis and data-doc skills also use existing docs
+  unless the user requests a scan or build. The setup wizard, tool description,
+  default tips and reference docs now describe the same live-read policy.
+
+## [0.46.1] — 2026-12-03
+
+### Fixed
+- **After the update task installs a new version, each account's tools follow it
+  by themselves.** The "coop update" task installs the window package for every
+  account and touches nothing under any `~/.coop`, while the pipx tools and the
+  Microsoft Fabric CLI with its runtime libraries live per account; until now only the window's first launch
+  of a version (the full setup, minutes before the window opened) or a `coop
+  update` by hand brought them to the new pins, so an account that let the task
+  run and used the terminal stayed on the old tools (the dev VM, 2026-12-02:
+  coop-data-doc 1.6.4 and coop-schema-compare 0.1.16 under a 0.46.0 package
+  pinning 1.6.6 and 0.1.18, until a second `coop update`). Now every launch on a
+  machine install, the window and the terminal, compares the account's setup
+  marker (version plus manifest hash) and a small record
+  (`~/.coop/desktop/tools-follow.json`) with the package in a few milliseconds,
+  and when the account is behind says so once ("Updating this account's coop
+  tools to match coop 0.46.0 in the background (...)") and, once Pi or the
+  window is started, starts one detached worker (`scripts/tools-follow.ps1`,
+  the built-in PowerShell, hidden, below normal priority) that runs the same
+  convergence functions `coop install` and `coop update` run, one tool at a
+  time, to the manifest's exact pins (a tool at its pin is an offline no-op);
+  the next launch says how it went. The tools are judged by the manifest hash
+  alone: a release that moved no pin (most of them) leaves them current under
+  the new version, so only the extensions and settings are refreshed, no worker
+  starts, and `coop update --check` and `coop update` agree. A tool a running process holds (the window's
+  own MCP server, a `data_doc` scan) is left as it is when it and the libraries
+  in its environment (pyodbc; fabric-cicd and pyodbc for the Fabric CLI) are at their
+  pins, and skipped and reported busy when any is behind; one failure stops
+  nothing else; a failed or busy run is tried again at a launch after an hour,
+  doubling per attempt up to a day; a clean run records the setup as done once
+  this version's refresh of the extensions and settings has also run for the
+  account (the window's launch or `coop update`; a new record,
+  `~/.coop/desktop/window-sync-version`, says which version it last ran for).
+  Pi and the Power BI/Fabric authoring
+  npm tools (both in the package's bundled npm prefix, replaced with the package)
+  and the extension tree (the sync's) are
+  not touched; nothing runs for an account the window's first launch has not
+  set up yet (that setup installs everything once; the worker run by hand there
+  says so and writes nothing), nor on a developer clone. A record for other
+  tool pins is removed whenever the setup marker is written, so an old "ok"
+  never passes for the tools of the day after a downgrade or a `coop update`
+  by hand; a hand-edited or corrupt record never stops a launch or a worker.
+  The window's launch after an upgrade now refreshes the extensions and
+  settings in seconds, once per version (not again on every launch while a
+  worker is still behind, and never skipped because a terminal launch's worker
+  finished first), skips the Fabric runtime convergence the worker does, says a
+  missing ODBC driver waits for the installer instead of refusing a question it
+  cannot ask with no keyboard, and leaves the tools to the worker instead of
+  running the full setup before the window; an extension tree behind the lock
+  is refreshed by the sync, never counted as new tool pins. One claimant or
+  worker runs at a time per account (a named mutex), and a launch moments after
+  another reads the fresh claim as a worker starting, not as a failure.
+  `coop update --check` and the "older than
+  manifest" rows of `coop doctor` for the account's own tools say when coop will
+  do it by itself and that `coop update` does it now (the npm tools' rows do
+  not: those are the package's). `COOP_NO_TOOLS_FOLLOW=1` (the test runners)
+  decides and starts nothing.
+
+## [0.46.0] — 2026-12-02
+
+### Added
+- **Dev safety net: before-definitions and undo for live dev and test SQL writes.**
+  Before a dev or test write that creates, alters or drops a view, procedure,
+  function, trigger or table runs, coop reads each named object's current
+  definition (the catalog text for a module, a snapshot-shaped `CREATE TABLE` for a
+  table's columns) with a new read-only helper, `lib/sql_definitions.py`, under the
+  same target and identity rules as any governed read: bounded (8 seconds in all by
+  default, `history.capture_seconds` in `~/.coop/config` sets 1 to 120; at most 25
+  objects), fail open (a read that cannot run or times out leaves `before not
+  captured: <why>` on the row and the write goes ahead), never for production,
+  unknown or another MCP server's target, and never for INSERT, UPDATE, DELETE,
+  MERGE or EXEC. The definitions are saved in the live row's own day folder, keyed
+  by object, under the history's existing rules (local, never pushed, secret-looking
+  text withheld, 30-day retention), and the after-definitions are read once the
+  write is done. Such a row has Restore in the Changes pane's History view and
+  `/history restore <id>` works on it: coop builds the undo (`CREATE OR ALTER` with
+  the before-definition for a changed module; `DROP` for an object that did not
+  exist before, which asks as any drop does; for a table, a dropped column added
+  back nullable and a column the write added dropped, with a changed type or
+  nullability, an identity column and anything unreadable shown as MANUAL and never
+  run), shows the diff, warns when an object changed again since the write, and
+  only after you approve asks coop to run the script through the Warehouse SQL
+  tool, one call per batch (a module's `CREATE OR ALTER` is the only statement in
+  its batch, as T-SQL requires), where the usual approvals apply. The writes it
+  makes are recorded as the undo of that change and can themselves be undone. Row
+  data is never saved and never restored. After every dev or test write that ran,
+  one notice says where to review it (the Changes pane's History view, or Open in
+  editor for SSMS) and how to undo it.
+
+- **`schema_compare` points to the reviewer's detail page.** When the pinned
+  coop-schema-compare writes `report-detail.md` beside `report.md`, the result's
+  new `detail` field carries its bare file name and the result line tells the
+  user where to read what changed in each object. It is never read to answer,
+  since it can hold client SQL. An older package writes none and nothing changes.
+
+### Changed
+- **Change history** live rows say whether they can be undone: `(undo: /history
+  restore <id>; definitions only)` or why not; the History view's live rows and
+  `/history` no longer say "coop cannot undo a live change" for definition
+  changes. Change history stays on by default (since 0.43.1), and the dev write
+  path itself is unchanged.
+- **Change history records the edits that matter, not every tool call.** By default
+  a file edit is recorded only when its real path is a SQL file (`*.sql`), a TMDL
+  file (`*.tmdl`), anything inside a `*.Report` or `*.SemanticModel` folder (Power
+  BI report and model definitions) or the daily log under `docs/agent/logs/daily/`
+  (at the repository root or in a project folder inside it); live Warehouse SQL
+  writes are recorded exactly as before. Edits to other files (docs, prompts,
+  config, scripts), reads, shell commands and other tool calls no longer get a row,
+  so the Changes pane's History view and `/history` show the file changes and live
+  SQL only. A link or `..` cannot move a file into or out of the scope, and matching
+  ignores case and accepts both separators. A `.gitignore` coop writes outside the
+  scope still drops the cached git-ignore answers, so an edit to a file it now
+  ignores is recorded without content. The new `history.paths` key in
+  `~/.coop/config` widens it: `"all"` records every file edit (the previous
+  behaviour), a list of gitignore-like globs replaces the default file scope (read
+  as `.gitignore` reads them: `**` crosses folders only as a whole segment and
+  `***` is a plain `*`, a trailing `/**` matches what is inside the folder and never
+  the folder itself, a leading `./` anchors like a leading `/`, a trailing `/`
+  names a folder's contents and never a plain file of that name, and does not
+  anchor), and anything else is the default, including a list with a
+  pattern coop cannot read (`[z-a]*.sql`; `./`, which names nothing), which one
+  warning names at start. The globs are matched by a token
+  walk, not a RegExp, so a pattern full of wildcards cannot stall a tool call. Older
+  logs are read and restored as before, and `/history` ends with one line saying
+  what is recorded.
+
+- **New tool pins:** coop-data-doc 1.6.6, coop-schema-compare 0.1.18. Setup keeps a live source's repo (SQL or Power BI) and treats the live dev database as the SQL source, so a Power BI-only answer no longer writes a config that fails with "live_sources.dev.repo names 'sql', which is not under `repos`"; schema compare also writes `report-detail.md`, a per-object companion to `report.md` for a reviewer.
+
+### Fixed
+- **Dev safety net, pre-merge review fixes.** The before-definition reader
+  resolves the target and requires a dev or test label before any token is minted
+  or connection opened, on the contract path and on the legacy one-target path
+  (the managed endpoint's label; production, blank or unknown is refused), as the
+  catalog snapshot does. The undo runs one Warehouse SQL call per batch instead of
+  one batch for every statement. An object whose after-definition or current state
+  was not read is said in the card (`CANNOT TELL IF CHANGED SINCE`) instead of
+  being overwritten silently; a MANUAL item the diff does not show comes with its
+  before-definition, and the card and `/history` say what the capture left out. The
+  reader must reach the write's own target (database and environment). A call
+  that starts with a module's `CREATE` or `ALTER` captures that module alone, so
+  the DDL and `#temp` tables in a procedure's body are never captured or undone, and
+  a name the reader does not support no longer fails the whole read. The undo
+  request to the model is fenced against backtick runs and refused over 128,000
+  characters; a definition holding a connection string is withheld like a
+  statement. A table whose columns the catalog does not give has no definition
+  (no undo that drops every column). A stopped helper takes its child processes
+  with it. Bracketed names with dots or spaces keep one key each, and a bare name
+  resolves in the principal's default schema as the statement did. A long
+  commented header no longer makes the undo builder's regex exponential. The
+  capture budget is the helper's query timeout too, and a turn stopped during the
+  read ends it and blocks the call.
+- **Dev safety net, second review round.** The undo builder reads a definition's
+  leading comments in one pass: a dash banner (`--------`) or a run of block
+  comments ahead of a line that is not `CREATE` used to take exponential time in
+  the regex that replaced the first one. A turn stopped during the before read now
+  reaches the reader process: the running helper (or the PowerShell that finds the
+  Fabric Python) is stopped with its process tree, nothing is started after the
+  stop, and a stopped resolver's answer is not remembered. A stopped call no longer
+  uses up the approved undo script's key, so the model's next try is still recorded
+  as the undo. `history.capture_seconds` must be a number (`true` is no longer read
+  as 1 second). An undo is refused when this coop's Warehouse is not named, as it
+  is when it is named differently. The reader's process test runs stub helpers under
+  the real Python instead of `.cmd` files, which Node refuses without a shell on
+  Windows.
+- **`live/` is git-ignored before the first dev snapshot lands.** The live docs
+  helper wrote `live/.gitignore` only when the daily rebuild ran, so a `/setup-docs`
+  live read left the dev definitions untracked but visible to `git add -A` until
+  then. `setup` now writes it once the config names `live/` and `refresh` just
+  before its first snapshot under `live/` (so a run that fails or reads nothing
+  leaves no folder behind), through one function the build uses too: only when
+  missing, create-new with LF, only in the `live/` folder beside
+  `coop-data-doc.yml` (a snapshot repo at any depth under it counts), and never
+  through a `live/` that is a link or junction or over a `.gitignore` that is a
+  link or a folder; on Windows the reparse tag decides, so a repository under
+  OneDrive or another Cloud Files folder is not taken for a link. A folder that
+  cannot be written is reported as `live_ignore: "not_written"` and said once in
+  `/setup-docs`, `/setup-docs refresh` and the session-start refresh, and nothing
+  else stops. coop's local copy of the dev warehouse is never committed or synced
+  to Fabric.
+- **Critical-thinking prompts read the right way round.** The coop-workflow line on
+  keeping judgment now says the *person's* judgment stays in the loop for what to build,
+  what a change touches and whether it is safe to ship (it said "your own"). `/devil`
+  reads built lineage and the local catalog only and leaves any live check for the
+  person to approve. The `git-helper` PR template carries the PASS/FAIL/NOT RUN and
+  Decisions & assumptions sections `/pr-description` already asked for.
+
+
+## [0.45.0] — 2026-12-01
+
+### Fixed
+- **Column lineage survives one dependent that does not bind.** `sql_impact` asks each dependent which columns it reads. A dependent that no longer binds used to mark the whole column section unavailable and drop the columns already collected; that dependent is now `columns: "not readable"` and the others keep theirs. The section is unavailable only when `sys.dm_sql_referenced_entities` itself is missing. Bracketed object names may contain spaces, non-ASCII and `]` (written `]]`), and an unbracketed name may contain non-ASCII letters. The name is still a bound parameter.
+- **A non-ASCII path is judged as the path.** The commit check reads git's path list with `core.quotePath` off, so a rules file such as `.coop/rules/café.md` asks for approval and a docs file is allowed, instead of being blocked as source because git quoted the name. ASCII paths are unchanged, and nothing is auto-allowed.
+
+### Added
+- **Critical-thinking prompts.** `/blindspots` lists what you may not know you don't
+  know before a task, `/devil` argues the other side of a decision you have taken a
+  stance on, and `/quiz` asks you 3 to 5 questions about a change before you accept it.
+  All three are read-only and stay on the model coop is signed in to.
+
+### Changed
 - **`/spec-first` asks for the brief and fixes "done" up front.** It asks about audience,
   scope and the finish line when the request leaves them open, and the spec gains a
   "Done when" line, what each check would not catch, and the assumptions taken.

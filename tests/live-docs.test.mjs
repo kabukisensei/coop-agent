@@ -81,5 +81,51 @@ t("what changed in dev reads as one clause per compared source, a few names each
   assert.equal(tools.liveDocsChanges({}), "");
 });
 
+// The session-start refresh (background, once per config) says when live/.gitignore
+// could not be written, as /setup-docs and /setup-docs refresh do: a teammate's
+// clone whose live/ is a link gets the one warning line on their first start. The
+// helper is a stub live_docs.py under a fake COOP_ROOT (every other entry links to
+// the real tree) run by the Python found here; the capture harness is the fake Pi.
+{
+  const { spawnSync } = await import("node:child_process");
+  const { lstatSync, mkdirSync: mkdir, readdirSync, symlinkSync, writeFileSync: write, chmodSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const { captureSession, makeFixture, useHome } = await import("./cw1-capture.mjs");
+  const which = (name) => { const r = spawnSync(process.platform === "win32" ? "where" : "which", [name], { encoding: "utf8" }); return r.status === 0 ? r.stdout.split(/\r?\n/)[0].trim() : ""; };
+  const python = which("python3") || which("python");
+  if (!python) console.log("  - skipped the session-start warning check: no python3 or python on PATH");
+  else {
+    const real = fileURLToPath(new URL("..", import.meta.url));
+    const fake = join(root, "fake-root");
+    mkdir(join(fake, "lib"), { recursive: true });
+    const linkable = (target) => { try { return lstatSync(target).isDirectory() ? "dir" : "file"; } catch { return "file"; } };
+    for (const entry of readdirSync(real)) if (entry !== "lib" && entry !== ".git") symlinkSync(join(real, entry), join(fake, entry), linkable(join(real, entry)));
+    for (const entry of readdirSync(join(real, "lib"))) if (entry !== "live_docs.py") symlinkSync(join(real, "lib", entry), join(fake, "lib", entry), linkable(join(real, "lib", entry)));
+    const stub = join(fake, "lib", "live_docs.py");
+    write(stub, 'import json, sys\nsys.stdin.read()\nprint(json.dumps({"ok": True, "state": "ok", "taken": 0, "sources": [], "live_ignore": "not_written"}))\n');
+    chmodSync(stub, 0o755);
+    const fx = makeFixture();
+    useHome(fx.home);
+    writeFileSync(join(fx.project, "coop-data-doc.yml"), 'repos:\n  sql:\n    path: "./live/dev"\nlive_sources:\n  dev:\n    server: "contoso-dev.database.windows.net"\n    database: "ContosoDW"\n    repo: "sql"\n');
+    const saved = { COOP_ROOT: process.env.COOP_ROOT, COOP_FABRIC_PYTHON: process.env.COOP_FABRIC_PYTHON };
+    process.env.COOP_ROOT = fake;
+    process.env.COOP_FABRIC_PYTHON = python;
+    try {
+      const capture = await captureSession(dist, { project: fx.project });
+      // The refresh runs in the background of the session start: wait for its line.
+      const until = Date.now() + 20_000;
+      const warned = () => capture.notices.filter(([text]) => /could not write live\/\.gitignore/.test(text));
+      while (!warned().length && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(warned(), [["coop could not write live/.gitignore; add a .gitignore holding `*` to the live folder yourself so the dev definitions are never committed.", "warning"]], `the session-start refresh warns once; notices: ${JSON.stringify(capture.notices)}`);
+      assert.equal(capture.notices.filter(([text]) => /not refreshed from dev/.test(text)).length, 0, "nothing was due: no other line");
+      n++;
+      console.log("  ✓ the session-start refresh says once when live/.gitignore could not be written");
+    } finally {
+      for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  }
+}
+
 rmSync(root, { recursive: true, force: true });
 console.log(`✓ live docs (${n} tests)`);

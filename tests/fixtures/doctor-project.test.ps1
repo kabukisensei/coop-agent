@@ -174,6 +174,31 @@ try {
   $proj = Get-ProjectRows (Get-ProjectDoctorRows $good)
   if (Test-RowContains $proj 'sql_targets not configured') { Ok 'a contract without sql_targets gets one informational row' } else { Ko 'missing sql_targets row' (Show-Rows $proj) }
 
+  # --- platform_equivalents (Azure to Fabric): usable pairs named, a malformed entry warns, doctor still passes ---
+  if (Test-RowContains $proj 'platform_equivalents') { Ko 'a contract without platform_equivalents got a row for it' (Show-Rows $proj 'platform_equivalents') } else { Ok 'platform_equivalents: no row without the key' }
+  $equiv = Join-Path $t 'equivalents'
+  Write-Contract $equiv (@('profile:', '  organization: Cooptimize', '  default_branch: main', 'estate:', '  mode: discovery') + $off + @(
+    'sql_targets:', '  default_environment: dev', '  dev:', '    kind: azure_sql', '    server: contoso-dev.database.windows.net', '    database: contoso_dw',
+    '  prod:', '    kind: azure_sql', '    server: contoso-prod.database.windows.net', '    database: contoso_dw',
+    'schema_compare:', '  exclude_schemas: []',
+    'platform_equivalents:',
+    '  - name: warehouse', '    azure:', '      target: dev', '    fabric:', '      workspace: Contoso Dev', '      item: Contoso_DW', '      kind: warehouse',
+    '  - name: reporting', '    azure:', '      target: dev@nowhere', '    fabric:', '      workspace: Contoso Dev', '      item: Contoso_RPT', '      kind: warehouse',
+    '  - name: lake', '    azure:', '      target: dev', '    fabric:', '      workspace: Contoso Dev', '      item: Contoso_LH', '      kind: eventhouse'))
+  $proj = Get-ProjectRows (Get-ProjectDoctorRows $equiv)
+  $pairs = @($proj | Where-Object { [string]$_.name -eq 'platform_equivalents: 1 Azure to Fabric pair (warehouse)' -and [string]$_.status -eq 'ok' })
+  $ignored = @($proj | Where-Object { ([string]$_.name).StartsWith('platform_equivalents entry ') -and ([string]$_.name).EndsWith('the entry is ignored') -and [string]$_.status -eq 'warn' })
+  if ($pairs.Count -eq 1 -and $ignored.Count -eq 2 -and
+      (Test-RowContains $ignored 'entry 2 (reporting): azure.target dev@nowhere is not an entry under sql_targets') -and
+      (Test-RowContains $ignored 'entry 3 (lake): fabric.kind "eventhouse" is not one of warehouse, lakehouse, sql_database') -and
+      (@($ignored | Where-Object { ([string]$_.hint).Contains('coop starts and works without it') })).Count -eq 2) {
+    Ok 'platform_equivalents: doctor names the usable pair and warns once per entry it left out'
+  } else { Ko 'platform_equivalents doctor rows missing' (Show-Rows $proj 'platform_equivalents') }
+  if ((@($proj | Where-Object { [string]$_.status -eq 'bad' -or [string]$_.status -eq 'fail' })).Count -eq 0 -and
+      (@($proj | Where-Object { ([string]$_.name).StartsWith('sql_targets.dev (default):') -and [string]$_.status -eq 'ok' })).Count -eq 1) {
+    Ok 'platform_equivalents: a malformed entry is a warning only, and the sql_targets rows are as they were'
+  } else { Ko 'platform_equivalents changed another Project contract row' (Show-Rows $proj) }
+
   # --- Azure SQL-only client: a missing Fabric CLI is optional, never red --------
   # (master plan section 8 item 7). The row reads client.platform from the sandbox
   # profile's config; fab is hidden from PATH so the "missing" branch runs whether

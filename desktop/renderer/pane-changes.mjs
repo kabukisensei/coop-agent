@@ -405,7 +405,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     }
     const tab = (view, text, title) => el("button", { type: "button", role: "tab", class: `btn${state.view === view ? " active" : ""}`, "aria-selected": state.view === view ? "true" : "false", title, text,
       onclick: () => { if (state.view === view) return; state.view = view; state.selected = ""; renderViews(); load(""); } });
-    fill(viewRow, tab("changes", "Uncommitted", "Files changed since the last commit"), tab("history", "History", "coop's own edits in this repository, newest first (Change history)"));
+    fill(viewRow, tab("changes", "Uncommitted", "Files changed since the last commit"), tab("history", "History", "coop's recorded edits in this repository (SQL, TMDL, Power BI definitions and the daily log by default) and live SQL writes, newest first (Change history)"));
     if (viewRow.parentNode !== box) box.insertBefore(viewRow, box.firstChild);
   }
 
@@ -414,9 +414,10 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
       const key = `history:${entry.id}`;
       const when = String(entry.ts || "").replace("T", " ").slice(0, 16);
       if (entry.kind === "live-sql") {
+        const undo = entry.restorable ? "Restore undoes its definitions (never row data)" : `coop cannot undo this live change${entry.undoNote ? ` (${entry.undoNote})` : ""}`;
         const item = el("li", { class: `change-file history-row live-sql${key === state.selected ? " active" : ""}`, role: "option", "aria-selected": key === state.selected ? "true" : "false", tabindex: "0",
-          title: `${when} · ${entry.tool} · ${APPROVAL_TEXT[entry.approval] || entry.approval} · session ${String(entry.session || "").slice(0, 8)}${entry.excluded ? ` · statement not kept: ${entry.excluded}` : ""} · coop cannot undo a live change` },
-          el("span", { class: "change-status history", text: "S", title: "A live SQL write (recorded; coop cannot undo a live change)" }),
+          title: `${when} · ${entry.tool} · ${APPROVAL_TEXT[entry.approval] || entry.approval} · session ${String(entry.session || "").slice(0, 8)}${entry.excluded ? ` · statement not kept: ${entry.excluded}` : ""}${entry.restoreOf ? ` · undo of change ${entry.restoreOf}` : ""} · ${undo}` },
+          el("span", { class: "change-status history", text: "S", title: `A live SQL write (recorded; ${undo})` }),
           el("span", { class: "history-when", text: when }),
           el("span", { class: "history-live", text: liveRowText(entry) }),
           el("span", { class: "chip", text: entry.result === "error" ? "error" : "ok" }));
@@ -460,12 +461,24 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
 
   // A live SQL row: its statement as a diff (against the earlier live change to
   // the same objects, else all new) in the same viewer as a file's, a Copy button,
-  // never Restore. With Diff review comments on, its lines take comments, keyed by
-  // the row's id (`history:<id>`), so they survive a refresh like a file's.
+  // and Restore only when the row has saved before-definitions (the dev safety
+  // net): it puts /history restore <id> in the prompt, and coop's own command shows
+  // the undo diff and asks before anything runs; row data is never restored. With
+  // Diff review comments on, its lines take comments, keyed by the row's id
+  // (`history:<id>`), so they survive a refresh like a file's.
+  function liveAction(entry) {
+    const repo = state.repos.find((r) => r.id === state.repo);
+    if (entry.restorable) {
+      return historyRunnable()
+        ? el("button", { type: "button", class: "btn change-restore", title: "Put /history restore in the prompt; you send it, coop shows the undo script and asks before it runs (definitions only, never row data)", onclick: () => { if (typeof setPrompt === "function" && historyRunnable()) setPrompt(restorePrompt(entry.id, repo ? repo.rel : "")); } }, "Restore")
+        : el("span", { class: "change-restore-note", text: "Restore needs /history, which this session does not have yet (Change history was turned on after it started): run /new or restart coop" });
+    }
+    return el("span", { class: "change-restore-note", text: `Coop cannot undo this live change${entry.undoNote ? ` (${entry.undoNote})` : ""}; ask coop for a reverse script if you need one.` });
+  }
   async function selectLive(entry, ticket) {
     const id = entry.id;
-    const head = `${liveRowText(entry)} (change ${id}, ${String(entry.ts || "").replace("T", " ").slice(0, 16)}, ${entry.result === "error" ? "error" : "ok"})`;
-    const note = el("span", { class: "change-restore-note", text: "Coop cannot undo a live change; ask coop for a reverse script if you need one." });
+    const head = `${liveRowText(entry)} (change ${id}, ${String(entry.ts || "").replace("T", " ").slice(0, 16)}, ${entry.result === "error" ? "error" : "ok"}${entry.restoreOf ? `, undo of ${entry.restoreOf}` : ""})`;
+    const note = liveAction(entry);
     fill(fileHead, el("code", { text: head }), note);
     fill(diffBox, el("div", { class: "working" }, el("span", { class: "spinner" }), el("span", { text: "Reading the statement" })));
     const result = await coop.historyDiff(id);
@@ -480,7 +493,8 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
       clearTimeout(reset);
       reset = setTimeout(() => { copy.textContent = "Copy"; }, 1400);
     } }, "Copy");
-    fill(fileHead, el("code", { text: head }), copy, note, data.compared ? el("span", { class: "live-compared", text: data.compared }) : null);
+    const defined = entry.restorable && Array.isArray(entry.defined) && entry.defined.length ? el("span", { class: "live-compared", text: `before-definitions saved for ${entry.defined.join(", ")}` }) : null;
+    fill(fileHead, el("code", { text: head }), copy, note, defined, data.compared ? el("span", { class: "live-compared", text: data.compared }) : null);
     setDiff({ diff: data.diff || "", tooLarge: data.tooLarge === true });
     state.live = entry;
     reanchorFile(state.selected, data.diff || "", state.model);

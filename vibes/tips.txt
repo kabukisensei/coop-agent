@@ -1,6 +1,6 @@
 # tips — curated tips-only rotation: practical coop commands and working habits, no easter eggs
 # Every line is an actionable tip; keep it client-safe, plain text, and under 100 chars.
-Type /coop-vibe tips for a tips-only rotation, or /coop-vibe all for the full mix.
+Type /coop-vibe tips for a tips-only rotation, or /coop-vibe all for every client-safe set.
 Type /coop-vibe <set> to switch pools any time; bare /coop-vibe shows a fresh one.
 Type /start when you forget which command does what; it opens the task menu.
 Read .coop/project.yml before file work; it is the contract for paths and approvals.
@@ -22,7 +22,7 @@ Ask coop to prove a measure change across slicers, not just one filter context.
 Ask coop which standards it applied to a SQL or DAX change, and any it deviated from.
 Ask coop to run sql_impact before editing a live SQL object, so you see what depends on it.
 Ask coop to self-check its SQL or DAX diff against the active standards before you accept it.
-Try /semantic-model-review quarterly to keep relationships and grain honest.
+Try /clean-model quarterly to keep relationships, measures and naming honest.
 Try /fabric-architecture-review before adding workspaces or deployment stages.
 Use /discovery when onboarding to an unfamiliar client estate.
 Ask coop to inspect Fabric through its read-only-by-policy tools first.
@@ -36,7 +36,7 @@ Run /setup-project to create or edit .coop/project.yml; the wizard keeps fields 
 Type /new after editing .coop/project.yml; the guardrails read the contract only at session start.
 Type /standards-status to check which coop-standards commit is active and whether it is fresh.
 Set standards.<domain>.path in project.yml to replace the shared wiki for one domain only.
-Type /approvals before a live query to see what this session is already allowed to read.
+Use a focused query to compare production with dev. Reads on both run without approval.
 Type /approvals revoke when you want the next MCP edit to ask again.
 Run /share-learning when a correction should reach the whole team, not just this session.
 Type /export before /new to keep an HTML copy of a session worth referring back to.

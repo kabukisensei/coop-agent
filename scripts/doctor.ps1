@@ -123,6 +123,14 @@ if (Test-Have 'pi') {
 # with `coop update`; maintainers take head of main + latest with `coop update --edge`.
 D-Head 'Release manifest'
 $piExpected = Coop-ManifestGet 'pi.version'
+# On a machine install the account's tools follow the package by themselves (a
+# launch converges them in the background): a tool behind its pin says so beside
+# the `coop update` remedy, which does it now. '' elsewhere and when nothing is pending.
+$script:FollowNote = Get-CoopToolsFollowNote
+function Add-FollowNote([string]$Hint) {
+  if (-not $script:FollowNote) { return $Hint }
+  return "$Hint; $($script:FollowNote)"
+}
 # Pi's own dependency tree against config/pi-lock.json (row U3): the pin names
 # Pi alone, the lock names what Pi runs. Only for a Pi at the pin, found under an
 # npm global root; an --edge Pi resolves live by design.
@@ -182,7 +190,7 @@ function Check-PipxDist([string]$Dist, [string]$Exe) {
       # release token is set; the window package carries it. Not a fault here.
       D-Ok "$Dist not installed (a GitHub release, not PyPI; the coop window package carries $expected, or coop update fetches it)"
     }
-    else { D-Warn "$Dist not installed (manifest: $expected)" "coop update   (or: pipx install $Dist==$expected)" }
+    else { D-Warn "$Dist not installed (manifest: $expected)" (Add-FollowNote "coop update   (or: pipx install $Dist==$expected)") }
     return
   }
   # Executable ownership FIRST: a foreign $Exe earlier on PATH (a `pip install`
@@ -262,10 +270,10 @@ function Check-PipxDist([string]$Dist, [string]$Exe) {
       # row above says the same); the pipx line stays for a machine without coop
       # on PATH. The ownership cases above keep their pipx hints: they are about
       # a foreign copy, not a stale pin.
-      'missing'           { D-Warn "$Dist not installed or version unknown (manifest: $expected)" "coop update   (or: pipx install $Dist==$expected)" }
-      'older'             { D-Warn "$Dist $meta is older than manifest ($expected)" "coop update   (or: pipx install $Dist==$expected)" }
-      'newer-than-tested' { D-Warn "$Dist $meta is newer than manifest ($expected)" "coop update   (pins it back; or: pipx install $Dist==$expected)" }
-      'wrong-version'     { D-Warn "$Dist $meta differs from manifest ($expected)" "coop update   (or: pipx install $Dist==$expected)" }
+      'missing'           { D-Warn "$Dist not installed or version unknown (manifest: $expected)" (Add-FollowNote "coop update   (or: pipx install $Dist==$expected)") }
+      'older'             { D-Warn "$Dist $meta is older than manifest ($expected)" (Add-FollowNote "coop update   (or: pipx install $Dist==$expected)") }
+      'newer-than-tested' { D-Warn "$Dist $meta is newer than manifest ($expected)" (Add-FollowNote "coop update   (pins it back; or: pipx install $Dist==$expected)") }
+      'wrong-version'     { D-Warn "$Dist $meta differs from manifest ($expected)" (Add-FollowNote "coop update   (or: pipx install $Dist==$expected)") }
     }
   }
   if (-not $pyver) {
@@ -309,6 +317,8 @@ foreach ($retired in @('coop-sql-review', 'coop-dax-review')) {
 
 # Power BI / Fabric authoring npm tools against their pins, with the probe
 # update --check uses. A missing tool is reported by its own row further down.
+# No follow note here: on a machine install these are the package's (its bundled
+# npm prefix), not the account's, and the background follow never touches them.
 foreach ($pkg in (Coop-ManifestKeys 'npm_tools')) {
   if ($pkg -eq '@microsoft/powerbi-desktop-bridge-cli' -and $env:OS -ne 'Windows_NT') { continue }
   $exp = Coop-ManifestGet -Key "npm_tools.$pkg"
@@ -1108,6 +1118,16 @@ D-Head 'Powerline / splash assets'
 if (Test-Path -LiteralPath (Join-Path $script:CoopRoot 'extensions\coop-powerline\assets\splash.ansi') -PathType Leaf) { D-Ok 'brand splash present' } else { D-Warn 'splash.ansi missing' 'run: coop sync' }
 if (Test-Path -LiteralPath (Join-Path $script:CoopRoot 'themes\cooptimize.json') -PathType Leaf) { D-Ok 'Cooptimize theme present' } else { D-Warn 'theme missing' }
 
+$repairMutex = $null
+if ($script:FIX -and (Test-CoopBundledRuntime) -and (Test-CoopMachineInstall)) {
+  $repairMutex = Lock-CoopToolsFollow
+  if (-not $repairMutex) {
+    D-Head 'Account tools'
+    D-Warn (Get-CoopToolsFollowBusyLine) 'no fix was applied'
+    $script:FIX = $false
+  }
+}
+try {
 # A machine that predates the client platform setting is asked once (--fix,
 # interactive, never in --json): the answer is saved to ~/.coop/config and the
 # rows above read it on the next run.
@@ -1123,7 +1143,8 @@ if ($script:FIX -and -not $script:JSON -and -not [Console]::IsInputRedirected -a
   else { Coop-Warn 'client platform not saved; run: coop onboard --platform fabric|azure_sql|both' }
 }
 
-if ($script:FIX -and ($script:FAIL -gt 0 -or $script:WARN -gt 0)) {
+$applyFixes = $script:FIX -and ($script:FAIL -gt 0 -or $script:WARN -gt 0)
+if ($applyFixes) {
   D-Head 'Applying fixes (--fix)'
   $repairFailed = $false
   $syncScript = Join-Path $script:CoopRoot 'scripts\sync.ps1'
@@ -1166,6 +1187,13 @@ if ($script:FIX -and ($script:FAIL -gt 0 -or $script:WARN -gt 0)) {
     Coop-Warn 'pipx missing — cannot auto-install tools (install pipx first: see the hint above)'
   }
   if ($repairFailed) { exit 1 }
+}
+} catch {
+  Coop-Err 'doctor could not finish applying the fixes'
+  exit 1
+} finally { Unlock-CoopToolsFollow $repairMutex }
+
+if ($applyFixes) {
   Coop-Info 'Re-checking... (system deps like node/python/pipx install manually — see hints above)'
   [Console]::Error.WriteLine('')
   # Propagate --json/--publish so the re-check emits the (final) machine-readable document.

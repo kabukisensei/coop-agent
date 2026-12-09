@@ -43,8 +43,12 @@ import { projectYamlHas, projectYamlKeys, projectYamlList, projectYamlMapping, p
 import { appendFileSync, existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
+import { expandHomePath } from "../../lib/data-doc-setup.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
-import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordCallOnly, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache } from "../../lib/action-history.mjs";
+import { isHistoryPath, historyRoot, readNow, readCapped, prepareFile, recordFileChange, recordLiveSql, pruneLiveDays, configuredLiveRetentionDays, liveRetentionText, enforceCap, storeFor, storesNear, readEntries, findEntry, planRestore, notRestorable, diffText, changeNote, writeRestore, historyLines, realPath, sizeText, clearGitIgnoredCache, liveDefinitionTexts, UNNAMED_LIVE_TARGET, DEFAULT_SCOPE, configuredHistoryScope, inHistoryScope, scopeTarget, scopeText, invalidScopeText } from "../../lib/action-history.mjs";
+import { captureTargets, captureDefinitions, captureSeconds, definitionReader, plainName, undoPlan, undoScript, undoBatches, scriptKey, MAX_CAPTURE_OBJECTS, MAX_UNDO_SCRIPT_CHARS } from "../../lib/live-definitions.mjs";
+/** The before-definition reader (dev safety net); tests put a fake `run` here. */
+export { definitionReader };
 import { featureEnabled } from "../../lib/features.mjs";
 
 declare const Buffer: { from(value: string, encoding: "base64url"): { length: number; toString(encoding: "utf8" | "base64url"): string } };
@@ -699,6 +703,15 @@ export function programName(word: string): string {
   return base.replace(/\.exe$/, "");
 }
 
+/** The CLI a command word names, for matching one known tool (`az`, `fab`,
+ *  `rayfin`): the directory dropped on either separator, lower case, and the
+ *  Windows launcher suffix dropped (`az.cmd`, `C:\tools\fab.exe`, `rayfin.bat`,
+ *  `x.ps1`). programName keeps `.cmd`/`.bat`/`.ps1`, so a script named `test.ps1`
+ *  is never read as bash's own `test`. */
+export function cliName(word: string): string {
+  return (word || "").replace(/^(['"])(.*)\1$/s, "$2").split(/[\\/]/).pop()?.toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, "") || "";
+}
+
 /** Wrappers that run their last argument as the command: their flags that take
  *  a separate value, and whether a positional operand precedes the command
  *  (`timeout DURATION cmd`). `sudo`, `nice` and the rest are transparent to Git
@@ -1121,6 +1134,45 @@ export function leadingCdDir(before: string): string | null {
   return leadingCd(before).dir;
 }
 
+/** Find the first here-document operator. Scan the whole prefix because comments
+ *  and arithmetic can span separators that splitShellSegments returns. */
+function firstHereDocOffset(text: string): number {
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\" && quote !== "'") { i++; continue; }
+    if (quote) {
+      if (ch === quote || (quote === "$'" && ch === "'")) quote = "";
+    } else if (text.startsWith("$'", i)) {
+      quote = "$'";
+      i++;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (text.startsWith("$((", i)) {
+      // Skip shifts only after proving the whole expansion is plain arithmetic.
+      // A lone closing ')' can end a subshell inside a command substitution.
+      let nested = 0;
+      for (let end = i + 3; end < text.length; end++) {
+        const token = text[end];
+        if (text.startsWith("$(", end) || /[`;&|\r\n'"\\]/.test(token)) break;
+        if (token === "(") nested++;
+        if (token !== ")") continue;
+        if (nested === 0) {
+          if (text[end + 1] === ")") i = end + 1;
+          break;
+        }
+        nested--;
+      }
+    } else if (ch === "#" && (i === 0 || (/[\s;&|()<>]/.test(text[i - 1]) && !isEscapedAt(text, i - 1)))) {
+      while (i + 1 < text.length && !/[\r\n]/.test(text[i + 1])) i++;
+    } else if (ch === "<" && text[i - 1] !== "<" && /^<<(?!<)-?[^\S\r\n]*[^\s;|&()<>]/.test(text.slice(i))) {
+      // Inspect the delimiter in the original text: it can itself start with a quote.
+      return i;
+    }
+  }
+  return Infinity;
+}
+
 /** The last `cd`/`pushd` of a command prefix: its directory when the text names
  *  one, or why it cannot be resolved (#2): no operand (`cd` goes home), `-`
  *  (the previous directory), `--`, or a value the shell expands (`$REPO`, `~`,
@@ -1129,21 +1181,32 @@ export function leadingCdDir(before: string): string | null {
 export function leadingCd(before: string): { dir: string | null; unverifiable: string | null } {
   let dir: string | null = null;
   let unverifiable: string | null = null;
-  for (const seg of before.split(/&&|\|\||[;&|]/)) {
+  const hereDoc = firstHereDocOffset(before);
+  // One command per line too (`echo hi\ncd /other\ngit commit`): the same
+  // quote-aware splitter that finds the git segment, so a separator or a line
+  // break inside quotes is text.
+  for (const { segment: seg, start } of splitShellSegments(before)) {
     const toks = tokenizeArgs(seg.trim());
     while (toks.length && /^[({]+$/.test(toks[0])) toks.shift(); // `{ cd x && …; }`
     const word = (toks[0] || "").replace(/^[({]+/, "");
     if (word !== "cd" && word !== "pushd") continue;
     const operand = toks[1];
-    if (operand === undefined || operand === "-" || operand === "--" || operand.startsWith("-")) {
+    if (hereDoc < start + seg.length) {
+      // The lines of a here-document are its text: a `cd` among them may never run.
+      dir = null;
+      unverifiable = `${word} follows a here-document, whose lines the guardrail cannot tell from commands`;
+    } else if (operand === undefined || operand === "-" || operand === "--" || operand.startsWith("-")) {
       dir = null;
       unverifiable = `${word} ${operand === undefined ? "with no directory" : operand} resolves a directory the guardrail cannot read`;
     } else if (SHELL_EXPANDS_OPERAND.test(operand)) {
       dir = null;
       unverifiable = `${word} names a directory the shell expands`;
-    } else {
+    } else if (isAbsoluteOrWinAbsolute(operand)) {
       dir = operand;
       unverifiable = null;
+    } else if (!unverifiable) {
+      // Keep a relative chain relative until gitRepoDir supplies the caller's cwd.
+      dir = dir === null ? operand : isAbsoluteOrWinAbsolute(dir) ? resolveDir(operand, dir) : join(dir, operand);
     }
   }
   return { dir, unverifiable };
@@ -1163,12 +1226,10 @@ function resolveDir(dir: string, cwd: string): string {
  *  else the caller's cwd. Uses the quote-aware parser so sibling commands and quoted
  *  paths are handled correctly. */
 export function gitRepoDir(cmd: string, cwd: string, parsed: ParsedGitCommand | null = parseGitCommand(cmd)): string {
-  if (parsed?.cwdOverride) return resolveDir(parsed.cwdOverride, cwd);
-  if (parsed?.subcommand) {
-    const cd = leadingCdDir(cmd.slice(0, parsed.segmentStart));
-    if (cd) return resolveDir(cd, cwd);
-  }
-  return cwd;
+  if (!parsed) return cwd;
+  const cd = leadingCdDir(cmd.slice(0, parsed.segmentStart));
+  const base = cd ? resolveDir(cd, cwd) : cwd;
+  return parsed.cwdOverride ? resolveDir(parsed.cwdOverride, base) : base;
 }
 
 /** True when a `cd`/`pushd` precedes the `git commit` segment (`cd /other && git commit`
@@ -1270,7 +1331,11 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
   const diff = async (extra: string[]): Promise<string[] | null> => {
     let res: { stdout: string; code: number };
     try {
-      res = await pi.exec("git", ["-C", repoDir, ...extra], { cwd });
+      // core.quotePath=false: otherwise git quotes a non-ASCII path
+      // (".../caf\303\251.md") and the rules and docs checks miss it. -c wins
+      // over the machine's git config, so the check does not depend on it.
+      // ASCII paths are unchanged.
+      res = await pi.exec("git", ["-C", repoDir, "-c", "core.quotePath=false", ...extra], { cwd });
     } catch {
       return null; // not a repo / git missing → cannot determine
     }
@@ -2739,7 +2804,46 @@ export function liveSqlWriteRecord(event: any, deps: LiveReadResolverDeps, contr
   const word = (LIVE_SQL_CLASS.exec(masked)?.[1] || "").toUpperCase();
   const statementClass = word === "EXECUTE" ? "EXEC" : word === "REVOKE" || word === "DENY" ? "GRANT" : word || "other";
   const objects = [...new Set(parts.map((p) => p.object).filter(Boolean))];
-  return { tool: mutationName(effectiveMutationTarget(event)), environment, target: sqlWriteItem(event, deps, contract) || "", statementClass, objects, sql };
+  // Dev safety net: the definable objects (view, procedure, function, trigger,
+  // table) a CREATE, ALTER or DROP names, whose before-definitions are saved. A
+  // batch that starts with a module's CREATE or ALTER is that one module: in
+  // T-SQL it must be the only statement in its batch, so every later write the
+  // text names is in its body (a procedure's own DDL), not a write of this call.
+  const head = parts[0];
+  const module = head && /^(CREATE|ALTER)$/.test(head.verb) && /^(VIEW|PROC|PROCEDURE|FUNCTION|TRIGGER)$/i.test(head.kind);
+  return { tool: mutationName(effectiveMutationTarget(event)), environment, target: sqlWriteItem(event, deps, contract) || "", statementClass, objects, sql, defines: captureTargets(module ? [head] : parts) };
+}
+
+/** The one line a person sees after a dev/test live write ran: where to review
+ *  it and, when the row has saved definitions, how to undo it. */
+export function liveWriteNudge(entry: any): string {
+  const undo = entry?.restorable === "definitions" ? `undo: /history restore ${entry.id} (definitions only)` : "no undo (row data or no saved definitions)";
+  return `Live SQL ${entry?.environment} write recorded (change ${entry?.id}${entry?.restoreOf ? `, undo of ${entry.restoreOf}` : ""}): review it in the Changes pane (History) or Open in editor for SSMS; ${undo}.`;
+}
+
+/** The capture budget: the test override, else ~/.coop/config history.capture_seconds (8 s). */
+function captureBudgetMs(): number {
+  return typeof definitionReader.timeoutMs === "number" && definitionReader.timeoutMs > 0 ? definitionReader.timeoutMs : captureSeconds() * 1000;
+}
+
+/** The model's request to run an undo, sent only after the person approved it in
+ *  the restore card; each call then takes the governed path like any write. One
+ *  batch is one call; several (a module's CREATE OR ALTER must be the only
+ *  statement in its batch) are numbered and run in order, one call each. */
+export function undoRequestText(entry: any, batches: string[], manualCount: number): string {
+  const manual = manualCount ? ` ${manualCount} further step(s) are manual and are not in ${batches.length > 1 ? "these scripts" : "this script"}; the person has them.` : "";
+  const lead = `Change history: undo live change ${entry.id} on the ${entry.environment} Warehouse ${entry.target}.`;
+  if (batches.length <= 1) return `${lead} Run this script exactly as written, as ONE Warehouse SQL (execute_query) call, without editing it, then report the result in one line. It puts definitions back; do not touch row data.${manual}\n${sqlFence(batches[0] ?? "")}`;
+  return `${lead} Run these ${batches.length} scripts exactly as written, in this order, each as its own Warehouse SQL (execute_query) call (a CREATE OR ALTER of a view, procedure, function or trigger must be the only statement in its call), without editing them, then report the result in one line. They put definitions back; do not touch row data.${manual}\n${batches.map((b, i) => `${i + 1}.\n${sqlFence(b)}`).join("\n")}`;
+}
+
+/** `text` as a fenced sql block whose fence is longer than any backtick run in
+ *  it, so a backtick run in a definition (a comment, a string) cannot end the
+ *  block early and turn the rest of the script into instructions. */
+function sqlFence(text: string): string {
+  const longest = Math.max(2, ...(text.match(/`+/g) || []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}sql\n${text}\n${fence}`;
 }
 
 // --- Session edit approvals (#156) ---------------------------------------------
@@ -2888,7 +2992,7 @@ function dangerLabel(cmd: string): string | null {
       if (toks.includes("-delete")) return "find -delete";
       if (toks.some((t, i) => /^-(exec|execdir|ok|okdir)$/.test(t) && programName(toks[i + 1] || "") === "rm")) return "find -exec rm";
     }
-    if (word.name === "az") {
+    if (cliName(word.name) === "az") { // `az.cmd` on Windows
       // The verb is positional (`az sql db delete --name x`): read the words before the first option.
       const verbs: string[] = [];
       for (const t of toks.slice(1)) { if (t.startsWith("-")) break; verbs.push(t.toLowerCase()); }
@@ -2943,7 +3047,7 @@ const SQLSC_GLOBAL_VALUE_FLAGS = new Set(["--config", "-t", "--target"]);
 export function sqlscShellRisk(cmd: string): SqlscShellRisk | null {
   for (const { segment } of splitShellSegments(cmd)) {
     const word = resolveCommandWord(segment);
-    if (!word || !SQLSC_PROGRAMS.has(word.name)) continue;
+    if (!word || !SQLSC_PROGRAMS.has(cliName(word.name))) continue;
     const toks = tokenizeArgs(segment.slice(word.charOffset)).map((t) => t.replace(/^['"]|['"]$/g, "")).slice(1);
     let i = 0;
     while (i < toks.length && toks[i].startsWith("-")) i += SQLSC_GLOBAL_VALUE_FLAGS.has(toks[i]) ? 2 : 1;
@@ -3075,7 +3179,7 @@ function rayfinWriteLabel(toks: string[], i: number): string | null {
 /** Index of the Rayfin program in `toks` (after `npx [-y]`, `npm exec [--]`,
  *  `pnpm [exec|dlx]`, `yarn [dlx]`, `bunx`), or -1. */
 function rayfinProgramIndex(toks: string[], i: number): number {
-  const base = (t: string) => (t || "").split(/[\\/]/).pop()?.toLowerCase().replace(/\.(cmd|exe|ps1)$/, "") || "";
+  const base = cliName;
   let j = i;
   const launcher = base(toks[j]);
   if (launcher === "npx" || launcher === "bunx") j++;
@@ -3138,7 +3242,8 @@ export function fabricWriteLabel(cmd: string): string | null {
     // Skip env assignments and `sudo`/`command` prefixes to reach the program name.
     let i = 0;
     while (i < toks.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i]) || toks[i] === "sudo" || toks[i] === "command")) i++;
-    const prog = (toks[i] || "").split("/").pop()?.toLowerCase() || "";
+    // On Windows the program is `az.cmd` / `fab.exe`, often by its full path.
+    const prog = cliName(toks[i] || "");
     const sub = (toks[i + 1] || "").toLowerCase();
     const rest = toks.slice(i + 2);
     if (prog === "az" && sub === "rest") {
@@ -3151,7 +3256,7 @@ export function fabricWriteLabel(cmd: string): string | null {
       if (method === null && normalised.some((t) => t === "--body" || t === "-b" || /^(--body|-b)=/.test(t))) return "az rest (body without --method)";
       const verb = (method || "get").toLowerCase();
       if (!HTTP_READ_METHODS.has(verb)) return `az rest ${verb.toUpperCase()}`;
-    } else if (prog === "fab" || prog === "fab.exe") {
+    } else if (prog === "fab") {
       if (sub === "api") {
         const method = (optionValue(rest, ["-X", "--method"]) || "get").toLowerCase();
         if (!HTTP_READ_METHODS.has(method)) return `fab api ${method.toUpperCase()}`;
@@ -3232,17 +3337,17 @@ export function fabricCicdRun(cmd: string, cwd: string): FabricCicdRun | null {
     const word = resolveCommandWord(segment);
     if (!word) continue;
     const toks = tokenizeArgs(segment.slice(word.charOffset));
-    let name = word.name;
-    if (/^(cd|pushd|chdir|set-location|sl)$/.test(name)) {
+    if (/^(cd|pushd|chdir|set-location|sl)$/.test(word.name)) {
       const target = toks.slice(1).find((t) => !t.startsWith("-"));
       if (target && !/[$~`%]/.test(target)) dir = resolve(dir, target);
       continue;
     }
     let i = 0;
+    let name = cliName(word.name);
     if (PYTHON_RUNNERS.has(name) && (toks[1] || "").toLowerCase() === "run") {
       i = 2;
       while (i < toks.length && toks[i].startsWith("-")) i++;
-      name = programName(toks[i] || "");
+      name = cliName(programName(toks[i] || ""));
     }
     const direct = /\.py$/i.test(toks[i] || "");
     if (!direct && !PYTHON_PROGRAM.test(name)) continue;
@@ -3333,8 +3438,8 @@ export function desktopReloadTarget(cmd: string): DesktopReloadTarget | null {
   for (const { segment } of splitShellSegments(cmd)) {
     const toks = tokenizeArgs(segment.trim()).map((t) => t.replace(/^['"]|['"]$/g, ""));
     let i = 0;
-    while (i < toks.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i]) || toks[i] === "sudo" || toks[i] === "command" || toks[i] === "npx" || (toks[i - 1] === "npx" && /^(-y|--yes)$/.test(toks[i])))) i++;
-    const prog = (toks[i] || "").split(/[\\/]/).pop()?.toLowerCase().replace(/\.(cmd|exe|ps1)$/, "") || "";
+    while (i < toks.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i]) || toks[i] === "sudo" || toks[i] === "command" || cliName(toks[i]) === "npx" || (cliName(toks[i - 1] || "") === "npx" && /^(-y|--yes)$/.test(toks[i])))) i++;
+    const prog = cliName(toks[i] || "");
     const sub = (toks[i + 1] || "").toLowerCase();
     const rest = toks.slice(i + 2);
     if (prog === "powerbi-desktop" && sub === "reload") {
@@ -3608,7 +3713,7 @@ export function envDumpLabel(cmd: string): string | null {
 export function azSignInLabel(cmd: string): string | null {
   for (const { segment } of splitShellSegments(cmd)) {
     const word = resolveCommandWord(segment);
-    if (!word || word.name !== "az") continue;
+    if (!word || cliName(word.name) !== "az") continue; // `az.cmd` on Windows
     const toks = tokenizeArgs(segment.slice(word.charOffset)).map((t) => stripGluedQuotes(t).replace(/^['"]|['"]$/g, ""));
     const verbs: string[] = [];
     for (const t of toks.slice(1)) { if (t.startsWith("-")) break; verbs.push(t.toLowerCase()); }
@@ -3792,6 +3897,11 @@ class Session {
   /** Change history (CW2) is on and /history is registered in this instance: the
    *  history folder is blocked and calls are recorded. False runs no history code. */
   historyOn = false;
+  /** Dev safety net: the undo scripts (one per call) the person approved in
+   *  /history restore and coop was asked to run; each live write whose text
+   *  matches one is recorded as the undo of that change. One undo at a time, for
+   *  a quarter of an hour or until every script has run. */
+  pendingLiveRestore: { of: string; keys: string[]; until: number } | null = null;
   readonly liveReadDeps: LiveReadResolverDeps;
   constructor(readonly pi: ExtensionAPI) {
     this.liveReadDeps = {
@@ -3805,6 +3915,7 @@ class Session {
     this.liveReadGrant = null;
     this.editApprovals.clear();
     this.modelingProduction = false;
+    this.pendingLiveRestore = null;
   }
   exec = (bin: string, args: string[], opts?: any) => this.pi.exec(bin, args, opts);
   governance(ctx: ExtensionContext): SessionGovernance { return ensureSessionGovernance(ctx.cwd); }
@@ -3842,7 +3953,7 @@ class Session {
       const contract = this.governance(ctx).sqlContract;
       const managed = managedSqlEnvironment(this.liveReadDeps);
       const liveTarget = Boolean(contract?.configured) || managed === "dev" || managed === "test";
-      return editGateDecision(ctx.cwd, isAbsolute(path) ? path : resolve(ctx.cwd, path), content, { liveTarget });
+      return editGateDecision(ctx.cwd, resolve(ctx.cwd, expandHomePath(path)), content, { liveTarget });
     } catch {
       return { action: "allow" };
     }
@@ -3854,7 +3965,7 @@ class Session {
     const key = spec.sessionKey || null;
     if (key && this.editApprovals.has(key)) {
       audit({ cwd: ctx.cwd, kind, tool, decision: "allowed", label, detail: spec.heldDetail ?? "session-approval" });
-      this.noteApproval("session-grant", label);
+      this.noteApproval("session-grant");
       return null;
     }
     if (UI_HEADLESS(ctx)) {
@@ -3864,15 +3975,13 @@ class Session {
     const choice = await askEditApproval(ctx, spec.title || "coop guardrails", spec.question, key);
     if (choice === "session" && key) this.editApprovals.add(key);
     audit({ cwd: ctx.cwd, kind, tool, decision: choice === "declined" ? "declined" : "allowed", label, detail: choice === "session" ? spec.grantedDetail ?? "session-approval-granted" : spec.detail });
-    if (choice !== "declined") this.noteApproval(choice === "session" ? "session-grant" : "asked-once", label);
+    if (choice !== "declined") this.noteApproval(choice === "session" ? "session-grant" : "asked-once");
     return choice === "declined" ? block(spec.declined) : null;
   }
-  /** The approval a history line names; the label is the audit's own (never command text). */
-  callLabel = "";
-  noteApproval(approval: HistoryApproval, label: string): void {
+  /** The approval a history line names. */
+  noteApproval(approval: HistoryApproval): void {
     if (this.callApproval === "production-desk") return;
     this.callApproval = approval;
-    if (!this.callLabel) this.callLabel = String(label || "");
   }
 }
 
@@ -3971,7 +4080,10 @@ const fileRule: Rule = {
   id: "files",
   applies: isFileTool,
   check: async ({ event, ctx, tool }, session) => {
-    const path = String(event?.input?.path ?? "");
+    // Pi's read, edit and write drop one leading `@` before they resolve the path
+    // (resolveToCwd, stripAtPrefix), so `@.env` opens `.env`. Every check below
+    // judges the file Pi opens, never the spelling.
+    const path = String(event?.input?.path ?? "").replace(/^@/, "");
     const writes = tool === "edit" || tool === "write";
     // G1: the production unlock is a person's grant; a session never writes it.
     // #371: through any link, junction or hard link too, and no confirmation overrides it.
@@ -4653,16 +4765,19 @@ async function enforce(call: Call, session: Session): Promise<Decision> {
 
 // --- Change history (FEATURES-DESIGN CW2) ---------------------------------------
 // After the fact and off the critical path. At tool_call (once the call is
-// allowed) the path rules come first (no read at all for a .env, a data extract,
-// live/, backups/, drafts/); otherwise the file's bytes are read ONCE and held by
-// toolCallId. At tool_result the bytes after are read at once, the same way, so a
-// second edit cannot slip in between; only then does the slow work (git
-// check-ignore, blobs, the line) run, after the result has gone back. A lock is
-// never waited for on the tool path: the content is "unreadable" and not kept.
-// A failure to record is an audit row (and one notice per session); it never
-// fails or delays the call. Calls the guardrails asked about that are not file
-// edits (a live write, a shell command) get a record-only line with the audit's
-// own label.
+// allowed) a write or edit is judged by its real path against the scope
+// (history.paths: by default SQL and TMDL files, *.Report and *.SemanticModel
+// folders and the daily log; an edit outside it is skipped here with no row, no
+// blob and no notice, except that a .gitignore drops the cached git-ignore
+// answers once written), then the path rules come first (no read at all for a .env,
+// a data extract, live/, backups/, drafts/); otherwise the file's bytes are read
+// ONCE and held by toolCallId. At tool_result the bytes after are read at once,
+// the same way, so a second edit cannot slip in between; only then does the slow
+// work (git check-ignore, blobs, the line) run, after the result has gone back. A
+// lock is never waited for on the tool path: the content is "unreadable" and not
+// kept. A failure to record is an audit row (and one notice per session); it
+// never fails or delays the call. A live SQL write gets its own row whatever the
+// scope; no other call (a shell command, an MCP call, a read) is recorded.
 const HISTORY_PENDING_MAX = 64;
 const HISTORY_WRITES = new Set<Promise<void>>();
 /** Resolves once every recording started so far has finished (tests; /history restore; shutdown). */
@@ -4672,6 +4787,8 @@ export function historySettled(): Promise<unknown> {
 const HISTORY_RESTART = "Change history is on, but this coop started with it off, so /history is not here and nothing is recorded: restart coop to use Change history.";
 class HistoryRecorder {
   on = false;
+  /** Which file edits are recorded (history.paths), read with the switch: default, all, or a list of globs. */
+  scope: any = DEFAULT_SCOPE;
   readonly pending = new Map<string, any>();
   readonly writes = HISTORY_WRITES;
   /** /history was registered when this instance loaded (the switch was on then). */
@@ -4686,6 +4803,8 @@ class HistoryRecorder {
     const sw = this.switchOn();
     this.on = sw && this.registered;
     this.session.historyOn = this.on;
+    // Only while on: with the feature off no history code runs at all (B6).
+    if (this.on) { try { this.scope = configuredHistoryScope(); } catch { this.scope = DEFAULT_SCOPE; } }
   }
   sessionStart(ctx: ExtensionContext): void {
     this.readSwitch();
@@ -4696,6 +4815,8 @@ class HistoryRecorder {
     if (!this.on && !this.registered && this.switchOn()) notifyQuiet(ctx, HISTORY_RESTART, "info");
     if (!this.on) return;
     clearGitIgnoredCache();
+    // history.paths with a pattern coop cannot read: the default is recorded, said once here.
+    if (this.scope.invalid) notifyQuiet(ctx, invalidScopeText(this.scope), "warning");
     // The 1 GB cap, oldest month folders first (never this month); asynchronous,
     // so it never holds up the start.
     // Live SQL rows first: whole day folders past their own retention.
@@ -4709,7 +4830,11 @@ class HistoryRecorder {
       .finally(() => { this.writes.delete(job); });
     this.writes.add(job);
   }
-  call(event: any, ctx: ExtensionContext): void {
+  /** Once the call is allowed and before it runs. Asynchronous only for a dev/test
+   *  live write that defines objects: their before-definitions are read first
+   *  (bounded, fail open; a stopped turn ends the read at once); every other call
+   *  is noted without waiting. */
+  async call(event: any, ctx: ExtensionContext, signal?: AbortSignal): Promise<void> {
     try {
       const id = String(event?.toolCallId || "");
       const tool = String(event?.toolName || "");
@@ -4720,15 +4845,43 @@ class HistoryRecorder {
         if (!path) return;
         const file = resolve(ctx.cwd || ".", path === "~" || /^~[/\\]/.test(path) ? join(coopHomeDir(), path.slice(1)) : path);
         const prep = prepareFile(file, { isSecretPath });
+        // The real path decides (a link or `..` cannot move a file into or out of
+        // the scope); outside it nothing is read, held or written. A .gitignore is
+        // the one exception: once written it changes what git ignores, so the
+        // cached answers are dropped at its result (still no row, no blob). The real
+        // name decides: git itself does not read a .gitignore that is a link (2.32+).
+        if (!inHistoryScope(scopeTarget(prep.full, prep.repoRoot), this.scope)) {
+          if (basename(prep.full).toLowerCase() === ".gitignore") this.pending.set(id, { kind: "gitignore" });
+          return;
+        }
         this.pending.set(id, { kind: "file", file, prep, tool, approval: this.session.callApproval, before: prep.excluded ? null : readNow(prep.full) });
         return;
       }
-      // A live SQL write: its own row, prompted or not (and not also a label-only row).
+      // A live SQL write: its own row, prompted or not, whatever the file scope.
+      // No other call (a shell command, an MCP call) is recorded.
       const live = liveSqlWriteRecord(event, this.session.liveReadDeps, this.session.governance(ctx).sqlContract);
       if (live) {
-        this.pending.set(id, { kind: "live-sql", ...live, approval: this.session.callApproval, cwd: ctx.cwd });
-      } else if (this.session.callApproval !== "none-needed") {
-        this.pending.set(id, { kind: "call", tool, approval: this.session.callApproval, label: this.session.callLabel || tool, cwd: ctx.cwd });
+        const { defines, ...record } = live;
+        const item: any = { kind: "live-sql", ...record, approval: this.session.callApproval, cwd: ctx.cwd };
+        // Dev safety net: the before-definitions, read now, within the budget. A
+        // read that fails or times out leaves the reason; the write goes ahead.
+        if ((live.environment === "dev" || live.environment === "test") && defines.objects.length) {
+          const got = await captureDefinitions({ cwd: ctx.cwd, objects: defines.objects, environment: live.environment, target: live.target, timeoutMs: captureBudgetMs(), signal });
+          if (got.ok) {
+            item.definitions = got.definitions.map((d) => ({ name: d.name, kind: d.kind, before: d.exists === false ? "absent" : d.definition, after: null, note: d.note }));
+            if (defines.more) item.capture = `${defines.more} object(s) past the cap of ${MAX_CAPTURE_OBJECTS} not captured`;
+          } else item.capture = got.reason;
+        }
+        // A turn stopped during that read: the call is blocked, so nothing runs and
+        // nothing is pending, and an approved undo script keeps its key for the next try.
+        if (signal?.aborted) return;
+        // The undo script the person approved, now being run: its row says so.
+        const pending = this.session.pendingLiveRestore;
+        if (pending && Date.now() < pending.until) {
+          const at = pending.keys.indexOf(scriptKey(live.sql));
+          if (at >= 0) { item.restoreOf = pending.of; pending.keys.splice(at, 1); if (!pending.keys.length) this.session.pendingLiveRestore = null; }
+        }
+        this.pending.set(id, item);
       }
     } catch (error) { this.failed(ctx, error); }
   }
@@ -4737,6 +4890,7 @@ class HistoryRecorder {
     const item = id ? this.pending.get(id) : undefined;
     if (!item) return;
     this.pending.delete(id);
+    if (item.kind === "gitignore") { clearGitIgnoredCache(); return; }
     let sessionId = "";
     try { sessionId = String(ctx?.sessionManager?.getSessionId?.() || ""); } catch { sessionId = ""; }
     const isError = event?.isError === true;
@@ -4748,8 +4902,21 @@ class HistoryRecorder {
     const job: Promise<void> = new Promise<void>((done) => setImmediate(done))
       .then(async () => {
         if (item.kind === "file") await recordFileChange({ ...item, after, toolCallId: id, session: sessionId, isError, isSecretPath });
-        else if (item.kind === "live-sql") await recordLiveSql({ ...item, toolCallId: id, session: sessionId, isError });
-        else await recordCallOnly({ cwd: item.cwd, tool: item.tool, toolCallId: id, session: sessionId, approval: item.approval, label: item.label, isError });
+        else if (item.kind === "live-sql") {
+          // The after-definitions, off the critical path (a write that failed changed nothing).
+          if (Array.isArray(item.definitions) && !isError) {
+            const got = await captureDefinitions({ cwd: item.cwd, objects: item.definitions.map((d: any) => ({ name: d.name, kind: d.kind })), environment: item.environment, target: item.target, timeoutMs: captureBudgetMs() });
+            if (got.ok) {
+              for (const d of item.definitions) {
+                const now = got.definitions.find((x) => plainName(x.name) === plainName(d.name));
+                if (now) d.after = now.exists === false ? "absent" : now.definition;
+              }
+            }
+          }
+          const entry = await recordLiveSql({ ...item, toolCallId: id, session: sessionId, isError });
+          // The nudge: once per dev/test write that ran, to the person only.
+          if (!isError && (entry.environment === "dev" || entry.environment === "test")) notifyQuiet(ctx, liveWriteNudge(entry), "info");
+        }
       })
       .catch((error) => this.failed(ctx, error))
       .finally(() => { this.writes.delete(job); });
@@ -4791,15 +4958,87 @@ function historyStores(cwd: string, repoArg: string): { stores: Array<{ repoRoot
   return { stores: [{ ...storeFor(dir), rel: repoArg }] };
 }
 
+/**
+ * Dev safety net: undo one live change's definitions. The objects are read as they
+ * are now (bounded, read-only; a failure is said, not fatal), the undo script is
+ * built from the saved before-definitions (lib/live-definitions.mjs), the card
+ * shows the diff, what changed again since and the MANUAL steps, and only after
+ * the person approves is coop asked to run the script through the Warehouse SQL
+ * tool, where the guardrails judge it like any write (a DROP asks again). The
+ * write it makes is recorded as the undo of this change. Row data is never touched.
+ */
+async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: ExtensionContext, store: string, entry: any, say: (message: string, level?: "info" | "warning") => void): Promise<void> {
+  const refusal = (why: string) => { say(`Change history: ${why}.`, "warning"); };
+  const why = notRestorable(entry);
+  if (why) return refusal(why);
+  if (entry.environment !== "dev" && entry.environment !== "test") return refusal(`change ${entry.id} was on ${entry.environment}; coop undoes dev and test changes only`);
+  // The undo must land where the change did: this coop's one Warehouse write target.
+  const envNow = managedSqlEnvironment(session.liveReadDeps);
+  const itemNow = managedSqlItem(session.liveReadDeps) || "";
+  // The Warehouse the row names ("" when the write's was not named either). A side
+  // not named cannot be matched: the undo is refused unless both are unnamed.
+  const itemThen = entry.target && entry.target !== UNNAMED_LIVE_TARGET ? String(entry.target) : "";
+  if (envNow !== entry.environment || ((itemNow || itemThen) && itemNow !== itemThen)) {
+    const here = envNow ? `${envNow === "production" ? "prod" : envNow}${itemNow ? ` Warehouse ${itemNow}` : " with no named Warehouse"}` : "not set";
+    return refusal(`change ${entry.id} was on the ${entry.environment} Warehouse ${entry.target || "(unnamed)"} and this coop's Warehouse target is ${here}, so the undo would land elsewhere; open coop in the folder whose project file names that target`);
+  }
+  const texts = liveDefinitionTexts(store, entry);
+  if (!texts.length || texts.every((t) => t.before === null)) return refusal(`the saved definitions of change ${entry.id} are gone (removed by the cleanup?)`);
+  const now = await captureDefinitions({ cwd: ctx.cwd, objects: texts.map((t) => ({ name: t.name, kind: t.kind })), environment: entry.environment, target: entry.target, timeoutMs: captureBudgetMs() });
+  const currentOf = (name: string): string | null => {
+    if (!now.ok) return null;
+    const d = now.definitions.find((x) => plainName(x.name) === plainName(name));
+    return !d || d.exists === null ? null : d.exists === false ? "absent" : d.definition;
+  };
+  const plan = undoPlan(texts.map((t) => ({ ...t, current: currentOf(t.name) })));
+  const script = undoScript(plan);
+  const batches = undoBatches(plan);
+  if (!plan.steps.length && !plan.manual.length) { say(`Change history: the objects of change ${entry.id} are already as they were before it; nothing to undo.`); return; }
+  // What coop hands to the model is bounded: a huge definition is put back by hand.
+  if (script.length > MAX_UNDO_SCRIPT_CHARS) return refusal(`the undo script of change ${entry.id} is ${script.length} characters, more than the ${MAX_UNDO_SCRIPT_CHARS} coop hands to the model in one request; put the definitions back by hand (the Changes pane's History view shows the change)`);
+  const lines: string[] = [`Undo live change ${entry.id} (${String(entry.ts).replace("T", " ").slice(0, 16)}, ${entry.class}${entry.objects?.length ? ` ${entry.objects.join(", ")}` : ""}) on the ${entry.environment} Warehouse ${entry.target}.`];
+  if (!now.ok) lines.push(`Coop could not read the objects as they are now (${now.reason}), so it cannot tell whether they changed again since.`);
+  else if (plan.unknown.length) lines.push(`CANNOT TELL IF CHANGED SINCE: ${plan.unknown.join(", ")}: the state now, or right after change ${entry.id}, was not read, so the undo may overwrite a later change.`);
+  if (plan.stale.length) lines.push(`CHANGED AGAIN SINCE: ${plan.stale.join(", ")} no longer match how change ${entry.id} left them; the undo overwrites those later changes too.`);
+  if (entry.capture) lines.push(`Not captured: ${entry.capture}; those objects are not in this undo.`);
+  if (plan.diff) lines.push(cardDiff(plan.diff));
+  for (const s of plan.skipped) lines.push(`${s.object}: ${s.note}.`);
+  // A MANUAL item the diff does not show comes with its before-definition, so it can be put back by hand.
+  if (plan.manual.length) lines.push("MANUAL (shown, not run):", ...plan.manual.flatMap((m) => [`  ${m.object}: ${m.note}`, ...(m.before && !plan.diffed.includes(m.object) ? [promptBlock(m.before)] : [])]));
+  if (plan.steps.length) lines.push(`The undo script (${plan.steps.length} statement(s)${batches.length > 1 ? `, run as ${batches.length} calls: a module's CREATE OR ALTER runs alone` : ""}${plan.steps.some((s) => s.destructive) ? "; a DROP among them asks again" : ""}):`, promptBlock(script), ...plan.steps.filter((s) => s.note).map((s) => `  ${s.object}: ${s.note}`));
+  lines.push(plan.steps.length
+    ? `Coop runs ${batches.length > 1 ? "them" : "it"} through the Warehouse SQL tool with the usual approvals. Definitions only: row data is never restored. Undo it?`
+    : "Every step is manual, so nothing would run. Close this to keep the before-definitions shown above.");
+  // Later changes the undo would overwrite, known (stale) or possible (unknown): the title says so.
+  const later = plan.stale.length > 0 || plan.unknown.length > 0;
+  const refused = await session.ask(ctx, {
+    kind: "change-history", tool: "history", label: `undo live change ${entry.id}`, detail: `${entry.id}:undo${plan.stale.length ? ":stale" : plan.unknown.length ? ":unknown" : ""}${plan.steps.length ? "" : ":manual-only"}`,
+    title: later ? "coop change history: undo over later changes?" : "coop change history: undo a live change",
+    question: lines.join("\n"),
+    headless: "coop change history: an undo needs your approval, which is unavailable in headless mode.",
+    declined: `coop change history: change ${entry.id} left as it is (you declined).`,
+  });
+  if (refused) { say(refused.reason); return; }
+  if (!plan.steps.length) { say(`Change history: change ${entry.id} has manual steps only; nothing was sent.`); return; }
+  // From here the script is an ordinary write request: the guardrails decide it.
+  session.pendingLiveRestore = { of: entry.id, keys: batches.map(scriptKey), until: Date.now() + 15 * 60_000 };
+  try { (pi as any).sendUserMessage(undoRequestText(entry, batches, plan.manual.length)); } catch (error) {
+    session.pendingLiveRestore = null;
+    return refusal(`could not hand the undo of change ${entry.id} to coop (${String((error as any)?.message || error).slice(0, 120)}); nothing ran`);
+  }
+  say(`Change history: asked coop to run the undo of change ${entry.id} through the Warehouse SQL tool (${batches.length > 1 ? `${batches.length} calls, in order; ` : ""}the usual approvals apply); ${batches.length > 1 ? "their rows" : "its row"} will read "undo of ${entry.id}".${plan.manual.length ? ` ${plan.manual.length} manual step(s) are not in it.` : ""}`);
+}
+
 /** /history (the person's, never the model's): the last 20 changes, and
  *  /history restore <id>, which always asks, backs the file up first and records
- *  its own line (restore-approved). A file's history lives in its own
+ *  its own line (restore-approved); for a live dev/test change with saved
+ *  before-definitions it is the undo above. A file's history lives in its own
  *  repository's store; both take a repository folder (`/history list <repo>`,
  *  `/history restore <id> <repo>`), and without one they cover the session's
  *  repository and every repository directly inside its folder. */
 function registerHistoryCommand(pi: ExtensionAPI, session: Session, history: HistoryRecorder): void {
   pi.registerCommand("history", {
-    description: "Change history: coop's last 20 edits here (/history list [repo]; /history restore <id> [repo] puts a file back, with approval and a backup)",
+    description: "Change history: coop's last 20 recorded edits here (SQL, TMDL, Power BI definition and daily log files by default, plus live SQL writes; /history list [repo]; /history restore <id> [repo] puts a file back, or undoes a dev live change's definitions, with approval)",
     handler: async (args: any, ctx: ExtensionContext) => {
       const words = (Array.isArray(args) ? args.join(" ") : String(args || "")).trim().split(/\s+/).filter(Boolean);
       const say = (message: string, level: "info" | "warning" = "info") => notifyQuiet(ctx, message, level);
@@ -4812,7 +5051,8 @@ function registerHistoryCommand(pi: ExtensionAPI, session: Session, history: His
           .sort((x: any, y: any) => String(y.ts).localeCompare(String(x.ts))).slice(0, 20);
         const where = stores.length === 1 ? stores[0].repoRoot : `${stores[0]?.repoRoot ?? ctx.cwd} and ${stores.length - 1} repositor${stores.length === 2 ? "y" : "ies"} inside it`;
         const live = entries.some((e: any) => e.kind === "live-sql") ? [liveRetentionText(configuredLiveRetentionDays())] : [];
-        say([`Change history for ${where} (newest first; /history restore <id> puts a file back):`, ...historyLines(entries), ...live].join("\n"));
+        const recorded = `Recorded: ${scopeText(history.scope)}, and every live SQL write (a dev or test one with saved definitions can be undone: /history restore <id>).`;
+        say([`Change history for ${where} (newest first; /history restore <id> puts a file back, or undoes a live change's definitions):`, ...historyLines(entries), recorded, ...live].join("\n"));
         return;
       }
       if (words[0] !== "restore" || words.length < 2) { say("Usage: /history [list [repo]] | /history restore <id> [repo]", "warning"); return; }
@@ -4824,7 +5064,10 @@ function registerHistoryCommand(pi: ExtensionAPI, session: Session, history: His
       if (!found.length) return refusal(`no change ${words[1]} in this repository's history (/history lists them)`);
       if (found.length > 1) return refusal(`change ${words[1]} is in more than one repository's history; name it: /history restore ${words[1]} <repo folder>`);
       const { repoRoot, store, entry } = found[0];
-      // A live SQL row (or any row that is not a file edit) is refused before its target is read as a path.
+      // A live SQL row with saved before-definitions is undone through the governed
+      // Warehouse SQL path; any other row that is not a file edit is refused before
+      // its target is read as a path.
+      if (entry.kind === "live-sql") return undoLiveChange(pi, session, ctx, store, entry, say);
       if (entry.kind !== "file") return refusal(notRestorable(entry));
       const file = realPath(resolve(repoRoot, String(entry.target || "")));
       const rel = relative(repoRoot, file);
@@ -4943,10 +5186,13 @@ export default function coopGuardrails(pi: ExtensionAPI) {
       const ctx = withDialogSignal(arrivedCtx, signal);
       const event = withToolOrigin(rawEvent);
       session.callApproval = "none-needed";
-      session.callLabel = "";
       const decision = await enforce({ event, ctx, tool: String(event?.toolName ?? ""), command: "" }, session);
       if (decision.action === "block") return { block: true, reason: decision.reason };
-      if (history.on) history.call(event, ctx);
+      // The decision above is final; this only records (and, for a dev/test live
+      // write, reads the before-definitions first, bounded and fail open). A turn
+      // stopped during that read blocks the call as one stopped before the check.
+      if (history.on) await history.call(event, ctx, signal);
+      if (signal?.aborted) return { block: true, reason: CALL_CANCELLED };
       return undefined;
     } catch {
       // An approval/policy failure is not permission. Never forward exception text:
