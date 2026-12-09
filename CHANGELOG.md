@@ -38,6 +38,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   closes before the commit, a background `cd ... &`, and a `cd` in another
   pipeline stage do not move the commit. When that directory cannot be
   determined, the commit asks and is blocked headlessly.
+- **A stale first dependent no longer hides every column lineage.** `sql_impact` treated any "invalid object" error on the first dependent as `sys.dm_sql_referenced_entities` being missing, so a view over a dropped table (SQL Server Msg 208) marked column lineage unavailable for every dependent. That error now marks only the dependent that failed as `columns: "not readable"`. The column section is unavailable only when the error names `sys.dm_sql_referenced_entities` itself.
 
 ## [0.47.0] — 2026-12-08
 
