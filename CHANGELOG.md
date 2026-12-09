@@ -7,16 +7,32 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ### Fixed
 - The never-commit-source gate no longer trusts a fixed list of staging verbs.
-  Any git command before a commit, other than a known read (`status`, `diff`,
-  `log`, and the rest), can change the index. `git update-index`,
-  `git apply --cached`, `git reset <ref> -- <path>`, `git read-tree`, and the
-  same class of verb can no longer stage source and commit it in one shell
-  call. Source the work tree already shows is blocked. When the resulting
+  Any git command before a commit, other than a pure read with no
+  command-running or config-changing option, can change the index.
+  `git update-index`, `git apply --cached`, `git reset <ref> -- <path>`,
+  `git read-tree`, `for-each-repo`, `difftool`, and the same class of verb
+  can no longer stage source and commit it in one shell call. `fetch`,
+  `ls-remote`, `push` and `archive` are reads only without `--upload-pack`,
+  `--receive-pack` or `--exec`. `git apply --check` does not apply when
+  `--apply` is also present. A global `-c`, `--config-env` or `--exec-path`
+  is not a read, and `git config` is a read only with a `--get` / `--list`
+  action. When a verb may change the index and the work tree already shows
+  source, the commit is blocked because the index may change; the reason
+  does not name a file the commit might not include. When the resulting
   index cannot be listed, the commit asks and is blocked headlessly.
-- A merge `git pull` (including a bare `git pull` and `--no-rebase`) asks
-  before it runs, because the incoming commits are not fetched yet. Staged
-  source on that pull is still blocked. `git pull --rebase` and
-  `git pull --ff-only` are unchanged.
+  `git checkout -b`/`-B <name>` and `git switch -c`/`-C <name>` with no
+  pathspec and no start-point do not touch the index.
+- A merge `git pull` (including a bare `git pull`, `--no-rebase`, and a pull
+  whose last flag is a merge: `--ff-only --no-ff`, `--rebase --no-rebase`)
+  asks before it runs, because the incoming commits are not fetched yet.
+  Git uses the last `--ff` / `--no-ff` / `--ff-only` and the last
+  `--rebase` / `--no-rebase` / `-r`. Staged source on that pull is still
+  blocked. `git pull --rebase` and `git pull --ff-only` are not gated when
+  that is the last flag of its family and the command does not also pass
+  `-c` or `--upload-pack`.
+- A `-c` on a commit, a `git config` write, and an unknown subcommand (it
+  may be an alias defined earlier in the same command) ask, and are blocked
+  headlessly. Staged source on that command is still blocked.
 - The commit gate follows the directory the commit will actually run in.
   `popd` undoes the matching `pushd`. A `cd` inside a `(...)` group that
   closes before the commit, a background `cd ... &`, and a `cd` in another
