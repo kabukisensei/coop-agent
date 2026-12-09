@@ -40,6 +40,7 @@ let gitAliases = {};      // `git config --get alias.<name>` answers (#3); missi
 let gitFails = false;     // every git call fails (not a repository): the commit check cannot determine (#2)
 let gitTopLevel = "";     // `git rev-parse --show-toplevel` output (#6); "" keeps the -C dir
 let refFiles = null;      // `git diff --name-only --no-renames <ref>^ <ref>` / `HEAD...<ref>` (what merge/cherry-pick/revert bring in); null → git fails
+let stagedByDir = null;   // per `-C` dir staged listing; null → `staged` for every repo (#670)
 const execLog = [];       // every pi.exec call: { bin, args }
 const handlers = {};
 const cmds = {};
@@ -63,7 +64,15 @@ const pi = {
     if (bin === "git" && a.includes("rev-parse --show-toplevel")) return { stdout: gitTopLevel ? `${gitTopLevel}\n` : "", code: 0, stderr: "" };
     // NB: cached diff args ("diff --cached --name-only") contain BOTH substrings, so
     // check --cached first.
-    if (bin === "git" && a.includes("diff --cached")) return { stdout: staged, code: 0, stderr: "" };
+    if (bin === "git" && a.includes("diff --cached")) {
+      if (stagedByDir) {
+        const i = args.indexOf("-C");
+        const dir = i >= 0 ? String(args[i + 1]) : "";
+        const body = Object.prototype.hasOwnProperty.call(stagedByDir, dir) ? stagedByDir[dir] : (stagedByDir["*"] ?? "");
+        return { stdout: body, code: 0, stderr: "" };
+      }
+      return { stdout: staged, code: 0, stderr: "" };
+    }
     if (bin === "git" && a.includes("--no-renames")) return refFiles === null ? { stdout: "", code: 128, stderr: "fatal: bad revision" } : { stdout: refFiles, code: 0, stderr: "" };
     if (bin === "git" && a.includes("diff --name-only")) return { stdout: modified, code: 0, stderr: "" };
     if (bin === "git" && a.includes("ls-files --others")) return { stdout: untracked, code: 0, stderr: "" };
@@ -79,10 +88,11 @@ assert.ok(typeof handleSessionShutdown === "function", "registers a session_shut
 assert.ok(cmds["approvals"], "registers the /approvals command");
 
 const ctx = { cwd: "/tmp/no-such-repo-xyz", hasUI: true, ui: { confirm: async (_title, message) => { confirmCount++; lastConfirm = String(message); return confirmAnswer; }, input: async (title) => { inputCount++; lastInput = String(title); return inputAnswer; }, notify: () => {} } };
-const call = async (command, { stagedFiles = "", modifiedFiles = "", untrackedFiles = "", confirm = false, toolName = "bash" } = {}) => {
+const call = async (command, { stagedFiles = "", modifiedFiles = "", untrackedFiles = "", confirm = false, toolName = "bash", stagedByDir: stagedByDirOpt = null } = {}) => {
   staged = stagedFiles;
   modified = modifiedFiles;
   untracked = untrackedFiles;
+  stagedByDir = stagedByDirOpt;
   confirmAnswer = confirm;
   confirmCount = 0;
   lastConfirm = "";
@@ -159,8 +169,90 @@ await t("compound docs-only staging and commits still work; other repos and dry 
   assert.equal(blocked(await call("cd /work/other && git add src/app.py && git commit -m wip", { modifiedFiles: "src/app.py" })), true, "cd applies to both segments");
   assert.equal(lastRepoDir, "/work/other");
   const plan = cg.precedingStagingPlan("git add -Av src/x docs/y && git commit -m x", "/cwd", parseGitCommands("git add -Av src/x docs/y && git commit -m x")[1]);
-  assert.deepEqual(plan, { everything: true, tracked: false, pathspecs: [], literal: [] });
+  assert.deepEqual(plan, { everything: true, tracked: false, pathspecs: [], literal: [], opaque: false });
   assert.equal(cg.precedingStagingPlan("git commit -m x", "/cwd", parseGitCommand("git commit -m x")), null);
+});
+await t("index-changing git verbs before a commit cannot smuggle source (#669)", async () => {
+  const headless = { cwd: ctx.cwd, hasUI: false };
+  // Empty index, source only in the work tree. Each of these puts that source
+  // into the commit. A known read before the commit does not.
+  const stageThenCommit = [
+    "git update-index --add src/app.py && git commit -m wip",
+    "git update-index --add -- src/app.py && git commit -m wip",
+    "git update-index --cacheinfo 100644,deadbeef,src/app.py && git commit -m wip",
+    "git apply --cached p.diff && git commit -m wip",
+    "git apply --index p.diff && git commit -m wip",
+    "git apply --cached --whitespace=nowarn p.diff && git commit -m wip",
+    "git reset feature -- src/app.py && git commit -m wip",
+    "git reset -q feature -- src/app.py && git commit -m wip",
+    "git reset --mixed feature -- src/app.py && git commit -m wip",
+    "git reset feature src/app.py && git commit -m wip",
+    "git read-tree feature && git commit -m wip",
+    "git read-tree -m HEAD feature && git commit -m wip",
+    "git read-tree --reset feature && git commit -m wip",
+    "git checkout feature -- src/app.py && git commit -m wip",
+    "git restore --source feature --staged src/app.py && git commit -m wip",
+    "git stash push -m wip && git commit -m wip",
+  ];
+  for (const cmd of stageThenCommit) {
+    const r = await call(cmd, { stagedFiles: "", modifiedFiles: "src/app.py", confirm: true });
+    assert.equal(blocked(r), true, cmd);
+    assert.match(r.reason, /never commit source/, cmd);
+    assert.match(r.reason, /src\/app\.py/, cmd);
+    assert.equal(confirmCount, 0, `no prompt can allow ${cmd}`);
+  }
+  // A docs-only index stays allowed when the earlier git command only reads.
+  for (const cmd of ["git status && git commit -m docs", "git diff && git log -1 && git rev-parse HEAD && git commit -m docs", "git branch --list && git commit -m docs", "git fetch origin && git commit -m docs"]) {
+    assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false, cmd);
+    assert.equal(confirmCount, 0, cmd);
+  }
+  // `--check` / `--dry-run` write no index. Another repository's verb is not this commit.
+  assert.equal(blocked(await call("git apply --cached --check p.diff && git commit -m docs", { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false);
+  assert.equal(blocked(await call("git -C /other update-index --add src/app.py && git commit -m docs", { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false);
+  assert.equal(blocked(await call("cd /work/other && git update-index --add src/app.py && git commit -m wip", { modifiedFiles: "src/app.py" })), true);
+  assert.equal(lastRepoDir, "/work/other");
+  // The work tree shows only docs, but the verb can still stage something the
+  // listing cannot see (a patch, a tree). Ask; declining and headless block.
+  for (const cmd of ["git apply --cached p.diff && git commit -m docs", "git read-tree feature && git commit -m docs", "git update-index --add docs/a.md && git commit -m docs"]) {
+    const r = await call(cmd, { stagedFiles: "docs/a.md", modifiedFiles: "docs/a.md", confirm: false });
+    assert.equal(blocked(r), true, cmd);
+    assert.match(lastConfirm, /Can't verify what this commit would include/, cmd);
+    assert.match(lastConfirm, /cannot list/, cmd);
+    assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md", modifiedFiles: "docs/a.md", confirm: true })), false, `approved: ${cmd}`);
+    const h = await handle({ toolName: "bash", input: { command: cmd } }, headless);
+    assert.equal(blocked(h), true, `headless: ${cmd}`);
+  }
+  const opaque = cg.precedingStagingPlan("git update-index --add src/app.py && git commit -m x", "/cwd", parseGitCommands("git update-index --add src/app.py && git commit -m x")[1]);
+  assert.equal(opaque.opaque, true);
+  assert.equal(opaque.everything, true);
+  assert.equal(cg.precedingStagingPlan("git status && git commit -m docs", "/cwd", parseGitCommands("git status && git commit -m docs")[1]), null);
+  // A merge pull brings commits that are not fetched yet: ask. Rebase and
+  // fast-forward-only do not create that merge commit.
+  const asks = async (cmd) => {
+    const r = await call(cmd, { stagedFiles: "", modifiedFiles: "src/app.py", confirm: false });
+    assert.equal(blocked(r), true, cmd);
+    assert.match(lastConfirm, /Can't verify what this commit would include/, cmd);
+    assert.match(lastConfirm, /not fetched yet/, cmd);
+    assert.equal(blocked(await call(cmd, { confirm: true })), false, `approved: ${cmd}`);
+    const h = await handle({ toolName: "bash", input: { command: cmd } }, headless);
+    assert.equal(blocked(h), true, `headless: ${cmd}`);
+    assert.match(h.reason, /unverifiable commit/, cmd);
+  };
+  for (const cmd of ["git pull --no-rebase --no-edit origin feature", "git pull", "git pull origin feature", "git pull --rebase=false origin feature", "git pull --ff origin feature", "git pull --no-ff origin feature"]) await asks(cmd);
+  for (const cmd of ["git pull --rebase origin feature", "git pull -r origin feature", "git pull --reb origin feature", "git pull --ff-only origin feature", "git pull --ff-o origin feature", "git pull --rebase=merges origin feature"]) {
+    assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py", confirm: false })), false, cmd);
+    assert.equal(confirmCount, 0, cmd);
+  }
+  // Staged source is still a hard block on a merge pull; the ask is only for
+  // commits the fetch has not brought in yet.
+  const stagedPull = await call("git pull --no-rebase origin feature", { stagedFiles: "src/app.py", confirm: true });
+  assert.equal(blocked(stagedPull), true);
+  assert.match(stagedPull.reason, /never commit source/);
+  assert.equal(confirmCount, 0);
+  assert.equal(cg.commitLikePlan(parseGitCommand("git pull --no-rebase origin feature")).kind, "unverifiable");
+  assert.equal(cg.commitLikePlan(parseGitCommand("git pull --rebase origin feature")).kind, "none");
+  assert.equal(cg.commitLikePlan(parseGitCommand("git pull --ff-only")).kind, "none");
+  assert.equal(cg.COMMIT_LIKE_SUBCOMMANDS.has("pull"), true);
 });
 await t("detects `git -C <dir> commit` (global options before the subcommand)", async () => {
   assert.equal(blocked(await call("git -C /some/repo commit -m x", { stagedFiles: "src/app.py" })), true);
@@ -184,6 +276,56 @@ await t("a sibling command's -C (`tar -C /tmp && git commit`) is NOT misread as 
   // must run against ctx.cwd — never /tmp.
   assert.equal(blocked(await call("tar -C /tmp -xf x.tar && git commit -am wip", { stagedFiles: "src/app.py" })), true);
   assert.equal(lastRepoDir, ctx.cwd, "git ran against ctx.cwd, not tar's -C /tmp");
+});
+await t("a cd that does not survive to the commit is not the commit's repository (#670)", async () => {
+  const other = "/work/other";
+  const stagedByDirOpt = { [ctx.cwd]: "src/app.py\n", [other]: "docs/a.md\n", "*": "docs/a.md\n" };
+  const opts = { stagedByDir: stagedByDirOpt, confirm: true };
+  // Source is staged in the shell's own repo. The other repo has only docs.
+  // Each of these runs the commit in the shell's repo.
+  for (const cmd of [
+    `pushd ${other} && popd && git commit -m x`,
+    `(cd ${other}; true); git commit -m x`,
+    `(cd ${other}) && git commit -m x`,
+    `cd ${other} & git commit -m x`,
+    `cd ${other} | git commit -m x`,
+  ]) {
+    const r = await call(cmd, opts);
+    assert.equal(blocked(r), true, cmd);
+    assert.match(r.reason, /never commit source/, cmd);
+    assert.match(r.reason, /src\/app\.py/, cmd);
+    assert.equal(lastRepoDir, ctx.cwd, cmd);
+    assert.equal(confirmCount, 0, cmd);
+  }
+  // A cd / pushd that is still in effect checks that repository (docs there pass).
+  assert.equal(blocked(await call(`cd ${other} && git commit -m x`, opts)), false);
+  assert.equal(lastRepoDir, other);
+  assert.equal(blocked(await call(`pushd ${other} && git commit -m x`, opts)), false);
+  assert.equal(lastRepoDir, other);
+  assert.equal(blocked(await call(`(cd ${other} && git commit -m x)`, opts)), false);
+  assert.equal(lastRepoDir, other);
+  assert.equal(blocked(await call(`cd ${other} & cd ${other} && git commit -m x`, opts)), false, "a later cd in the foreground still counts");
+  assert.equal(lastRepoDir, other);
+  assert.equal(blocked(await call(`cd ${other} && (cd /tmp); git commit -m x`, opts)), false, "a closed subshell does not undo the earlier cd");
+  assert.equal(lastRepoDir, other);
+  // popd with nothing under it, and a popd the text cannot model, ask.
+  for (const cmd of ["popd && git commit -m x", "popd +1 && git commit -m x", "pushd +1 && git commit -m x"]) {
+    const r = await call(cmd, { stagedFiles: "", confirm: false });
+    assert.equal(blocked(r), true, cmd);
+    assert.match(lastConfirm, /Can't verify what this commit would include/, cmd);
+    assert.match(lastConfirm, /popd|pushd/, cmd);
+  }
+  assert.equal(gitRepoDir(`pushd ${other} && popd && git commit -m x`, "/cwd"), "/cwd");
+  assert.equal(gitRepoDir(`(cd ${other}; true); git commit -m x`, "/cwd"), "/cwd");
+  assert.equal(gitRepoDir(`cd ${other} & git commit -m x`, "/cwd"), "/cwd");
+  assert.equal(gitRepoDir(`cd ${other} | git commit -m x`, "/cwd"), "/cwd");
+  assert.equal(gitRepoDir(`cd ${other} && git commit -m x`, "/cwd"), other);
+  assert.equal(gitRepoDir(`(cd ${other} && git commit -m x)`, "/cwd"), other);
+  assert.equal(gitRepoDir(`pushd /a && pushd /b && popd && git commit -m x`, "/cwd"), "/a");
+  assert.equal(gitRepoDir(`cd /a && pushd /b && popd && git commit -m x`, "/cwd"), "/a");
+  assert.equal(gitRepoDir(`cd /a && (cd /b) && git commit -m x`, "/cwd"), "/a");
+  assert.match(cg.leadingCd("popd &&").unverifiable, /empty directory stack/);
+  assert.deepEqual(cg.leadingCd(`pushd ${other} && popd &&`), { dir: null, unverifiable: null });
 });
 await t("`cd <dir> && git commit` with an unverifiable target repo confirms (declined → blocked)", async () => {
   // offendingCommitPaths returns null (nothing staged/modified in the mock) AND there is

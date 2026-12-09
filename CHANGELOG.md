@@ -5,6 +5,24 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- The never-commit-source gate no longer trusts a fixed list of staging verbs.
+  Any git command before a commit, other than a known read (`status`, `diff`,
+  `log`, and the rest), can change the index. `git update-index`,
+  `git apply --cached`, `git reset <ref> -- <path>`, `git read-tree`, and the
+  same class of verb can no longer stage source and commit it in one shell
+  call. Source the work tree already shows is blocked. When the resulting
+  index cannot be listed, the commit asks and is blocked headlessly.
+- A merge `git pull` (including a bare `git pull` and `--no-rebase`) asks
+  before it runs, because the incoming commits are not fetched yet. Staged
+  source on that pull is still blocked. `git pull --rebase` and
+  `git pull --ff-only` are unchanged.
+- The commit gate follows the directory the commit will actually run in.
+  `popd` undoes the matching `pushd`. A `cd` inside a `(...)` group that
+  closes before the commit, a background `cd ... &`, and a `cd` in another
+  pipeline stage do not move the commit. When that directory cannot be
+  determined, the commit asks and is blocked headlessly.
+
 ## [0.47.0] — 2026-12-08
 
 ### Added

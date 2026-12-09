@@ -403,11 +403,9 @@ try {
     resetHard();
   });
 
-  await t("fix 3: the round-2 gates that fired outside .coop/rules/ are gone (pull, remote, config, refs, push, a command or -C before a commit)", async () => {
+  await t("fix 3: the round-2 gates that fired outside .coop/rules/ are gone (remote, config, refs, push, a command or -C before a commit)", async () => {
     resetHard();
     for (const cmd of [
-      "git pull",
-      "git pull origin main",
       "git remote set-url origin ../other.git",
       "git remote add upstream ../other.git",
       "git config remote.origin.url ../other.git",
@@ -419,9 +417,22 @@ try {
       'echo "x" >> README.md && git commit -am "readme"',
       "npm test && git commit -m docs",
       "git -C /other add src/app.py && git commit -m docs",
+      // Rebase and fast-forward pulls are not merge commits (#669).
+      "git pull --rebase",
+      "git pull --ff-only origin main",
     ]) await passes(cmd);
+    // A merge pull is the source-commit gate, not a client-rules gate: the
+    // incoming commits are not fetched yet, so it asks (#669).
+    for (const cmd of ["git pull", "git pull origin main", "git pull --no-rebase origin feature"]) {
+      confirms = []; confirmAnswer = false;
+      const r = await bash(cmd);
+      assert.equal(blocked(r), true, cmd);
+      assert.equal(confirms.length, 1, cmd);
+      assert.match(confirms[0], /Can't verify what this commit would include/, cmd);
+      assert.match(confirms[0], /not fetched yet/, cmd);
+    }
     for (const name of ["upstreamRefRewriteLabel", "commitPrecededUnverifiable", "pushDefaultTargets"]) assert.equal(cg[name], undefined, name);
-    assert.equal(cg.COMMIT_LIKE_SUBCOMMANDS.has("pull"), false);
+    assert.equal(cg.COMMIT_LIKE_SUBCOMMANDS.has("pull"), true);
     assert.deepEqual(cg.RULE_ORDER.filter((id) => /client|push/.test(id)), [], "no new rule ids: the rule order is main's");
   });
 
