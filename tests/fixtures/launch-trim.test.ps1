@@ -178,19 +178,36 @@ os.execv(real, argv)
   $env:NO_COLOR = '1'
   $env:npm_config_prefix = $prefix
   $basePath = $saved['PATH']
-  # GitHub-hosted runners ship Azure CLI. The skip is only when az is absent,
-  # so drop every directory that contains az before the no-az launches.
-  $noAz = New-Object System.Collections.Generic.List[string]
-  foreach ($dir in ($basePath -split [regex]::Escape([string]$sep))) {
-    if (-not $dir) { continue }
-    $hasAz = $false
-    foreach ($name in @('az', 'az.cmd', 'az.exe', 'az.bat')) {
-      if (Test-Path -LiteralPath (Join-Path $dir $name)) { $hasAz = $true; break }
+  # GitHub-hosted Windows runners expose az through a WindowsApps execution
+  # alias. Test-Path does not see that reparse point, but Get-Command does,
+  # which is what Test-Have uses. Drop each directory Get-Command still finds.
+  $pathWithoutAz = $basePath
+  $guard = 0
+  while ($guard -lt 20) {
+    $guard++
+    $held = $env:PATH
+    $env:PATH = $pathWithoutAz
+    $azCmd = Get-Command az -ErrorAction SilentlyContinue | Select-Object -First 1
+    $env:PATH = $held
+    if (-not $azCmd -or -not $azCmd.Source) { break }
+    $azDir = Split-Path -Parent ([string]$azCmd.Source)
+    if (-not $azDir) { break }
+    $kept = New-Object System.Collections.Generic.List[string]
+    foreach ($dir in ($pathWithoutAz -split [regex]::Escape([string]$sep))) {
+      if (-not $dir) { continue }
+      $left = $dir.TrimEnd('\', '/')
+      $right = $azDir.TrimEnd('\', '/')
+      try { $left = [System.IO.Path]::GetFullPath($left); $right = [System.IO.Path]::GetFullPath($right) } catch { }
+      if ($left -ieq $right) { continue }
+      $kept.Add($dir)
     }
-    if (-not $hasAz) { $noAz.Add($dir) }
+    $next = $kept -join $sep
+    if ($next -eq $pathWithoutAz) { break }
+    $pathWithoutAz = $next
   }
-  $pathWithoutAz = $noAz -join $sep
   $env:PATH = "$bin$sep$pathWithoutAz"
+  if (Get-Command az -ErrorAction SilentlyContinue) { Ko "az is still resolvable after stripping PATH: $((Get-Command az).Source)" }
+  else { Ok 'az is not resolvable for the no-az launches' }
 
   function Clear-Spawn { if (Test-Path -LiteralPath $env:COOP_TEST_SPAWN_LOG) { Remove-Item -LiteralPath $env:COOP_TEST_SPAWN_LOG -Force } }
   $coop = Join-Path $root 'bin\coop.ps1'
