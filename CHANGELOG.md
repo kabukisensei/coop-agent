@@ -6,6 +6,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **The change-history timing check no longer stops a release on runner noise.**
+  The extended lane's 200-write measurement runs up to three times, each on new
+  files, and passes when one run's p95 overhead is under 10 ms; a write path
+  that really got slower still misses the bar on every run (#668).
 - **The launcher console closes once the coop window is open.** On Windows the
   desktop shortcut's console exits after the window starts, and a failed launch
   still waits for Enter. Signing in to Windows no longer waits 3 seconds after
