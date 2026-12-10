@@ -224,6 +224,41 @@ await t("a variable that makes git run a program makes a commit in the same comm
     assert.equal(confirmCount, 0, `no question: ${cmd}`);
   }
 });
+await t("an earlier git command aimed at this repository by --git-dir, --work-tree or another -C path counts (#676)", async () => {
+  // --git-dir / --work-tree (or a -C the shell expands) on an earlier segment:
+  // which index it changes cannot be read, so the commit asks.
+  const headless = { cwd: ctx.cwd, hasUI: false };
+  for (const cmd of [
+    "git -C /tmp --git-dir=/repo/.git --work-tree=/repo add src/app.py && git commit -m wip",
+    "git -C /tmp --git-dir /repo/.git --work-tree /repo add src/app.py && git commit -m wip",
+    "git -C /tmp --work-tree=/repo add src/app.py; git commit -m wip",
+    "git --git-d=/repo/.git add src/app.py && git commit -m wip",
+    'git -C "$REPO" add src/app.py && git commit -m wip',
+    "GIT_DIR=/repo/.git GIT_WORK_TREE=/repo git -C /tmp add src/app.py && git commit -m wip",
+    "export GIT_WORK_TREE=/repo; git -C /tmp add src/app.py && git commit -m wip",
+  ]) {
+    assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md" })), true, `declined: ${cmd}`);
+    assert.equal(confirmCount, 1, `asks: ${cmd}`);
+    staged = "docs/a.md"; modified = ""; untracked = "";
+    assert.equal(blocked(await handle({ toolName: "bash", input: { command: cmd } }, headless)), true, `headless: ${cmd}`);
+  }
+  // A -C into the commit's own repository (a subfolder, a link to it): git names
+  // the same top level, so that staging counts, as the whole tree.
+  gitTopLevel = "/repo";
+  try {
+    for (const cmd of ["git -C src add app.py && git commit -m wip", "git -C /link/to/repo add src/app.py && git commit -m wip", "git add src/app.py && git -C sub commit -m wip"]) {
+      assert.equal(blocked(await call(cmd, { modifiedFiles: "src/app.py" })), true, cmd);
+      assert.equal(blocked(await call(cmd, { untrackedFiles: "src/app.py" })), true, `untracked: ${cmd}`);
+    }
+    // rm / mv leave the work tree as it is, so their paths are named from the commit's folder.
+    assert.equal(blocked(await call("git -C src rm --cached app.py && git commit -m wip")), true, "rm from a subfolder");
+    assert.equal(blocked(await call("git -C src mv a.py b.py && git commit -m wip")), true, "mv from a subfolder");
+    assert.equal(blocked(await call("git -C docs add a.md && git commit -m docs", { modifiedFiles: "docs/a.md" })), false, "docs in a subfolder");
+    assert.equal(blocked(await call("git -C docs rm old.md && git commit -m docs")), false, "a docs rm from a subfolder");
+  } finally { gitTopLevel = ""; }
+  // Another repository (git names another top level) is still not this commit's.
+  assert.equal(blocked(await call("git -C /other add src/app.py && git commit -m docs", { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false, "another repository");
+});
 await t("detects `git -C <dir> commit` (global options before the subcommand)", async () => {
   assert.equal(blocked(await call("git -C /some/repo commit -m x", { stagedFiles: "src/app.py" })), true);
   assert.equal(lastRepoDir, "/some/repo", "the staged check ran against the -C repo");

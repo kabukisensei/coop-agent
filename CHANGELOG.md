@@ -6,6 +6,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **Staging aimed at the repository from somewhere else now counts for the
+  commit (#676).** `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add
+  src/app.py && git commit` was read as staging in `/tmp` and skipped. An earlier
+  git command that names its repository with `--git-dir`, `--work-tree` or a `-C`
+  the shell expands now makes the commit ask (blocked headless). Staging with a
+  `-C` into the same repository (a subfolder, a link to it) counts as the whole
+  tree, judged by the top level git names.
 - **A commit asks when the same command sets a variable that makes git run a
   program (#675).** `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND`,
   `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_PAGER`, `PAGER`, `EDITOR`, `VISUAL`,

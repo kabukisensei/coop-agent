@@ -1097,6 +1097,11 @@ export function explicitCommitPathspecs(cmd: string, parsed: ParsedGitCommand | 
   return parsed.pathspecs;
 }
 
+/** The staging Git segments (add / stage / rm / mv) before a commit in the same command. */
+function stagingSegmentsBefore(cmd: string, commit: ParsedGitCommand): ParsedGitCommand[] {
+  return parseGitCommands(cmd).filter((seg) => seg.segmentStart < commit.segmentStart && ["add", "stage", "rm", "mv"].includes(seg.subcommand || ""));
+}
+
 /** What the index-changing Git segments BEFORE a commit in the same command put
  *  into the index: `git add` / `git stage` pathspecs (expanded against HEAD and the
  *  untracked files at check time), `git rm` / `git mv` paths (named as given, since
@@ -1104,18 +1109,25 @@ export function explicitCommitPathspecs(cmd: string, parsed: ParsedGitCommand | 
  *  working tree for `add -A`, `add .`, `add -u` and forms whose paths the
  *  guardrail cannot read (`-i`, `-p`, `--pathspec-from-file`). Only segments that
  *  target the commit's repository count (#282: `git add src/x && git commit` used
- *  to pass on an empty index). A dry run stages nothing. */
-export function precedingStagingPlan(cmd: string, cwd: string, commit: ParsedGitCommand): { everything: boolean; tracked: boolean; pathspecs: string[]; literal: string[] } | null {
+ *  to pass on an empty index). A dry run stages nothing. `sameRepoElsewhere` holds
+ *  the segments (by segmentStart) that run in another folder git names as the
+ *  same repository (#676); each counts as the whole tree. */
+export function precedingStagingPlan(cmd: string, cwd: string, commit: ParsedGitCommand, sameRepoElsewhere: ReadonlySet<number> = new Set()): { everything: boolean; tracked: boolean; pathspecs: string[]; literal: string[] } | null {
   const repoDir = gitRepoDir(cmd, cwd, commit);
   const plan = { everything: false, tracked: false, pathspecs: [] as string[], literal: [] as string[] };
   let found = false;
-  for (const seg of parseGitCommands(cmd)) {
-    if (seg.segmentStart >= commit.segmentStart) continue;
-    if (!["add", "stage", "rm", "mv"].includes(seg.subcommand || "")) continue;
-    if (gitRepoDir(cmd, cwd, seg) !== repoDir) continue;
+  for (const seg of stagingSegmentsBefore(cmd, commit)) {
+    const elsewhere = sameRepoElsewhere.has(seg.segmentStart);
+    if (!elsewhere && gitRepoDir(cmd, cwd, seg) !== repoDir) continue;
     if (seg.args.some((a) => a === "-n" || a === "--dry-run" || /^-[A-Za-z]*n[A-Za-z]*$/.test(a))) continue;
     found = true;
-    const paths = [...seg.args.filter((a) => !a.startsWith("-")), ...seg.pathspecs];
+    // #676: staging run from another folder of the same repository names its
+    // paths relative to that folder: count the whole tree, and name rm / mv /
+    // add -f paths from the commit's folder.
+    const prefix = elsewhere ? relative(repoDir, gitRepoDir(cmd, cwd, seg)).replace(/\\/g, "/") : "";
+    const fromCommit = (p: string) => (!prefix || isAbsoluteOrWinAbsolute(p) ? p : `${prefix}/${p}`);
+    if (elsewhere) plan.everything = true;
+    const paths = [...seg.args.filter((a) => !a.startsWith("-")), ...seg.pathspecs].map(fromCommit);
     if (seg.subcommand === "rm" || seg.subcommand === "mv") { plan.literal.push(...paths); continue; }
     const flags = seg.args.filter((a) => a.startsWith("-"));
     const short = (letter: string) => flags.some((a) => /^-[A-Za-z]+$/.test(a) && a.includes(letter));
@@ -1291,6 +1303,11 @@ export function commitTargetUnverifiable(cmd: string, parsed: ParsedGitCommand):
   if (/\bGIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)=/.test(cmd)) return "a GIT_DIR / GIT_WORK_TREE-style variable points git elsewhere";
   const exec = gitExecVariable(cmd);
   if (exec) return `${exec} runs a program the guardrail cannot see, and it can change what this commit includes`;
+  // An earlier git command whose repository the text does not name (#676:
+  // `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add src/x && git commit`)
+  // may change this commit's index.
+  const earlier = parseGitCommands(cmd).find((g) => g.segmentStart < parsed.segmentStart && g.unverifiable);
+  if (earlier) return `an earlier git command: ${earlier.unverifiable}`;
   // An absolute -C wins over any cd; a relative one resolves against the cd target.
   if (parsed.cwdOverride && isAbsoluteOrWinAbsolute(parsed.cwdOverride)) return null;
   return leadingCd(cmd.slice(0, parsed.segmentStart)).unverifiable;
@@ -1426,7 +1443,25 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
   // runs, so the cached diff above is not the index the commit will see. Fold in
   // what that staging will add; when it cannot be established, name the whole
   // tree so the commit is refused rather than guessed (#282).
-  const staging = precedingStagingPlan(cmd, cwd, parsed);
+  // #676: a staging segment that runs in another folder (`git -C src add x`, a
+  // link to the repository) is this commit's when git names the same top level.
+  const topOf = async (dir: string): Promise<string | null> => {
+    let res: { stdout: string; code: number };
+    try { res = await pi.exec("git", ["-C", dir, "rev-parse", "--show-toplevel"], { cwd }); } catch { return null; }
+    if (!res || res.code !== 0) return null;
+    return canonicalRepoPath(String(res.stdout || "").split("\n")[0].trim() || dir);
+  };
+  const sameRepoElsewhere = new Set<number>();
+  let commitTop: string | null | undefined;
+  for (const seg of stagingSegmentsBefore(cmd, parsed)) {
+    const dir = gitRepoDir(cmd, cwd, seg);
+    if (dir === repoDir) continue;
+    if (commitTop === undefined) commitTop = await topOf(repoDir);
+    const segTop = await topOf(dir);
+    if (commitTop === null || segTop === null) return { offending: [], unverifiable: "git could not name the repository an earlier git command stages in", nothing: true };
+    if (segTop === commitTop) sameRepoElsewhere.add(seg.segmentStart);
+  }
+  const staging = precedingStagingPlan(cmd, cwd, parsed, sameRepoElsewhere);
   if (staging) {
     const add = (list: string[] | null, fallback: string) => {
       if (list === null) { files.push(fallback); return; }
