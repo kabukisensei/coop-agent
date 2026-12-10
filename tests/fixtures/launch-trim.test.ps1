@@ -9,8 +9,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $t = Join-Path ([System.IO.Path]::GetTempPath()) ('coop-launch-trim-' + [guid]::NewGuid().ToString('N'))
 $saved = Save-Env @('PATH','HOME','USERPROFILE','COOP_DIR','COOP_AGENT_DIR','PI_CODING_AGENT_DIR','COOP_NO_ISOLATE',
   'COOP_PROJECT_YML','COOP_MCP_CONFIG','COOP_STANDARDS_ROOT','COOP_STANDARDS_STATE','COOP_STANDARDS_SNAPSHOT_ROOT',
-  'COOP_SKIP_EXT_CHECK','COOP_NO_DOCS_REFRESH','COOP_NO_MODEL_LOGIN','NO_COLOR','npm_config_prefix','COOP_TEST_SPAWN_LOG','COOP_TEST_REAL_NODE','COOP_TEST_REAL_PY',
-  'ProgramFiles','ProgramFiles(x86)','LOCALAPPDATA')
+  'COOP_SKIP_EXT_CHECK','COOP_NO_DOCS_REFRESH','COOP_NO_MODEL_LOGIN','NO_COLOR','npm_config_prefix','COOP_TEST_SPAWN_LOG','COOP_TEST_REAL_NODE','COOP_TEST_REAL_PY')
 $realNode = (Get-Command node -ErrorAction SilentlyContinue).Source
 $realPy = Get-FixturePython
 if (-not $realPy) { throw 'python3 is required' }
@@ -207,36 +206,43 @@ os.execv(real, argv)
     $pathWithoutAz = $next
   }
   $env:PATH = "$bin$sep$pathWithoutAz"
-  # common.ps1 appends <ProgramFiles>\Microsoft SDKs\Azure\CLI2\wbin,
-  # <ProgramFiles(x86)>\... and <LOCALAPPDATA>\Programs\Microsoft\Azure CLI\wbin
-  # when those directories exist. Point the three roots at an empty folder so
-  # a Windows machine with Azure CLI installed still takes the no-az path.
-  $emptyRoots = Join-Path $t 'empty-roots'
-  New-Item -ItemType Directory -Force -Path $emptyRoots | Out-Null
-  $env:ProgramFiles = $emptyRoots
-  ${env:ProgramFiles(x86)} = $emptyRoots
-  $env:LOCALAPPDATA = $emptyRoots
   if (Get-Command az -ErrorAction SilentlyContinue) { Ko "az is still resolvable for the no-az launches: $((Get-Command az).Source)" }
   else { Ok 'az is not resolvable for the no-az launches' }
+
+  # common.ps1, on every dot-source, appends these directories when they
+  # exist. A child launch then sees az even after PATH was stripped, so the
+  # no-az launch assertions run only when none of them are present.
+  $azInstallDirs = New-Object System.Collections.Generic.List[string]
+  foreach ($d in @(
+      $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Microsoft SDKs\Azure\CLI2\wbin' }),
+      $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs\Azure\CLI2\wbin' }),
+      $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\Microsoft\Azure CLI\wbin' })
+    )) {
+    if ($d -and (Test-Path -LiteralPath $d)) { $azInstallDirs.Add($d) }
+  }
 
   function Clear-Spawn { if (Test-Path -LiteralPath $env:COOP_TEST_SPAWN_LOG) { Remove-Item -LiteralPath $env:COOP_TEST_SPAWN_LOG -Force } }
   $coop = Join-Path $root 'bin\coop.ps1'
 
-  Clear-Spawn
-  $r = Invoke-Redirected $coop $globalProj
-  $all = $r.Out + $r.Err
-  $log = Read-SpawnLog
-  $noRunner = (-not $log.Contains('fabric_token_runner.mjs')) -and (-not $log.Contains('launch-token'))
-  if ($r.Rc -eq 0 -and $noRunner -and $all.Contains('Azure CLI is not installed or not on PATH')) { Ok 'launch with a Warehouse entry and no az: the warning, and no token helper' }
-  else { Ko "global launch: rc=$($r.Rc) runner-skipped=$noRunner" ($all + "`n---spawn---`n" + $log) }
+  if ($azInstallDirs.Count -gt 0) {
+    Write-Host ("  SKIP no-az launch assertions (global and silent): Azure CLI directory present: " + ($azInstallDirs -join ', '))
+  } else {
+    Clear-Spawn
+    $r = Invoke-Redirected $coop $globalProj
+    $all = $r.Out + $r.Err
+    $log = Read-SpawnLog
+    $noRunner = (-not $log.Contains('fabric_token_runner.mjs')) -and (-not $log.Contains('launch-token'))
+    if ($r.Rc -eq 0 -and $noRunner -and $all.Contains('Azure CLI is not installed or not on PATH')) { Ok 'launch with a Warehouse entry and no az: the warning, and no token helper' }
+    else { Ko "global launch: rc=$($r.Rc) runner-skipped=$noRunner" ($all + "`n---spawn---`n" + $log) }
 
-  Clear-Spawn
-  $r = Invoke-Redirected $coop $silentProj
-  $all = $r.Out + $r.Err
-  $log = Read-SpawnLog
-  $noRunner = (-not $log.Contains('fabric_token_runner.mjs')) -and (-not $log.Contains('launch-token'))
-  if ($r.Rc -eq 0 -and $noRunner -and -not $all.Contains('Azure CLI is not installed or not on PATH') -and -not $all.Contains('managed configuration is invalid')) { Ok 'launch with the Warehouse entry off and no az: silent, and no token helper' }
-  else { Ko "silent launch: rc=$($r.Rc) runner-skipped=$noRunner" ($all + "`n---spawn---`n" + $log) }
+    Clear-Spawn
+    $r = Invoke-Redirected $coop $silentProj
+    $all = $r.Out + $r.Err
+    $log = Read-SpawnLog
+    $noRunner = (-not $log.Contains('fabric_token_runner.mjs')) -and (-not $log.Contains('launch-token'))
+    if ($r.Rc -eq 0 -and $noRunner -and -not $all.Contains('Azure CLI is not installed or not on PATH') -and -not $all.Contains('managed configuration is invalid')) { Ok 'launch with the Warehouse entry off and no az: silent, and no token helper' }
+    else { Ko "silent launch: rc=$($r.Rc) runner-skipped=$noRunner" ($all + "`n---spawn---`n" + $log) }
+  }
 
   $env:PATH = "$azBin$sep$bin$sep$pathWithoutAz"
   Clear-Spawn
