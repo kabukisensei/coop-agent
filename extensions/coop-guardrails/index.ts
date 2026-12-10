@@ -567,6 +567,21 @@ function ensureSessionGovernance(sessionCwd: string): SessionGovernance {
   return sessionGovernance;
 }
 
+/** A path with its links followed through the deepest part that exists, and
+ *  the rest as written (a file or folder not made yet). The guardrails' own
+ *  copy, so the commit gate and the git-internals check never call into the
+ *  change-history module, which must not run when history is off. */
+function nearestRealPath(p: string): string {
+  const full = resolve(p);
+  try { return realpathSync.native(full); } catch { /* missing */ }
+  let rest = basename(full);
+  for (let dir = dirname(full); ; dir = dirname(dir)) {
+    try { return join(realpathSync.native(dir), rest); } catch { /* keep climbing */ }
+    if (dirname(dir) === dir) return full;
+    rest = join(basename(dir), rest);
+  }
+}
+
 function canonicalRepoPath(p: string): string {
   let out = resolve(p);
   try { out = (realpathSync.native || realpathSync)(out); } catch { /* non-existent path stays resolved */ }
@@ -1497,12 +1512,12 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
     if (commitTop === null) return { offending: [], unverifiable: "git could not name the repository this commit targets", nothing: true };
     // A folder git cannot read yet (one the command makes first) is this
     // repository's when it sits inside the commit's top level.
-    const real = canonicalRepoPath(realPath(dir));
+    const real = canonicalRepoPath(nearestRealPath(dir));
     const segTop = await topOf(dir);
     const inside = (() => { const rel = relative(commitTop, real); return !rel.startsWith("..") && !isAbsolute(rel); })();
     if (segTop === null ? !inside : segTop !== commitTop) continue;
     // Both folders as git resolves them, so a link to the repository adds no prefix.
-    sameRepoElsewhere.set(seg.segmentStart, relative(canonicalRepoPath(realPath(repoDir)), real).replace(/\\/g, "/"));
+    sameRepoElsewhere.set(seg.segmentStart, relative(canonicalRepoPath(nearestRealPath(repoDir)), real).replace(/\\/g, "/"));
   }
   const staging = precedingStagingPlan(cmd, cwd, parsed, sameRepoElsewhere);
   if (staging) {
@@ -3813,7 +3828,7 @@ export function shellGitInternalsTarget(cmd: string, cwd: string): string | null
       if (GIT_INTERNAL_PATH.test(t)) return t.length > 120 ? `${t.slice(0, 120)}…` : t;
       if (at === 0 || t.startsWith("-") || /[$`]/.test(t)) continue;
       let full: string;
-      try { full = realPath(resolveDir(t, dir)); } catch { continue; }
+      try { full = nearestRealPath(resolveDir(t, dir)); } catch { continue; }
       const flat = full.replace(/\\/g, "/");
       if (GIT_INTERNAL_PATH.test(flat)) return t;
       if (copies && /(?:^|\/)\.git\/*$/i.test(flat)) return t;
