@@ -1255,6 +1255,33 @@ export function commitHasLeadingCd(cmd: string, parsed: ParsedGitCommand | null 
   return cd.dir !== null || cd.unverifiable !== null;
 }
 
+/** Environment variables that make git, or a program git starts, run a command
+ *  the caller chooses (a diff tool, ssh, an editor, a pager, a password prompt,
+ *  a proxy, git's own helpers) or read configuration (core.hooksPath, aliases)
+ *  this check never sees (#675). They do the same job as `-c`. */
+const GIT_EXEC_VARIABLE = /(?<![A-Za-z0-9_])(GIT_EXTERNAL_DIFF|GIT_SSH_COMMAND|GIT_SSH|GIT_SEQUENCE_EDITOR|GIT_EDITOR|GIT_PAGER|PAGER|EDITOR|VISUAL|GIT_ASKPASS|SSH_ASKPASS|GIT_PROXY_COMMAND|GIT_EXEC_PATH|GIT_CONFIG_(?:COUNT|PARAMETERS|GLOBAL|SYSTEM|KEY_\d+|VALUE_\d+)|GIT_CONFIG)(?![A-Za-z0-9_])/g;
+/** An editor or pager value that runs nothing of the caller's choosing. */
+const EDITOR_RUNS_NOTHING = new Set(["", "cat", "true", ":"]);
+const EDITOR_OR_PAGER = new Set(["GIT_SEQUENCE_EDITOR", "GIT_EDITOR", "GIT_PAGER", "PAGER", "EDITOR", "VISUAL"]);
+
+/** The first variable of GIT_EXEC_VARIABLE a command names, or null. Any mention
+ *  counts (`FOO=x git …`, `export`, `read NAME`, `declare`), in the text as
+ *  written and with quotes and backslashes removed (`GIT_ED''ITOR`). An editor
+ *  or pager set to cat, true, `:` or nothing is not counted. */
+export function gitExecVariable(cmd: string): string | null {
+  for (const view of new Set([cmd, cmd.replace(/["'\\]/g, "")])) {
+    for (const m of view.matchAll(GIT_EXEC_VARIABLE)) {
+      const name = m[1];
+      if (EDITOR_OR_PAGER.has(name)) {
+        const value = /^=((?:[^\s;&|()<>"'\\]|\\.|"[^"]*"|'[^']*')*)(?=$|[\s;&|()<>])/.exec(view.slice((m.index ?? 0) + name.length));
+        if (value && EDITOR_RUNS_NOTHING.has(value[1].replace(/["'\\]/g, ""))) continue;
+      }
+      return name;
+    }
+  }
+  return null;
+}
+
 /** Why the repository a Git invocation targets cannot be resolved from the
  *  command text, or null when it can (#2): git's own `--git-dir`/`--work-tree`
  *  or an expanded `-C`, a `GIT_DIR`/`GIT_WORK_TREE`-style variable anywhere in
@@ -1262,6 +1289,8 @@ export function commitHasLeadingCd(cmd: string, parsed: ParsedGitCommand | null 
 export function commitTargetUnverifiable(cmd: string, parsed: ParsedGitCommand): string | null {
   if (parsed.unverifiable) return parsed.unverifiable;
   if (/\bGIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)=/.test(cmd)) return "a GIT_DIR / GIT_WORK_TREE-style variable points git elsewhere";
+  const exec = gitExecVariable(cmd);
+  if (exec) return `${exec} runs a program the guardrail cannot see, and it can change what this commit includes`;
   // An absolute -C wins over any cd; a relative one resolves against the cd target.
   if (parsed.cwdOverride && isAbsoluteOrWinAbsolute(parsed.cwdOverride)) return null;
   return leadingCd(cmd.slice(0, parsed.segmentStart)).unverifiable;

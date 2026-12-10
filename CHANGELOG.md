@@ -6,6 +6,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **A commit asks when the same command sets a variable that makes git run a
+  program (#675).** `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND`,
+  `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_PAGER`, `PAGER`, `EDITOR`, `VISUAL`,
+  `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_EXEC_PATH` and the
+  `GIT_CONFIG_*` variables could run a command that stages source before the
+  commit, inline or through an earlier `export`. A commit in such a command now
+  asks, and is blocked headless. An editor or pager set to `cat`, `true`, `:` or
+  nothing still passes.
 - **A quoted variable before `git` no longer hides the command from the commit
   gate (#674).** `FOO='a b' git add src/app.py && git commit` read `b'` as the
   command, so source was committed with no question. The guardrails now read a

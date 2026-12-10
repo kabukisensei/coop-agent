@@ -178,6 +178,52 @@ await t("a quoted or escaped env prefix does not hide the git command word (#674
   // An assignment whose quote never closes cannot be read: a segment that names git fails closed.
   assert.equal(blocked(await call("FOO='a b git add src/app.py", { modifiedFiles: "src/app.py" })), true, "unterminated quote");
 });
+await t("a variable that makes git run a program makes a commit in the same command ask (#675)", async () => {
+  const forms = [
+    "GIT_EXTERNAL_DIFF=./x.sh git diff && git commit -m docs",
+    "GIT_SSH_COMMAND=./x.sh git fetch ssh://h/r && git commit -m docs",
+    "GIT_SSH=./x.sh git fetch ssh://h/r && git commit -m docs",
+    "GIT_EDITOR=./x.sh git notes add && git commit -m docs",
+    "export GIT_EDITOR=./x.sh; git tag -a v1 && git commit -m docs",
+    "export GIT_EDITOR='sh x.sh'; git tag -a v1 && git commit -m docs",
+    "GIT_SEQUENCE_EDITOR=./x.sh git status && git commit -m docs",
+    "GIT_PAGER=./x.sh git log && git commit -m docs",
+    "PAGER=./x.sh git log && git commit -m docs",
+    "EDITOR=./x.sh git tag -a v1 && git commit -m docs",
+    "VISUAL=./x.sh git tag -a v1 && git commit -m docs",
+    "GIT_ASKPASS=./x.sh git fetch https://h/r && git commit -m docs",
+    "SSH_ASKPASS=./x.sh git fetch ssh://h/r && git commit -m docs",
+    "GIT_PROXY_COMMAND=./x.sh git fetch git://h/r && git commit -m docs",
+    "GIT_EXEC_PATH=/tmp/x git commit -m docs",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/tmp/h; git commit -m docs",
+    "export GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/tmp/h'\"; git commit -m docs",
+    "export GIT_CONFIG_GLOBAL=/tmp/g; git commit -m docs",
+    "export GIT_CONFIG_SYSTEM=/tmp/g; git commit -m docs",
+    "GIT_EDITOR=./x.sh git commit",
+    // Set without `=` next to the name, or with the name split by quotes.
+    "read GIT_EDITOR <<< ./x.sh; export GIT_EDITOR; git tag -a v1 && git commit -m docs",
+    "export GIT_ED''ITOR=./x.sh; git tag -a v1 && git commit -m docs",
+    "export GIT_EXTERNAL_\\DIFF=./x.sh; git diff && git commit -m docs",
+    // A commit-creating verb asks the same way.
+    "export GIT_EDITOR=./x.sh; git merge feature",
+  ];
+  const headless = { cwd: ctx.cwd, hasUI: false };
+  for (const cmd of forms) {
+    const declined = await call(cmd, { stagedFiles: "docs/a.md", confirm: false });
+    assert.equal(blocked(declined), true, `declined: ${cmd}`);
+    assert.match(lastConfirm, /runs a program/, cmd);
+    staged = "docs/a.md"; modified = ""; untracked = ""; refFiles = "docs/b.md";
+    assert.equal(blocked(await handle({ toolName: "bash", input: { command: cmd } }, headless)), true, `headless: ${cmd}`);
+  }
+  refFiles = null;
+  assert.equal(blocked(await call(forms[0], { stagedFiles: "docs/a.md", confirm: true })), false, "a yes lets it run");
+  // A value that runs nothing (cat, true, :, empty) needs no question, and a command
+  // that commits nothing is not this gate's.
+  for (const cmd of ["GIT_PAGER=cat git log -1 && git commit -m docs", "PAGER= git log && git commit -m docs", "GIT_EDITOR=true git commit -m docs", "GIT_EDITOR=: git commit -m docs", "GIT_PAGER='cat' git log && git commit -m docs", "GIT_EXTERNAL_DIFF=./x.sh git diff"]) {
+    assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md" })), false, cmd);
+    assert.equal(confirmCount, 0, `no question: ${cmd}`);
+  }
+});
 await t("detects `git -C <dir> commit` (global options before the subcommand)", async () => {
   assert.equal(blocked(await call("git -C /some/repo commit -m x", { stagedFiles: "src/app.py" })), true);
   assert.equal(lastRepoDir, "/some/repo", "the staged check ran against the -C repo");
