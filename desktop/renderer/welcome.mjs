@@ -81,6 +81,11 @@ export function setupItem(raw) {
     const login = text.match(/run: (az login --tenant [a-z0-9.-]+ --allow-no-subscriptions)$/i);
     if (login) return { id: "azure", text: "Azure sign-in needs verification.", command: login[1], detail: text };
   }
+  // A tenant id that is neither a GUID nor a domain name skips the sign-in
+  // (lib/common.ps1 Invoke-CoopAzPreflight): the fix is the tenant id, not az login.
+  if (/^Azure tenant id is not a GUID or domain name\b/i.test(text)) {
+    return { id: "azure-tenant", text: "Check the configured Azure tenant ID.", command: "coop onboard --config-only", detail: text };
+  }
   if (/^Azure token check (failed|timed out) for tenant/i.test(text)) {
     if (text.includes("AADSTS90002") && text.includes("fix the tenant id: run coop onboard --config-only")) {
       return { id: "azure-tenant", text: "Check the configured Azure tenant ID.", command: "coop onboard --config-only", detail: text };
