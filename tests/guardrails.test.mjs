@@ -256,7 +256,10 @@ await t("an earlier git command aimed at this repository by --git-dir, --work-tr
     // rm / mv leave the work tree as it is, so their paths are named from the commit's folder.
     assert.equal(blocked(await call("git -C src rm --cached app.py && git commit -m wip")), true, "rm from a subfolder");
     assert.equal(blocked(await call("git -C src mv a.py b.py && git commit -m wip")), true, "mv from a subfolder");
+    execLog.length = 0;
     assert.equal(blocked(await call("git -C docs add a.md && git commit -m docs", { modifiedFiles: "docs/a.md" })), false, "docs in a subfolder");
+    // Its paths are named from the commit's folder, so the listing asks git about docs/a.md alone.
+    assert.ok(execLog.some((e) => e.bin === "git" && e.args.join(" ").endsWith("diff --name-only HEAD -- docs/a.md")), JSON.stringify(execLog.map((e) => e.args.join(" "))));
     assert.equal(blocked(await call("git -C docs rm old.md && git commit -m docs")), false, "a docs rm from a subfolder");
   } finally { gitTopLevel = ""; }
   // A folder git cannot read yet (made earlier in the same command) inside the

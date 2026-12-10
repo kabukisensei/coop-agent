@@ -1115,25 +1115,24 @@ function stagingSegmentsBefore(cmd: string, commit: ParsedGitCommand): ParsedGit
  *  working tree for `add -A`, `add .`, `add -u` and forms whose paths the
  *  guardrail cannot read (`-i`, `-p`, `--pathspec-from-file`). Only segments that
  *  target the commit's repository count (#282: `git add src/x && git commit` used
- *  to pass on an empty index). A dry run stages nothing. `sameRepoElsewhere` holds
- *  the segments (by segmentStart) that run in another folder git names as the
- *  same repository (#676); each counts as the whole tree. */
-export function precedingStagingPlan(cmd: string, cwd: string, commit: ParsedGitCommand, sameRepoElsewhere: ReadonlySet<number> = new Set()): { everything: boolean; tracked: boolean; pathspecs: string[]; literal: string[] } | null {
+ *  to pass on an empty index). A dry run stages nothing. `sameRepoElsewhere` maps
+ *  the segments (by segmentStart) that run in another folder of the same
+ *  repository (#676) to that folder, relative to the commit's folder. */
+export function precedingStagingPlan(cmd: string, cwd: string, commit: ParsedGitCommand, sameRepoElsewhere: ReadonlyMap<number, string> = new Map()): { everything: boolean; tracked: boolean; pathspecs: string[]; literal: string[] } | null {
   const repoDir = gitRepoDir(cmd, cwd, commit);
   const plan = { everything: false, tracked: false, pathspecs: [] as string[], literal: [] as string[] };
   let found = false;
   for (const seg of stagingSegmentsBefore(cmd, commit)) {
-    const elsewhere = sameRepoElsewhere.has(seg.segmentStart);
-    if (!elsewhere && gitRepoDir(cmd, cwd, seg) !== repoDir) continue;
+    const prefix = sameRepoElsewhere.get(seg.segmentStart);
+    if (prefix === undefined && gitRepoDir(cmd, cwd, seg) !== repoDir) continue;
     if (seg.args.some((a) => a === "-n" || a === "--dry-run" || /^-[A-Za-z]*n[A-Za-z]*$/.test(a))) continue;
     found = true;
+    const raw = [...seg.args.filter((a) => !a.startsWith("-")), ...seg.pathspecs];
     // #676: staging run from another folder of the same repository names its
-    // paths relative to that folder: count the whole tree, and name rm / mv /
-    // add -f paths from the commit's folder.
-    const prefix = elsewhere ? relative(repoDir, gitRepoDir(cmd, cwd, seg)).replace(/\\/g, "/") : "";
-    const fromCommit = (p: string) => (!prefix || isAbsoluteOrWinAbsolute(p) ? p : `${prefix}/${p}`);
-    if (elsewhere) plan.everything = true;
-    const paths = [...seg.args.filter((a) => !a.startsWith("-")), ...seg.pathspecs].map(fromCommit);
+    // paths relative to that folder: name them from the commit's folder. A
+    // pathspec with magic (`:/`, `:(top)…`) cannot be moved, so the whole tree counts.
+    if (prefix && raw.some((p) => p.startsWith(":"))) plan.everything = true;
+    const paths = raw.map((p) => (!prefix || isAbsoluteOrWinAbsolute(p) || p.startsWith(":") ? p : `${prefix}/${p}`));
     if (seg.subcommand === "rm" || seg.subcommand === "mv") { plan.literal.push(...paths); continue; }
     const flags = seg.args.filter((a) => a.startsWith("-"));
     const short = (letter: string) => flags.some((a) => /^-[A-Za-z]+$/.test(a) && a.includes(letter));
@@ -1489,7 +1488,7 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
     if (!res || res.code !== 0) return null;
     return canonicalRepoPath(String(res.stdout || "").split("\n")[0].trim() || dir);
   };
-  const sameRepoElsewhere = new Set<number>();
+  const sameRepoElsewhere = new Map<number, string>();
   let commitTop: string | null | undefined;
   for (const seg of stagingSegmentsBefore(cmd, parsed)) {
     const dir = gitRepoDir(cmd, cwd, seg);
@@ -1498,9 +1497,12 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
     if (commitTop === null) return { offending: [], unverifiable: "git could not name the repository this commit targets", nothing: true };
     // A folder git cannot read yet (one the command makes first) is this
     // repository's when it sits inside the commit's top level.
+    const real = canonicalRepoPath(realPath(dir));
     const segTop = await topOf(dir);
-    const inside = (() => { const rel = relative(commitTop, canonicalRepoPath(realPath(dir))); return !rel.startsWith("..") && !isAbsolute(rel); })();
-    if (segTop === null ? inside : segTop === commitTop) sameRepoElsewhere.add(seg.segmentStart);
+    const inside = (() => { const rel = relative(commitTop, real); return !rel.startsWith("..") && !isAbsolute(rel); })();
+    if (segTop === null ? !inside : segTop !== commitTop) continue;
+    // Both folders as git resolves them, so a link to the repository adds no prefix.
+    sameRepoElsewhere.set(seg.segmentStart, relative(canonicalRepoPath(realPath(repoDir)), real).replace(/\\/g, "/"));
   }
   const staging = precedingStagingPlan(cmd, cwd, parsed, sameRepoElsewhere);
   if (staging) {
