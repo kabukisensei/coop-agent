@@ -6,6 +6,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **A malformed Azure tenant ID names its own fix on the desktop set-up card.**
+  When the configured tenant ID is neither a GUID nor a domain name, the card
+  now says "Check the configured Azure tenant ID." with `coop onboard
+  --config-only`, where it said Azure sign-in was missing and offered
+  `az login` (#664).
 - **The launcher console closes once the coop window is open.** On Windows the
   desktop shortcut's console exits after the window starts, and a failed launch
   still waits for Enter. Signing in to Windows no longer waits 3 seconds after
