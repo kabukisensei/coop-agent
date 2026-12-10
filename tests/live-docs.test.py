@@ -79,7 +79,9 @@ elif argv[0] == "snapshot":
         (folder / relative).parent.mkdir(parents=True, exist_ok=True)
         (folder / relative).write_text(text, encoding="utf-8")
     taken_at = os.environ.get("COOP_TEST_TAKEN", "2026-11-24T16:00:00Z")
-    (folder / ".coop-data-doc-snapshot.json").write_text(json.dumps({"taken_at": taken_at, "files": sorted(files)}), encoding="utf-8")
+    # the real manifest records which server and database it read (coop-data-doc's snapshot_is_of)
+    source = data["live_sources"][name]
+    (folder / ".coop-data-doc-snapshot.json").write_text(json.dumps({"taken_at": taken_at, "server": source["server"], "database": source["database"], "files": sorted(files)}), encoding="utf-8")
     print(json.dumps({"command": "snapshot", "sources": [{"source": name, "path": str(folder), "skipped": False,
         "taken_at": taken_at, "counts": {"table": 2, "view": 1}, "written": 3, "removed": 0,
         "unread": [{"schema": "dbo", "name": "v", "type": "view", "why": "x"}], "renamed": [], "dependencies": 1, "dependencies_error": None}]}))
@@ -223,6 +225,39 @@ with tempfile.TemporaryDirectory() as tmp:
     assert out["taken"] == 2, out
     for bad in (-1, True, "7", 1.5):
         assert ld.refresh(cwd=root, config=str(config), max_age_days=bad)["state"] == "input_invalid"
+
+    # A source repointed at another database keeps its folder: that folder's
+    # snapshot is not a read of the database the config names now, so it is due
+    # however new it is (#663), as the Docs pane reads it. Names match trimmed and
+    # in any letter case; a manifest without both names matches nothing.
+    manifest_path = root / "live" / "dev" / ".coop-data-doc-snapshot.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for recorded, due in (
+        ({"database": "OldDW"}, True),
+        ({"server": "contoso-old.database.windows.net"}, True),
+        ({"database": ""}, True),
+        ({"database": None}, True),
+        ({"server": f"  {SQL_HOST.upper()} ", "database": "contosodw"}, False),
+    ):
+        manifest_path.write_text(json.dumps({**manifest, **recorded}), encoding="utf-8")
+        with no_resolving():
+            info = ld.status(cwd=root, config=str(config), now=TAKEN + timedelta(days=2))
+        assert info["sources"][0] == {"name": "dev", "age_days": None if due else 2.0}, (recorded, info)
+        record.unlink(missing_ok=True)
+        with resolving():
+            out = ld.refresh(cwd=root, config=str(config), max_age_days=7, now=TAKEN + timedelta(days=2))
+        states = {row["name"]: row["state"] for row in out["sources"]}
+        assert states == {"dev": "taken" if due else "fresh", "dev_lake": "fresh"}, (recorded, out)
+        assert out["taken"] == (1 if due else 0), (recorded, out)
+        snaps = [c["argv"][1] for c in calls(record) if c["argv"][0] == "snapshot"]
+        assert snaps == (["dev"] if due else []), (recorded, snaps)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    without_names = {key: value for key, value in manifest.items() if key not in ("server", "database")}
+    manifest_path.write_text(json.dumps(without_names), encoding="utf-8")
+    with no_resolving():
+        info = ld.status(cwd=root, config=str(config), now=TAKEN + timedelta(days=2))
+    assert info["sources"][0] == {"name": "dev", "age_days": None}, ("an older manifest without names", info)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     # A live source that is not one of the contract's dev targets (here: the
     # production host, typed into the config by hand) never gets a token.
