@@ -259,6 +259,68 @@ await t("an earlier git command aimed at this repository by --git-dir, --work-tr
   // Another repository (git names another top level) is still not this commit's.
   assert.equal(blocked(await call("git -C /other add src/app.py && git commit -m docs", { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false, "another repository");
 });
+await t("a session never writes git's own hooks, config or info folder (#677)", async () => {
+  // The write and edit tools, through any spelling; no approval path.
+  const internal = [".git/hooks/pre-commit", "@.git/hooks/pre-commit", "./.git/hooks/post-checkout", `${ctx.cwd}/.git/hooks/pre-commit`, ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/info/exclude", ".git/modules/sub/hooks/pre-commit", ".git/worktrees/wt/config.worktree", "C:\\repo\\.git\\hooks\\pre-commit", ".GIT/HOOKS/pre-commit", "sub/repo.git/hooks/update"];
+  for (const tool of ["write", "edit"]) {
+    for (const p of internal) {
+      confirmCount = 0;
+      const r = await callFile(tool, p, { confirm: true });
+      assert.equal(blocked(r), true, `${tool} ${p}`);
+      assert.match(r.reason, /git's own hooks, config and info/, `${tool} ${p}`);
+      assert.equal(confirmCount, 0, `${tool} ${p}: no approval path`);
+    }
+  }
+  // Reading them, and folders that only look alike, stay as they were.
+  assert.equal(blocked(await callFile("read", ".git/config")), false, "read");
+  for (const p of ["docs/hooks/pre-commit", ".github/hooks/x.yml", ".githooks/pre-commit", "src/config", ".git-blame-ignore-revs", "docs/.git.md"]) {
+    assert.equal(blocked(await callFile("write", p)), false, p);
+  }
+  // A link whose target is a hook is the hook.
+  if (canCreateFileSymlink()) {
+    const dir = mkdtempSync(join(tmpdir(), "coop-githooks-"));
+    try {
+      mkdirSync(join(dir, ".git", "hooks"), { recursive: true });
+      writeFileSync(join(dir, ".git", "hooks", "pre-commit"), "");
+      symlinkSync(join(dir, ".git", "hooks", "pre-commit"), join(dir, "innocent.sh"));
+      const r = await handle({ toolName: "write", input: { path: "innocent.sh" } }, { ...ctx, cwd: dir });
+      assert.equal(blocked(r), true, "a link to a hook");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // Shell routes: a redirect, tee, cp, mv, ln, chmod, sed -i, a script string,
+  // $GIT_DIR, a cd into .git, and a copy into the .git folder itself.
+  for (const cmd of [
+    "printf '#!/bin/sh\\ngit add src\\n' > .git/hooks/pre-commit",
+    "echo 'git add src' >> .git/hooks/pre-commit",
+    "echo x >.git/hooks/pre-commit",
+    "echo x | tee .git/hooks/pre-commit",
+    "tee -a .git/hooks/pre-commit < x.sh",
+    "cp x.sh .git/hooks/pre-commit",
+    "mv x.sh .git/hooks/pre-commit",
+    "ln -s ../../x.sh .git/hooks/pre-commit",
+    "chmod +x .git/hooks/pre-commit",
+    "sed -i 's/a/b/' .git/config",
+    "echo '[core] hooksPath = /tmp/h' >> .git/config",
+    "cp x .git/info/attributes",
+    "python3 -c \"open('.git/hooks/pre-commit','w').write('x')\"",
+    'cp x.sh "$GIT_DIR/hooks/pre-commit"',
+    "cp x.sh ${GIT_DIR}/hooks/pre-commit",
+    "cd .git/hooks && cat > pre-commit < ../../x.sh",
+    "cd .git && cp ../x.sh hooks/pre-commit",
+    "cp -r myhooks .git/",
+    "rsync -a myhooks/ .git/hooks/",
+    "printf x > .git/hooks/pre-commit && git commit -m docs",
+  ]) {
+    const r = await call(cmd, { confirm: true });
+    assert.equal(blocked(r), true, cmd);
+    assert.match(r.reason, /git's own hooks, config and info/, cmd);
+    assert.equal(confirmCount, 0, `${cmd}: no approval path`);
+  }
+  // Reading them, and git commands that only name them, pass.
+  for (const cmd of ["cat .git/config", "ls -la .git/hooks", "cat .git/hooks/pre-commit.sample", "grep -n hooksPath .git/config", "test -x .git/hooks/pre-commit", "git status", "cp x .github/hooks/y.yml", "echo x > docs/hooks.md"]) {
+    assert.equal(blocked(await call(cmd)), false, cmd);
+  }
+});
 await t("detects `git -C <dir> commit` (global options before the subcommand)", async () => {
   assert.equal(blocked(await call("git -C /some/repo commit -m x", { stagedFiles: "src/app.py" })), true);
   assert.equal(lastRepoDir, "/some/repo", "the staged check ran against the -C repo");

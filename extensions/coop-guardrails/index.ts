@@ -3729,6 +3729,54 @@ export function writesProdUnlock(p: string, cwd: string): boolean {
   return false;
 }
 
+/** Git's own hooks, config and info folder (#677): a hook runs on a plain
+ *  `git commit` and can stage anything; config and info steer what git runs
+ *  (core.hooksPath, filters, attributes). Matched inside a word as written
+ *  (`.git/hooks/x`, `"$GIT_DIR/hooks/x"`, a script string), with a submodule's
+ *  or a linked worktree's folder too. */
+const GIT_INTERNAL_PATH = /(?:\.git|\$\{?GIT_(?:COMMON_)?DIR\}?)[\\/]+(?:(?:modules|worktrees)[\\/]+[^\\/\s'"]+[\\/]+)*(?:hooks|info|config(?:\.worktree)?)(?![A-Za-z0-9_-])/i;
+const GIT_INTERNAL_BLOCK = "coop guardrails: blocked. git's own hooks, config and info folder (.git/hooks, .git/config, .git/info) run or steer every git command, commits included, so a session never changes them. Ask the user to make this change.";
+/** Programs that copy, move or unpack into a folder they name. */
+const COPY_INTO_PROGRAMS = new Set(["cp", "mv", "rsync", "ln", "install", "tar", "unzip", "cpio", "ditto", "scp", "rclone", "7z", "robocopy", "xcopy", "copy", "move", "copy-item", "move-item"]);
+
+/** Does a file tool's write to `p` land in git's own hooks, config or info
+ *  folder (as written, resolved, or along its links)? */
+export function writesGitInternals(p: string, cwd: string): boolean {
+  if (!p) return false;
+  const views = [p, ...linkChain(p, cwd)];
+  return views.some((v) => GIT_INTERNAL_PATH.test(v.replace(/\\/g, "/")));
+}
+
+/** The first word of a shell command that can change git's own hooks, config
+ *  or info folder (#677), or null: a word that names one in a segment that does
+ *  more than read (a redirect, tee, cp, mv, ln, chmod, sed -i, a script
+ *  string), a relative path that resolves into one after a literal `cd`, or the
+ *  `.git` folder itself as what cp / mv / tar … copy into. */
+export function shellGitInternalsTarget(cmd: string, cwd: string): string | null {
+  let dir = resolve(cwd || ".");
+  for (const { segment } of splitShellSegments(cmd)) {
+    const toks = tokenizeArgs(segment.trim()).map((t) => stripGluedQuotes(t));
+    while (toks.length && /^[({]+$/.test(toks[0])) toks.shift();
+    const first = programName((toks[0] || "").replace(/^[({]+/, ""));
+    if ((first === "cd" || first === "pushd") && toks[1] && !SHELL_EXPANDS_OPERAND.test(toks[1]) && !toks[1].startsWith("-")) { dir = resolveDir(toks[1], dir); continue; }
+    if (segmentOnlyReads(segment)) continue;
+    const word = resolveCommandWord(segment);
+    const copies = !!word && COPY_INTO_PROGRAMS.has(word.name);
+    for (const tok of toks.slice(1)) {
+      const t = tok.replace(/^\d*[<>&|]+/, "");
+      if (!t) continue;
+      if (GIT_INTERNAL_PATH.test(t)) return t.length > 120 ? `${t.slice(0, 120)}…` : t;
+      if (t.startsWith("-") || /[$`]/.test(t)) continue;
+      let full: string;
+      try { full = realPath(resolveDir(t, dir)); } catch { continue; }
+      const flat = full.replace(/\\/g, "/");
+      if (GIT_INTERNAL_PATH.test(flat)) return t;
+      if (copies && /(?:^|\/)\.git\/*$/i.test(flat)) return t;
+    }
+  }
+  return null;
+}
+
 /** First secret-looking path token in a bash command, or null. Mirrors the
  *  read/edit/write secret gate so bash isn't an unguarded exfil path
  *  (`cat .env`, `cp .env /tmp`, `curl -F f=@.env`, `base64 .env`, `>.env`). */
@@ -4169,6 +4217,11 @@ const fileRule: Rule = {
       audit({ cwd: ctx.cwd, kind: "secret-confirm", tool, decision: "blocked", label: "production unlock", detail: "prod-unlock-self" });
       return block(PROD_UNLOCK_SELF_BLOCK);
     }
+    // #677: git's own hooks, config and info folder; no confirmation overrides it.
+    if (writes && path && writesGitInternals(path, ctx.cwd)) {
+      audit({ cwd: ctx.cwd, kind: "danger-confirm", tool, decision: "blocked", label: "git internals", detail: "git-internals" });
+      return block(GIT_INTERNAL_BLOCK);
+    }
     // CW2: the change history is the person's record; while the feature is on, no
     // model read or write reaches it, by any spelling or link. Off runs no history
     // code at all (the tool path is exactly as before the feature).
@@ -4573,6 +4626,12 @@ const gitCommitRule: Rule = {
   id: "git-commit",
   applies: isShell,
   check: async ({ ctx, command }, session) => {
+    // #677: a hook written now runs on the next plain `git commit` and can stage
+    // anything, so a shell change to git's hooks, config or info is blocked.
+    if (shellGitInternalsTarget(command, ctx.cwd)) {
+      audit({ cwd: ctx.cwd, kind: "danger-confirm", tool: "bash", decision: "blocked", label: "git internals", detail: "git-internals" });
+      return block(GIT_INTERNAL_BLOCK);
+    }
     // CW1: a shell write to .coop/rules/ is judged first (it fires only on a
     // command that names a .coop/rules/ path or the approval ledger).
     const rulesWrite = await clientRulesShellCheck(ctx, command, session);

@@ -6,6 +6,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **A session can no longer write git's hooks, config or info folder (part of
+  #677).** A hook written through the write or edit tool, or a shell redirect,
+  `tee`, `cp` or `mv`, ran on the next allowed `git commit` and could stage and
+  commit source. Writes to `.git/hooks/`, `.git/config`, `.git/config.worktree`
+  and `.git/info/` (a submodule's or worktree's too, `$GIT_DIR/hooks`, through
+  links) are blocked with no approval path. Reading them is unchanged. A
+  `core.hooksPath` that points into the work tree is not handled yet.
 - **Staging aimed at the repository from somewhere else now counts for the
   commit (#676).** `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add
   src/app.py && git commit` was read as staging in `/tmp` and skipped. An earlier
