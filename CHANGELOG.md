@@ -6,6 +6,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **A project file indented as a whole reads like one at column zero.** When
+  every line of `.coop/project.yml`, root keys included, is shifted by the
+  same spaces, the Python reader (`lib/_yaml.py`) now keeps the
+  `platform_equivalents` 20-entry cap, recovers after a stray line, and still
+  reads `sql_targets` after a `[]` left above the entries (#660).
 - **The launcher console closes once the coop window is open.** On Windows the
   desktop shortcut's console exits after the window starts, and a failed launch
   still waits for Enter. Signing in to Windows no longer waits 3 seconds after

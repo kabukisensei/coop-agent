@@ -239,6 +239,11 @@ def _load_fallback(text):
         lines.append((len(s) - len(s.lstrip(' ')), s.strip()))
     n = len(lines)
     pos = [0]
+    # The root mapping's column: its first content line's indent, which is 0 in
+    # most files. A file indented as a whole (every line shifted alike) has its
+    # root keys at that column, so the checks below that find a root key, the
+    # optional platform_equivalents key among them, compare with it, not with 0.
+    root = lines[0][0] if lines else 0
     # How many platform_equivalents entries may still be decoded. None outside
     # that key and while one entry is being decoded.
     budget = [None]
@@ -273,9 +278,9 @@ def _load_fallback(text):
                 continue
             key, v = _unquote(kv[0]), kv[1]
             pos[0] += 1
-            if indent == 0 and key == 'platform_equivalents' and v == '':
+            if indent == root and key == 'platform_equivalents' and v == '':
                 d[key] = parse_equivalents()
-            elif indent == 0 and key == 'platform_equivalents' and not _is_block_scalar(v):
+            elif indent == root and key == 'platform_equivalents' and not _is_block_scalar(v):
                 # An inline value is not a list of entries. One that cannot be
                 # decoded is unread; it does not stop the file from loading.
                 try:
@@ -294,14 +299,14 @@ def _load_fallback(text):
                 d[key] = '\n'.join(body)
             else:
                 d[key] = _parse_value(v)
-            if indent == 0 and key == 'platform_equivalents' and v != '':
+            if indent == root and key == 'platform_equivalents' and v != '':
                 # A list body left under a value on the key's line (`[]` kept
                 # above the entries) is passed over, undecoded, up to the next
                 # root key: parse_entries' boundary. Its dashes would otherwise
                 # end this mapping and hide every section after the list.
                 while pos[0] < n:
                     ind2, c2 = lines[pos[0]]
-                    if ind2 == 0 and not _is_seq(c2) and _split_first_colon(c2, escapes=True):
+                    if ind2 <= root and not _is_seq(c2) and _split_first_colon(c2, escapes=True):
                         break
                     pos[0] += 1
         return d
@@ -320,7 +325,7 @@ def _load_fallback(text):
         # under the key (list_indent None: the first dash sets the indent) and a
         # list nested deeper, under a `pairs:` key (list_indent is its dash column).
         # Only this optional list recovers after a misplaced line. A root key
-        # ends the block even when its list uses column-zero dashes; a nested
+        # ends the block even when its list has its dashes at the root column; a nested
         # list also ends at a shallower line or a line at its dash column that is
         # not an entry, so the mapping that holds it reads its next key.
         # Entries are decoded one at a time and only while the allowance lasts: the
@@ -340,7 +345,7 @@ def _load_fallback(text):
             if nested:
                 if indent < item_indent or (indent == item_indent and not dash):
                     break
-            elif not dash and indent == 0 and _split_first_colon(content, escapes=True):
+            elif not dash and indent <= root and _split_first_colon(content, escapes=True):
                 break
             if dash and (item_indent is None or indent == item_indent):
                 item_indent = indent
@@ -356,10 +361,10 @@ def _load_fallback(text):
                     items.append(None)
                 finally:
                     budget[0] = left - 1
-            elif not nested and item_indent is None and not tried and indent > 0:
+            elif not nested and item_indent is None and not tried and indent > root:
                 tried = True
                 try:
-                    fallback = parse_child(0)
+                    fallback = parse_child(root)
                 except Exception:
                     fallback = None
             else:
