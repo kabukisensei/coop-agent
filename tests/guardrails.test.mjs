@@ -204,6 +204,9 @@ await t("a variable that makes git run a program makes a commit in the same comm
     "read GIT_EDITOR <<< ./x.sh; export GIT_EDITOR; git tag -a v1 && git commit -m docs",
     "export GIT_ED''ITOR=./x.sh; git tag -a v1 && git commit -m docs",
     "export GIT_EXTERNAL_\\DIFF=./x.sh; git diff && git commit -m docs",
+    // Quoted text after an assignment, or in a later git command's prefix, still counts.
+    "git commit -m 'x' && GIT_EDITOR='./x.sh' git tag -a v1 && git commit -m docs",
+    "GIT_PAGER='./x.sh' git log && git commit -m 'about PAGER'",
     // A commit-creating verb asks the same way.
     "export GIT_EDITOR=./x.sh; git merge feature",
   ];
@@ -219,7 +222,7 @@ await t("a variable that makes git run a program makes a commit in the same comm
   assert.equal(blocked(await call(forms[0], { stagedFiles: "docs/a.md", confirm: true })), false, "a yes lets it run");
   // A value that runs nothing (cat, true, :, empty) needs no question, and a command
   // that commits nothing is not this gate's.
-  for (const cmd of ["GIT_PAGER=cat git log -1 && git commit -m docs", "PAGER= git log && git commit -m docs", "GIT_EDITOR=true git commit -m docs", "GIT_EDITOR=: git commit -m docs", "GIT_PAGER='cat' git log && git commit -m docs", "GIT_EXTERNAL_DIFF=./x.sh git diff"]) {
+  for (const cmd of ["git commit -F - <<'EOF'\nDocument how EDITOR and GIT_PAGER are used\nEOF", "git commit -m 'Explain PAGER and GIT_EDITOR'", "GIT_PAGER=cat git log -1 && git commit -m docs", "PAGER= git log && git commit -m docs", "GIT_EDITOR=true git commit -m docs", "GIT_EDITOR=: git commit -m docs", "GIT_PAGER='cat' git log && git commit -m docs", "GIT_EXTERNAL_DIFF=./x.sh git diff"]) {
     assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md" })), false, cmd);
     assert.equal(confirmCount, 0, `no question: ${cmd}`);
   }
@@ -320,6 +323,11 @@ await t("a session never writes git's own hooks, config or info folder (#677)", 
     "cp -r myhooks .git/",
     "rsync -a myhooks/ .git/hooks/",
     "printf x > .git/hooks/pre-commit && git commit -m docs",
+    "cat > .git/hooks/pre-commit <<'EOF'\ngit add src\nEOF",
+    "cat <<EOF > .git/hooks/pre-commit\ngit add src\nEOF",
+    // A here-document fed to a program is a script, read as one.
+    "python3 - <<'EOF'\nopen('.git/hooks/pre-commit', 'w').write('x')\nEOF",
+    "cat <<'EOF' | sh\ncp x.sh .git/hooks/pre-commit\nEOF",
   ]) {
     const r = await call(cmd, { confirm: true });
     assert.equal(blocked(r), true, cmd);
@@ -327,7 +335,9 @@ await t("a session never writes git's own hooks, config or info folder (#677)", 
     assert.equal(confirmCount, 0, `${cmd}: no approval path`);
   }
   // Reading them, and git commands that only name them, pass.
-  for (const cmd of ["cat .git/config", "ls -la .git/hooks", "cat .git/hooks/pre-commit.sample", "grep -n hooksPath .git/config", "test -x .git/hooks/pre-commit", "git status", "cp x .github/hooks/y.yml", "echo x > docs/hooks.md"]) {
+  for (const cmd of ["cat .git/config", "ls -la .git/hooks", "cat .git/hooks/pre-commit.sample", "grep -n hooksPath .git/config", "test -x .git/hooks/pre-commit", "git status", "cp x .github/hooks/y.yml", "echo x > docs/hooks.md",
+    // The text of a document written by cat or tee is not a path the command writes.
+    "cat > docs/hooks.md <<'EOF'\nWe don't edit .git/hooks or .git/config by hand.\nEOF", "tee docs/hooks.md <<-EOF\n\tSee .git/hooks/pre-commit.\n\tEOF"]) {
     assert.equal(blocked(await call(cmd)), false, cmd);
   }
 });

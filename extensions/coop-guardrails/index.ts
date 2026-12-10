@@ -748,7 +748,7 @@ const WHOLE_SHELL_WORD = /^(?:\\\s|[^\s"'$]|\$(?!')|"(?:[^"\\]|\\[\s\S])*"|\$'(?
  *  starts, or null when the segment has no command word. Mentioning git as an
  *  ARGUMENT (grep git README.md) never makes a command a Git invocation.
  *  Quote-glued names count: bash executes "git" and "gi"t exactly like git.
- *  `unparsable` marks a word whose quote never closes. */
+ *  `unparsable` marks an assignment whose quote never closes. */
 function resolveCommandWord(segment: string): { name: string; charOffset: number; unparsable?: true } | null {
   // One shell word, as bash splits it: unquoted characters, an escaped blank,
   // "…" (with its escapes), $'…' (with its escapes) and '…', glued in any order.
@@ -776,7 +776,13 @@ function resolveCommandWord(segment: string): { name: string; charOffset: number
       if (wrapper.positional > 0) { wrapper = { ...wrapper, positional: wrapper.positional - 1 }; continue; } // timeout DURATION
       wrapper = null; // wrapper arguments ended — this word is the command
     }
-    if (!WHOLE_SHELL_WORD.test(core)) return { name: "", charOffset, unparsable: true };
+    if (!WHOLE_SHELL_WORD.test(core)) {
+      // An assignment whose quote never closes may hide the command after it
+      // (#674). Any other such word cannot run (bash refuses it), and is often a
+      // here-document line (`Don't …`): read its first blank-separated part.
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(core)) return { name: "", charOffset, unparsable: true };
+      return { name: programName(core.split(/\s/)[0]), charOffset };
+    }
     const bare = core.replace(/['"]/g, "").toLowerCase();
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(core)) continue; // assignment prefix
     if (/^(then|do|else|!)$/.test(bare)) continue; // reserved words
@@ -1267,6 +1273,30 @@ export function commitHasLeadingCd(cmd: string, parsed: ParsedGitCommand | null 
   return cd.dir !== null || cd.unverifiable !== null;
 }
 
+/** The command with the bodies of here-documents fed to cat, tee or git blanked:
+ *  they are text (a file's content, a commit message), and the file they land
+ *  in is named on the operator line, which stays. A body fed to anything else
+ *  (python, sh, node …), or on a line with a pipe, stays as it is. */
+export function blankDataHereDocs(cmd: string): string {
+  const lines = cmd.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const flat = unquotedText(line);
+    const m = /<<(-?)[^\S\n]*(['"]?)([A-Za-z0-9_.-]+)\2/.exec(line);
+    if (!m || flat.slice(m.index, m.index + 2) !== "<<" || line[m.index + 2] === "<" || flat.includes("|")) continue;
+    const word = resolveCommandWord(line);
+    if (!word || !["cat", "tee", "git"].includes(word.name)) continue;
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const body = lines[j].replace(/\r$/, "");
+      if ((m[1] === "-" ? body.replace(/^\t+/, "") : body) === m[3]) break;
+      lines[j] = "";
+    }
+    i = j;
+  }
+  return lines.join("\n");
+}
+
 /** Environment variables that make git, or a program git starts, run a command
  *  the caller chooses (a diff tool, ssh, an editor, a pager, a password prompt,
  *  a proxy, git's own helpers) or read configuration (core.hooksPath, aliases)
@@ -1278,10 +1308,18 @@ const EDITOR_OR_PAGER = new Set(["GIT_SEQUENCE_EDITOR", "GIT_EDITOR", "GIT_PAGER
 
 /** The first variable of GIT_EXEC_VARIABLE a command names, or null. Any mention
  *  counts (`FOO=x git …`, `export`, `read NAME`, `declare`), in the text as
- *  written and with quotes and backslashes removed (`GIT_ED''ITOR`). An editor
- *  or pager set to cat, true, `:` or nothing is not counted. */
+ *  written and with quotes and backslashes removed (`GIT_ED''ITOR`), outside the
+ *  text of a here-document fed to cat, tee or git and the quoted arguments of a
+ *  git command. An editor or pager set to cat, true, `:` or nothing is not counted. */
 export function gitExecVariable(cmd: string): string | null {
-  for (const view of new Set([cmd, cmd.replace(/["'\\]/g, "")])) {
+  let text = blankDataHereDocs(cmd);
+  // A git command's own arguments set no variable: their quoted text (a commit
+  // message) is not read. Assignments before the git word stay.
+  for (const g of parseGitCommands(text)) {
+    if (text.slice(g.segmentStart, g.segmentStart + g.segment.length) !== g.segment) continue;
+    text = text.slice(0, g.segmentStart) + unquotedText(g.segment) + text.slice(g.segmentStart + g.segment.length);
+  }
+  for (const view of new Set([text, text.replace(/["'\\]/g, "")])) {
     for (const m of view.matchAll(GIT_EXEC_VARIABLE)) {
       const name = m[1];
       if (EDITOR_OR_PAGER.has(name)) {
@@ -3754,10 +3792,11 @@ export function writesGitInternals(p: string, cwd: string): boolean {
  *  or info folder (#677), or null: a word that names one in a segment that does
  *  more than read (a redirect, tee, cp, mv, ln, chmod, sed -i, a script
  *  string), a relative path that resolves into one after a literal `cd`, or the
- *  `.git` folder itself as what cp / mv / tar … copy into. */
+ *  `.git` folder itself as what cp / mv / tar … copy into. The text of a
+ *  here-document written by cat or tee is not read (its target file is). */
 export function shellGitInternalsTarget(cmd: string, cwd: string): string | null {
   let dir = resolve(cwd || ".");
-  for (const { segment } of splitShellSegments(cmd)) {
+  for (const { segment } of splitShellSegments(blankDataHereDocs(cmd))) {
     const toks = tokenizeArgs(segment.trim()).map((t) => stripGluedQuotes(t));
     while (toks.length && /^[({]+$/.test(toks[0])) toks.shift();
     const first = programName((toks[0] || "").replace(/^[({]+/, ""));
@@ -3765,11 +3804,12 @@ export function shellGitInternalsTarget(cmd: string, cwd: string): string | null
     if (segmentOnlyReads(segment)) continue;
     const word = resolveCommandWord(segment);
     const copies = !!word && COPY_INTO_PROGRAMS.has(word.name);
-    for (const tok of toks.slice(1)) {
+    for (const [at, tok] of toks.entries()) {
       const t = tok.replace(/^\d*[<>&|]+/, "");
       if (!t) continue;
+      // Named anywhere in a word, the first included (a script line on stdin).
       if (GIT_INTERNAL_PATH.test(t)) return t.length > 120 ? `${t.slice(0, 120)}…` : t;
-      if (t.startsWith("-") || /[$`]/.test(t)) continue;
+      if (at === 0 || t.startsWith("-") || /[$`]/.test(t)) continue;
       let full: string;
       try { full = realPath(resolveDir(t, dir)); } catch { continue; }
       const flat = full.replace(/\\/g, "/");
