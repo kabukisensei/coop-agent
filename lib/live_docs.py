@@ -412,12 +412,24 @@ def _live_sources(config: dict[str, Any], config_path: Path) -> list[dict[str, A
     return out
 
 
-def age_days(folder: Path, now: datetime) -> float | None:
-    """Days since the folder's snapshot finished; None when it never did."""
+def _recorded_as(value: Any, configured: str) -> bool:
+    """A manifest's recorded server or database names the configured one:
+    non-empty, trimmed, any letter case (coop-data-doc's `snapshot_is_of`)."""
+    return isinstance(value, str) and value.strip() != "" and _same(value, configured)
+
+
+def age_days(folder: Path, now: datetime, server: str, database: str) -> float | None:
+    """Days since the folder's snapshot of `server`/`database` finished; None
+    when it never did. A source repointed at another database keeps its folder,
+    and that folder's date is not a read of the new one, so a manifest counts
+    only when it records both names and they are the configured ones (the Docs
+    pane's rule, lib/data-doc-setup.mjs liveSourceReadAt)."""
     try:
         manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+        if not (_recorded_as(manifest.get("server"), server) and _recorded_as(manifest.get("database"), database)):
+            return None
         taken = datetime.fromisoformat(str(manifest["taken_at"]).replace("Z", "+00:00"))
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     if taken.tzinfo is None:
         taken = taken.replace(tzinfo=timezone.utc)
@@ -446,7 +458,7 @@ def status(*, cwd: Path, config: Any, now: datetime | None = None) -> dict[str, 
     moment = now or datetime.now(timezone.utc)
     rows = []
     for source in _live_sources(parsed, config_path):
-        age = age_days(source["folder"], moment)
+        age = age_days(source["folder"], moment, source["server"], source["database"])
         rows.append({"name": source["name"], "age_days": None if age is None else round(age, 1)})
     return result("ok" if rows else "no_live_sources", sources=rows)
 
@@ -487,7 +499,7 @@ def refresh(*, cwd: Path, config: Any, max_age_days: Any = None, now: datetime |
     rows: list[dict[str, Any]] = []
     due = []
     for source in sources:
-        age = age_days(source["folder"], moment)
+        age = age_days(source["folder"], moment, source["server"], source["database"])
         if max_age_days is not None and age is not None and age < max_age_days:
             rows.append({"name": source["name"], "state": "fresh", "age_days": round(age, 1)})
         else:

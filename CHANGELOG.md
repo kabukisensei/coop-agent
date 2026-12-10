@@ -6,6 +6,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **A repointed live source is read again at the next refresh.** After a live
+  source in `coop-data-doc.yml` is pointed at another server or database, the
+  session-start and daily refreshes no longer treat the old database's
+  snapshot as fresh. A snapshot counts only when its recorded server and
+  database are the configured ones, the rule the Docs pane already uses (#663).
 - **The launcher console closes once the coop window is open.** On Windows the
   desktop shortcut's console exits after the window starts, and a failed launch
   still waits for Enter. Signing in to Windows no longer waits 3 seconds after
