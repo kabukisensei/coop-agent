@@ -162,6 +162,22 @@ await t("compound docs-only staging and commits still work; other repos and dry 
   assert.deepEqual(plan, { everything: true, tracked: false, pathspecs: [], literal: [] });
   assert.equal(cg.precedingStagingPlan("git commit -m x", "/cwd", parseGitCommand("git commit -m x")), null);
 });
+await t("a quoted or escaped env prefix does not hide the git command word (#674)", async () => {
+  // bash reads `FOO='a b'` as ONE assignment word, so `git` is the command word.
+  const prefixes = ["FOO='a b'", 'FOO="a b"', "FOO=a\\ b", 'FOO="a \\" b"', "FOO=$'a\\' b'", "FOO='a b'BAR", "env FOO='a b'", "env FOO=\"a b\" BAR='c d'"];
+  for (const pre of prefixes) {
+    for (const cmd of [`${pre} git add src/app.py && git commit -m wip`, `${pre} git commit -am wip`]) {
+      assert.equal(blocked(await call(cmd, { modifiedFiles: "src/app.py" })), true, `with a UI: ${cmd}`);
+      staged = ""; modified = "src/app.py"; untracked = "";
+      assert.equal(blocked(await handle({ toolName: "bash", input: { command: cmd } }, { cwd: ctx.cwd, hasUI: false })), true, `headless: ${cmd}`);
+    }
+    assert.equal(blocked(await call(`${pre} git commit -m wip`, { stagedFiles: "src/app.py" })), true, `the commit itself: ${pre}`);
+    // A docs-only commit behind the same prefix still passes.
+    assert.equal(blocked(await call(`${pre} git add docs/a.md && git commit -m docs`, { modifiedFiles: "docs/a.md" })), false, `docs: ${pre}`);
+  }
+  // An assignment whose quote never closes cannot be read: a segment that names git fails closed.
+  assert.equal(blocked(await call("FOO='a b git add src/app.py", { modifiedFiles: "src/app.py" })), true, "unterminated quote");
+});
 await t("detects `git -C <dir> commit` (global options before the subcommand)", async () => {
   assert.equal(blocked(await call("git -C /some/repo commit -m x", { stagedFiles: "src/app.py" })), true);
   assert.equal(lastRepoDir, "/some/repo", "the staged check ran against the -C repo");

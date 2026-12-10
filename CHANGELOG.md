@@ -6,6 +6,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **A quoted variable before `git` no longer hides the command from the commit
+  gate (#674).** `FOO='a b' git add src/app.py && git commit` read `b'` as the
+  command, so source was committed with no question. The guardrails now read a
+  quoted or escaped value (`'a b'`, `"a b"`, `a\ b`, `$'…'`, `env FOO='a b'`) as
+  one word. A quote that never closes in a segment that names git is blocked.
 - **The launcher console closes once the coop window is open.** On Windows the
   desktop shortcut's console exits after the window starts, and a failed launch
   still waits for Enter. Signing in to Windows no longer waits 3 seconds after

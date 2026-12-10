@@ -737,6 +737,9 @@ const COMMAND_WRAPPERS: Record<string, { valueFlags: RegExp; positional: number 
  *  that mentions git and runs one of these fails closed (#3). */
 const SHELL_LIKE_COMMANDS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd", "eval", "xargs", "source", ".", "su", "script"]);
 
+/** A shell word whose every quote closes (see resolveCommandWord). */
+const WHOLE_SHELL_WORD = /^(?:\\\s|[^\s"'$]|\$(?!')|"(?:[^"\\]|\\[\s\S])*"|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*')+$/;
+
 /** Walk a shell segment's words and find the word that resolves to the COMMAND
  *  position, skipping grouping punctuation, reserved words (then/do/else/!),
  *  VAR=value assignments, and supported wrappers (command/builtin/exec/time/env/
@@ -744,10 +747,17 @@ const SHELL_LIKE_COMMANDS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish",
  *  value flags). Returns that word's program name (see programName) and where it
  *  starts, or null when the segment has no command word. Mentioning git as an
  *  ARGUMENT (grep git README.md) never makes a command a Git invocation.
- *  Quote-glued names count: bash executes "git" and "gi"t exactly like git. */
-function resolveCommandWord(segment: string): { name: string; charOffset: number } | null {
-  // A quoted word may hold spaces ("C:/Program Files/Git/bin/git.exe").
-  const wordRe = /"[^"]*"[^\s"']*|'[^']*'[^\s"']*|\S+/g;
+ *  Quote-glued names count: bash executes "git" and "gi"t exactly like git.
+ *  `unparsable` marks a word whose quote never closes. */
+function resolveCommandWord(segment: string): { name: string; charOffset: number; unparsable?: true } | null {
+  // One shell word, as bash splits it: unquoted characters, an escaped blank,
+  // "…" (with its escapes), $'…' (with its escapes) and '…', glued in any order.
+  // Any other backslash stays a plain character, as in a Windows path
+  // (C:\tools\"python.exe" is python).
+  // A quoted part may hold spaces ("C:/Program Files/Git/bin/git.exe",
+  // FOO='a b' git …: #674). A quote that never closes takes the rest of the
+  // segment, and the word is unparsable (the caller fails closed).
+  const wordRe = /(?:\\\s|[^\s"'$]|\$(?!')|"(?:[^"\\]|\\[\s\S])*"|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\$?['"][\s\S]*)+/g;
   let m: RegExpExecArray | null;
   let wrapper: { valueFlags: RegExp; positional: number } | null = null;
   let valuePending = false;
@@ -766,6 +776,7 @@ function resolveCommandWord(segment: string): { name: string; charOffset: number
       if (wrapper.positional > 0) { wrapper = { ...wrapper, positional: wrapper.positional - 1 }; continue; } // timeout DURATION
       wrapper = null; // wrapper arguments ended — this word is the command
     }
+    if (!WHOLE_SHELL_WORD.test(core)) return { name: "", charOffset, unparsable: true };
     const bare = core.replace(/['"]/g, "").toLowerCase();
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(core)) continue; // assignment prefix
     if (/^(then|do|else|!)$/.test(bare)) continue; // reserved words
@@ -966,6 +977,9 @@ export function hasAmbiguousGitInvocation(cmd: string): boolean {
     // A shell, `eval`, `xargs` or `source` runs text this segment does not show
     // (`bash -c "git commit -am wip"`, `echo commit | xargs git`): fail closed (#3).
     const word = resolveCommandWord(segment);
+    // A word bash would read differently (a quote that never closes) hides
+    // which word is the command (#674): fail closed.
+    if (word && word.unparsable) return true;
     if (word && SHELL_LIKE_COMMANDS.has(word.name)) return true;
     // Real Git command word we cannot safely parse -> fail closed.
     if (word && word.name === "git") {
