@@ -869,13 +869,16 @@ function parseGitSegment(segment: string, segmentStart: number): ParsedGitComman
       let key = longOpt === "--git-dir" || longOpt === "--work-tree" ? longOpt : opt;
       if (opt.startsWith("--")) {
         const longName = opt.slice(2).toLowerCase();
-        // `--exec-path` is optional-argument and is not an abbreviation of a
-        // subcommand `--exec`. `--config` is the unique global prefix of
-        // `--config-env` (git accepts it).
-        if (longName === "exec-path" || (longName.startsWith("exec-p") && "exec-path".startsWith(longName))) {
+        // `--exec-path` is optional-argument and is not a subcommand `--exec`
+        // (that one is matched on the command's own arguments). Git's top-level
+        // parser accepts the full spelling only; every prefix is still this
+        // option here, with or without `=`, so `--e` / `--ex` cannot point git
+        // at another program unnoticed. `--config-env` is the same: `--c` and
+        // `--config` are not reads.
+        if (longName.length > 0 && "exec-path".startsWith(longName)) {
           execPath = true;
           key = "--exec-path";
-        } else if (longName.startsWith("config") && "config-env".startsWith(longName) && longName.length >= 6) {
+        } else if (longName.length > 0 && "config-env".startsWith(longName)) {
           key = "--config-env";
         }
       }
@@ -1139,13 +1142,18 @@ export function explicitCommitPathspecs(cmd: string, parsed: ParsedGitCommand | 
  *    `show-ref`, `status`, `stripspace`, `var`, `verify-commit`,
  *    `verify-pack`, `verify-tag`, `version`, `whatchanged`. `diff` / `log` /
  *    `show` / `range-diff` stop being reads with `--ext-diff` or
- *    `--textconv` (they run a diff driver). `grep` stops being a read with
- *    `-O` / `--open-files-in-pager` (it runs a pager program).
+ *    `--textconv` (they run a diff driver), including any prefix of those
+ *    names except the exact benign `--text`. `grep` stops being a read with
+ *    `-O` / `--open-files-in-pager` (any prefix: `--o`, `--op`) because it
+ *    runs a pager program.
  *  - `archive`, `fetch`, `fetch-pack`, `ls-remote`, `push`: do not update the
- *    index. They stop being reads with `--upload-pack`, `--receive-pack`, or
- *    `--exec`. `ls-remote` and `fetch-pack` also take `-u` as that program
- *    (fetch's and pull's `-u` is `--update-head-ok`; push's `-u` is
- *    `--set-upstream`; clone is not in this list and its `-u` is upload-pack).
+ *    index. They stop being reads with any prefix of `--upload-pack`,
+ *    `--receive-pack` or `--exec` (`--u`, `--upl`, `--ex`, `--e`), written as
+ *    `--opt=value` or as a separate argument. `ls-remote` and `fetch-pack`
+ *    also take `-u` as that program (fetch's and pull's `-u` is
+ *    `--update-head-ok`; push's `-u` is `--set-upstream`; clone is not in
+ *    this list and its `-u` is upload-pack). A prefix another verb uses for
+ *    something else is still not a read (`git status --u`).
  *  - `bundle`: reads or writes a bundle file, not the index, and takes no
  *    caller-supplied command.
  *  - `bugreport`, `diagnose`: write a report file, not the index, and take no
@@ -1174,10 +1182,31 @@ const INDEX_NEUTRAL_GIT = new Set([
   "tag", "var", "verify-commit", "verify-pack", "verify-tag", "version", "whatchanged",
 ]);
 
-/** Long options that run a caller-supplied program. Matched per verb below so a
- *  benign option that merely shares a short prefix (`--update` vs `--upload-pack`)
- *  is not treated as one of these. */
-const GIT_EXEC_LONG = ["upload-pack", "receive-pack", "exec", "extcmd", "ext-diff", "textconv", "open-files-in-pager", "tool"];
+/** Long options that run a caller-supplied program.
+ *
+ *  Git accepts an exact long option, otherwise any unique prefix, with `=` or
+ *  as a separate argument. An ambiguous prefix is not a read either. `--no-…`
+ *  turns the option off and is not one of these.
+ *
+ *  `upload-pack`, `receive-pack`, `exec` and `exec-path` match at any length
+ *  (`--u`, `--upl`, `--ex`, `--e`). That includes a spelling another verb uses
+ *  for something else (`git status --u` is `--untracked-files`): a shared
+ *  prefix is not a read this check can trust. `--update` is not a prefix of
+ *  `--upload-pack`, and `--un` / `--untracked-files` are not either.
+ *
+ *  The other program options match any prefix git can abbreviate to them,
+ *  except an exact benign name: `--text` is not `--textconv` (diff, log, show
+ *  and grep), and `--t` is not `--tool` (`git fetch --t` is `--tags`,
+ *  `git branch --t` is `--track`). `--op` and `--o` are
+ *  `--open-files-in-pager`. */
+const GIT_EXEC_ANY_PREFIX = ["upload-pack", "receive-pack", "exec", "exec-path"];
+const GIT_EXEC_ABBREV: { opt: string; except: readonly string[] }[] = [
+  { opt: "extcmd", except: [] },
+  { opt: "ext-diff", except: [] },
+  { opt: "textconv", except: ["text", "t"] },
+  { opt: "open-files-in-pager", except: [] },
+  { opt: "tool", except: ["t"] },
+];
 
 function gitLongName(arg: string): string {
   if (!arg.startsWith("--")) return "";
@@ -1186,20 +1215,9 @@ function gitLongName(arg: string): string {
 }
 
 function matchesExecLong(name: string): boolean {
-  if (name.length < 3 || name.startsWith("no-")) return false;
-  for (const opt of GIT_EXEC_LONG) {
-    if (opt !== name && !opt.startsWith(name)) continue;
-    if (name === opt) return true;
-    if (opt === "upload-pack" && name.startsWith("uplo")) return true;
-    if (opt === "receive-pack" && name.startsWith("rece")) return true;
-    if (opt === "exec" && name.startsWith("exe")) return true;
-    if (opt === "extcmd" && name.startsWith("extc")) return true;
-    if (opt === "ext-diff" && name.startsWith("ext-")) return true;
-    if (opt === "textconv" && name.startsWith("textc")) return true;
-    if (opt === "open-files-in-pager" && name.startsWith("open")) return true;
-    if (opt === "tool" && name.startsWith("tool")) return true;
-  }
-  return false;
+  if (!name || name.startsWith("no-")) return false;
+  if (GIT_EXEC_ANY_PREFIX.some((opt) => opt.startsWith(name))) return true;
+  return GIT_EXEC_ABBREV.some(({ opt, except }) => !except.includes(name) && opt.startsWith(name));
 }
 
 /** `-u` is `--upload-pack` for `ls-remote` (older git) and `fetch-pack`. It is
@@ -1211,7 +1229,9 @@ function shortUploadPack(sub: string, arg: string): boolean {
 }
 
 /** True when this invocation's own options run a program (`--upload-pack`,
- *  `--receive-pack`, `--exec`, difftool's `--extcmd` / `--tool`, grep's pager). */
+ *  `--receive-pack`, `--exec`, difftool's `--extcmd` / `--tool`, grep's pager).
+ *  Any prefix counts (`--u=`, `--upl`, `--ex`), including the separate-argument
+ *  form: the option token itself is enough. */
 function gitArgsRunCommand(seg: ParsedGitCommand): boolean {
   const sub = seg.subcommand || "";
   for (const arg of seg.args) {
@@ -1245,6 +1265,9 @@ function dryRunLeavesIndex(seg: ParsedGitCommand): boolean {
 const CONFIG_READ_ACTIONS = ["get", "get-all", "get-regexp", "get-urlmatch", "get-color", "get-colorbool", "list"];
 const CONFIG_WRITE_ACTIONS = ["replace-all", "add", "unset", "unset-all", "rename-section", "remove-section", "edit"];
 
+/** Any prefix, no minimum length. A prefix of a write (`--un` is `--unset`)
+ *  is a write even when a read shares it. An ambiguous read-only prefix
+ *  (`--g` is `--get-color` or `--get-colorbool`) stays a read. */
 function configActionKind(name: string): "read" | "write" | "other" {
   const reads = CONFIG_READ_ACTIONS.filter((n) => n === name || n.startsWith(name));
   const writes = CONFIG_WRITE_ACTIONS.filter((n) => n === name || n.startsWith(name));

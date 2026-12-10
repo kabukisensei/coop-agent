@@ -266,6 +266,8 @@ await t("index-changing git verbs before a commit cannot smuggle source (#669)",
   assert.equal(cg.commitLikePlan(parseGitCommand("git -c pull.ff=false pull --ff-only")).kind, "unverifiable");
   assert.equal(cg.commitLikePlan(parseGitCommand("git -c pull.rebase=false pull --rebase origin feature")).kind, "unverifiable");
   assert.equal(cg.commitLikePlan(parseGitCommand("git pull --ff-only --upload-pack=evil")).kind, "unverifiable");
+  assert.equal(cg.commitLikePlan(parseGitCommand("git pull --ff-only --u=evil")).kind, "unverifiable");
+  assert.equal(cg.commitLikePlan(parseGitCommand("git pull --ff-only --upl evil")).kind, "unverifiable");
   assert.equal(cg.COMMIT_LIKE_SUBCOMMANDS.has("pull"), true);
 });
 await t("exec options, config, and aliases cannot smuggle a commit (#669 review)", async () => {
@@ -297,6 +299,53 @@ await t("exec options, config, and aliases cannot smuggle a commit (#669 review)
   await hard("git --exec-path=/tmp/evil status && git commit -m wip");
   await hard("git diff --ext-diff && git commit -m wip");
   await hard("git grep -O'git add src/app.py #' pattern && git commit -m wip");
+  // Any prefix of a program option, with `=` or as its own argument. `--u` on
+  // fetch is ambiguous in git and is still not a read. `--text` is not
+  // `--textconv`; `--t` on fetch is `--tags`.
+  const pack = "git add src/app.py; git-upload-pack";
+  const recv = "git add src/app.py; git-receive-pack";
+  const abbrevExec = [
+    `git ls-remote --u='${pack}' . && git commit -m wip`,
+    `git ls-remote --upl='${pack}' . && git commit -m wip`,
+    `git ls-remote --u '${pack}' . && git commit -m wip`,
+    `git ls-remote --upl '${pack}' . && git commit -m wip`,
+    `git fetch --u='${pack}' . && git commit -m wip`,
+    `git fetch --upl='${pack}' . && git commit -m wip`,
+    `git fetch --u '${pack}' . && git commit -m wip`,
+    `git fetch --upl '${pack}' . && git commit -m wip`,
+    `git push --ex='${recv}' . HEAD:refs/heads/tmpx && git commit -m wip`,
+    `git push --ex '${recv}' . HEAD:refs/heads/tmpx && git commit -m wip`,
+    `git push --e='${recv}' . HEAD:refs/heads/tmpx && git commit -m wip`,
+    `git push --rece='${recv}' . HEAD:refs/heads/tmpx && git commit -m wip`,
+    `git archive --remote=. --ex='${recv}' HEAD && git commit -m wip`,
+    "git grep --op='git add src/app.py #' pattern && git commit -m wip",
+    "git grep --ope=cat pattern && git commit -m wip",
+    "git grep --textc pattern && git commit -m wip",
+    "git --ex=/tmp/evil status && git commit -m wip",
+    "git --e=/tmp/evil status && git commit -m wip",
+    "git status --u && git commit -m wip",
+  ];
+  for (const cmd of abbrevExec) await hard(cmd);
+  // No source in the work tree: the same options ask. Declining and headless block.
+  const asksAbbrev = async (cmd) => {
+    const docsOnly = { stagedFiles: "docs/a.md", modifiedFiles: "docs/a.md" };
+    const r = await call(cmd, { ...docsOnly, confirm: false });
+    assert.equal(blocked(r), true, cmd);
+    assert.match(lastConfirm, /Can't verify what this commit would include/, cmd);
+    assert.equal(blocked(await call(cmd, { ...docsOnly, confirm: true })), false, `approved ${cmd}`);
+    const h = await handle({ toolName: "bash", input: { command: cmd } }, headless);
+    assert.equal(blocked(h), true, `headless ${cmd}`);
+  };
+  for (const cmd of [
+    `git ls-remote --u='${pack}' . && git commit -m docs`,
+    `git ls-remote --upl '${pack}' . && git commit -m docs`,
+    `git fetch --u='${pack}' . && git commit -m docs`,
+    `git fetch --upl '${pack}' . && git commit -m docs`,
+    `git push --ex='${recv}' . HEAD:refs/heads/tmpx && git commit -m docs`,
+    `git push --ex '${recv}' . HEAD:refs/heads/tmpx && git commit -m docs`,
+    "git grep --op=cat pattern && git commit -m docs",
+    "git --conf=core.hooksPath=.h status && git commit -m docs",
+  ]) await asksAbbrev(cmd);
   // A read with no exec option still passes, including apply --check without --apply.
   for (const cmd of [
     "git apply --cached --check p.diff && git commit -m docs",
@@ -307,6 +356,18 @@ await t("exec options, config, and aliases cannot smuggle a commit (#669 review)
     "git config --get user.name && git commit -m docs",
     "git config user.name && git commit -m docs",
     "git config --list && git commit -m docs",
+    "git diff --text && git commit -m docs",
+    "git log -1 --text && git commit -m docs",
+    "git grep --text pattern && git commit -m docs",
+    "git grep --extended-regexp pattern && git commit -m docs",
+    "git diff --exit-code && git commit -m docs",
+    "git log -1 --oneline && git commit -m docs",
+    "git status --un && git commit -m docs",
+    "git status --untracked-files=no && git commit -m docs",
+    "git fetch --t . && git commit -m docs",
+    "git fetch --tags . && git commit -m docs",
+    "git branch --t && git commit -m docs",
+    "git fetch --update-head-ok . && git commit -m docs",
   ]) {
     assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false, cmd);
     assert.equal(confirmCount, 0, cmd);

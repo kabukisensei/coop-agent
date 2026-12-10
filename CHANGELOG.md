@@ -33,6 +33,17 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - A `-c` on a commit, a `git config` write, and an unknown subcommand (it
   may be an alias defined earlier in the same command) ask, and are blocked
   headlessly. Staged source on that command is still blocked.
+- A program-running git option is recognised at any abbreviation, with `=`
+  or as a separate argument. Any prefix of `--upload-pack`, `--receive-pack`,
+  `--exec` or `--exec-path` is that option (`--u`, `--upl`, `--ex`, `--e`),
+  including a spelling another verb uses for something else: `git status --u`
+  is `--untracked-files` and is still not a read, while `--un` and
+  `--untracked-files` still are. The same any-prefix rule covers `--ext-diff`,
+  `--textconv` (not the exact option `--text`), `--extcmd`,
+  `--open-files-in-pager` (`--o`, `--op`) and `--config-env` (`--conf`,
+  `--config`). An ambiguous prefix is not a read. `git fetch --t` (`--tags`)
+  and `git branch --t` (`--track`) stay reads. `git config` actions already
+  match any prefix, and a prefix of a write is not a read.
 - The commit gate follows the directory the commit will actually run in.
   `popd` undoes the matching `pushd`. A `cd` inside a `(...)` group that
   closes before the commit, a background `cd ... &`, and a `cd` in another
