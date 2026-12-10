@@ -64,6 +64,10 @@ const SCRIPT = [
   "try { & $env:COOP_BOOT_COOP desktop --app $env:COOP_BOOT_APP; $code = $LASTEXITCODE } catch { Boot-Log ('error: ' + $_.Exception.Message); $code = 1 }",
   "if ($null -eq $code) { $code = 0 }",
   "Boot-Log ('coop desktop exited ' + $code)",
+  // A successful coop desktop calls exit 0, so $code is 0 and this console
+  // ends on the next line. Read-Host stays only for a non-zero code (setup
+  // still runs in this visible console; its stdin is NUL, and the launch log
+  // keeps the lines). No -NoExit.
   "if ($code) { Read-Host 'Press Enter to close' }",
   "exit $code",
 ].join("; ");

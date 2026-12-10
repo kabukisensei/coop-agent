@@ -6,6 +6,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **The launcher console closes once the coop window is open.** On Windows the
+  desktop shortcut's console exits after the window starts, and a failed launch
+  still waits for Enter. Signing in to Windows no longer waits 3 seconds after
+  the window has opened; a failed sign-in still waits 30 seconds. On macOS and
+  Linux, `coop desktop` starts the window in its own session and returns to the
+  prompt, so closing the terminal does not close the window. The terminal agent
+  and Open in terminal stay in the foreground.
 - **A stale first dependent no longer hides every column lineage.** `sql_impact` treated any "invalid object" error on the first dependent as `sys.dm_sql_referenced_entities` being missing, so a view over a dropped table (SQL Server Msg 208) marked column lineage unavailable for every dependent. That error now marks only the dependent that failed as `columns: "not readable"`. The column section is unavailable only when the error names `sys.dm_sql_referenced_entities` itself.
 
 ## [0.47.0] — 2026-12-08

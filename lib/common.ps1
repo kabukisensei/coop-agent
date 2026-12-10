@@ -284,7 +284,7 @@ function Repair-CoopOlderCloneShortcuts([string]$CloneRoot) {
         $sc = $ws.CreateShortcut($lnk)
         if (-not ([string]$sc.Arguments -match '-File\s+"([^"]+)"') -or -not (Test-CoopPathInside -Path $Matches[1] -Root $CloneRoot)) { continue }
         if ($name -eq 'coop (terminal).lnk' -and (Test-Path -LiteralPath $desktopLauncher -PathType Leaf)) {
-          $sc.Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$desktopLauncher`""
+          $sc.Arguments = Get-CoopDesktopShortcutArguments -Launcher $desktopLauncher
           if (Test-Path -LiteralPath $icon -PathType Leaf) { $sc.IconLocation = "$icon,0" }
           $sc.Save()
           $changed += "the `"coop (terminal)`" shortcut now opens this machine's coop ($lnk)"
@@ -6848,6 +6848,19 @@ function Get-CoopShortcutDirs {
   return $dirs
 }
 
+# The command line a desktop shortcut runs. WindowStyle stays 1 (a normal
+# window) at the call site, so a failed launch is a visible console. No
+# -NoExit: once the window is up, coop.ps1 exits 0 and the console closes.
+function Get-CoopDesktopShortcutArguments {
+  param(
+    [string]$Launcher,
+    [switch]$Window
+  )
+  $text = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$Launcher`""
+  if ($Window) { $text = $text + ' desktop' }
+  return $text
+}
+
 # The double-click launchers (master plan D1m: the icon is the front door).
 # "coop" opens the window once the window runtime is installed (or the installed
 # package wrote its own "coop" shortcut, which is left alone) and the terminal
@@ -6885,7 +6898,7 @@ function Set-CoopDesktopShortcuts {
     $packaged = (Test-Path -LiteralPath $main) -and $sc.TargetPath -and ($sc.TargetPath -notlike '*powershell.exe')
     if ($keepMain -and -not $packaged) {
       $sc.TargetPath       = $psExe
-      $sc.Arguments        = if ($window) { "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$desktopLauncher`" desktop" } else { "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$desktopLauncher`"" }
+      $sc.Arguments        = Get-CoopDesktopShortcutArguments -Launcher $desktopLauncher -Window:$window
       $sc.WorkingDirectory = $HOME
       $sc.Description      = if ($window) { 'coop - the Cooptimize analytics agent, in a window' } else { 'coop - the Cooptimize analytics agent' }
       $sc.WindowStyle      = 1
@@ -6897,7 +6910,7 @@ function Set-CoopDesktopShortcuts {
     # "coop (terminal)": always the terminal.
     $tc = $ws.CreateShortcut($terminal)
     $tc.TargetPath       = $psExe
-    $tc.Arguments        = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$desktopLauncher`""
+    $tc.Arguments        = Get-CoopDesktopShortcutArguments -Launcher $desktopLauncher
     $tc.WorkingDirectory = $HOME
     $tc.Description      = 'coop - the Cooptimize analytics agent, in a terminal'
     $tc.WindowStyle      = 1
