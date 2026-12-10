@@ -95,6 +95,11 @@ class FakeCursor:
         if message:
             raise RuntimeError(message)
         if sql in self.failing:
+            # The column DMV and the referencing DMV are different objects. A
+            # missing column DMV has to name sys.dm_sql_referenced_entities;
+            # "invalid object" for any other name is one stale dependent.
+            if sql == si.COLUMN_REFERENCES_SQL:
+                raise RuntimeError("Invalid object name 'sys.dm_sql_referenced_entities'.")
             raise RuntimeError("Invalid object name 'sys.dm_sql_referencing_entities' " + str(params))
         self.pending = list(self.answers.get(sql, []))
 
@@ -164,7 +169,7 @@ assert "Invalid object name" not in json.dumps(without)
 # One dependent that does not bind used to mark the whole column section
 # unavailable and drop the columns already collected. It is that item only.
 # A later "invalid object" (some other missing name) is the same: the DMV is
-# missing only when the first call fails that way.
+# missing only when the error names sys.dm_sql_referenced_entities.
 mixed_rows = [("rpt", "vw_Ok", "VIEW"), ("dbo", "vw_Stale", "VIEW"), ("dbo", "vw_Also", "VIEW")]
 mixed_answers = {**answers, si.DOWNSTREAM_SQL: mixed_rows}
 stale_key = (si.COLUMN_REFERENCES_SQL, ("[dbo].[vw_Stale]", "[dbo].[vw_Sales]"))
@@ -195,8 +200,39 @@ assert first["downstream"]["column_references"] == "ok", first["downstream"]
 assert first["downstream"]["items"][0]["columns"] == "not readable"
 assert first["downstream"]["items"][1]["columns"] == ["amount", "region"]
 assert first["downstream"]["items"][2]["columns"] == ["amount", "region"]
-# The DMV itself is missing: the first call fails with "invalid object", the
-# section stays unavailable, and no further dependent is asked.
+# Msg 208 ("Invalid object name '<dropped table>'", SQLSTATE 42S02) is what SQL
+# Server raises for a stale dependent, and dependents are ordered by schema and
+# name so that view is often first. It must mark only that dependent not
+# readable. The same holds in the middle and at the end: one failure never
+# drops the columns the others returned, and every dependent is still asked.
+stale_msg = "[42S02] [SQL Server]Invalid object name 'dbo.DroppedTable'. (208)"
+stale_positions = (
+    ("first", "[rpt].[vw_Ok]", "vw_Ok"),
+    ("middle", "[dbo].[vw_Stale]", "vw_Stale"),
+    ("last", "[dbo].[vw_Also]", "vw_Also"),
+)
+expected_order = ("[rpt].[vw_Ok]", "[dbo].[vw_Stale]", "[dbo].[vw_Also]")
+for label, stale_name, stale_short in stale_positions:
+    stale_cursor = FakeCursor(
+        mixed_answers,
+        errors={(si.COLUMN_REFERENCES_SQL, (stale_name, "[dbo].[vw_Sales]")): stale_msg},
+    )
+    with mock.patch.object(sq, "open_connection", return_value=(FakeConnection(stale_cursor), target(), "d", None)):
+        stale_out = si.execute({"object": "vw_Sales"})
+    assert stale_out["downstream"]["column_references"] == "ok", (label, stale_out["downstream"])
+    assert stale_out["downstream"]["state"] == "ok" and stale_out["downstream"]["count"] == 3
+    by_name = {item["name"]: item.get("columns") for item in stale_out["downstream"]["items"]}
+    assert by_name[stale_short] == "not readable", (label, by_name)
+    for item_name, cols in by_name.items():
+        if item_name != stale_short:
+            assert cols == ["amount", "region"], (label, item_name, cols)
+    asked = [c[1][0] for c in stale_cursor.calls if c[0] is si.COLUMN_REFERENCES_SQL]
+    assert asked == list(expected_order), (label, asked)
+    rendered = json.dumps(stale_out)
+    assert "DroppedTable" not in rendered and "Invalid object" not in rendered and "42S02" not in rendered
+# The DMV itself is missing: the error names sys.dm_sql_referenced_entities.
+# The section stays unavailable, and no further dependent is asked. An
+# "invalid object" that names anything else is a stale dependent, not this.
 missing_dmv = FakeCursor(
     mixed_answers,
     errors={(si.COLUMN_REFERENCES_SQL, ("[rpt].[vw_Ok]", "[dbo].[vw_Sales]")): "Invalid object name 'sys.dm_sql_referenced_entities'."},
