@@ -256,6 +256,16 @@ await t("an earlier git command aimed at this repository by --git-dir, --work-tr
     assert.equal(blocked(await call("git -C docs add a.md && git commit -m docs", { modifiedFiles: "docs/a.md" })), false, "docs in a subfolder");
     assert.equal(blocked(await call("git -C docs rm old.md && git commit -m docs")), false, "a docs rm from a subfolder");
   } finally { gitTopLevel = ""; }
+  // A folder git cannot read yet (made earlier in the same command) inside the
+  // commit's repository is this commit's; one outside it is not.
+  {
+    const saved = pi.exec;
+    pi.exec = async (bin, args, o) => (bin === "git" && args.includes("rev-parse") && args[args.indexOf("-C") + 1] !== ctx.cwd ? { stdout: "", code: 128, stderr: "fatal: cannot change to dir" } : saved(bin, args, o));
+    try {
+      assert.equal(blocked(await call("mkdir new && git -C new add ../src/app.py && git commit -m wip", { modifiedFiles: "src/app.py" })), true, "a new folder inside the repository");
+      assert.equal(blocked(await call("git -C /nowhere add src/app.py && git commit -m docs", { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false, "a folder outside it");
+    } finally { pi.exec = saved; }
+  }
   // Another repository (git names another top level) is still not this commit's.
   assert.equal(blocked(await call("git -C /other add src/app.py && git commit -m docs", { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false, "another repository");
 });

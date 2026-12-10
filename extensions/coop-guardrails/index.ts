@@ -1457,9 +1457,12 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
     const dir = gitRepoDir(cmd, cwd, seg);
     if (dir === repoDir) continue;
     if (commitTop === undefined) commitTop = await topOf(repoDir);
+    if (commitTop === null) return { offending: [], unverifiable: "git could not name the repository this commit targets", nothing: true };
+    // A folder git cannot read yet (one the command makes first) is this
+    // repository's when it sits inside the commit's top level.
     const segTop = await topOf(dir);
-    if (commitTop === null || segTop === null) return { offending: [], unverifiable: "git could not name the repository an earlier git command stages in", nothing: true };
-    if (segTop === commitTop) sameRepoElsewhere.add(seg.segmentStart);
+    const inside = (() => { const rel = relative(commitTop, canonicalRepoPath(realPath(dir))); return !rel.startsWith("..") && !isAbsolute(rel); })();
+    if (segTop === null ? inside : segTop === commitTop) sameRepoElsewhere.add(seg.segmentStart);
   }
   const staging = precedingStagingPlan(cmd, cwd, parsed, sameRepoElsewhere);
   if (staging) {
