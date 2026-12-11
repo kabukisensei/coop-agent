@@ -717,6 +717,7 @@ print("resume verdict contract OK")
     @{ Name = 'team-skills';            Lane = 'gate';     Head = 'team knowledge skills launch slot (launch-spec --json)' },
     @{ Name = 'prompt-skill-tiers';     Lane = 'gate';     Head = 'prompt and skill tiers: shipped, client, personal (launch-spec, doctor, scaffolds; PR1)' },
     @{ Name = 'desktop-spec';           Lane = 'gate';     Head = 'coop desktop: the window''s launch spec and runtime state (D1b)' },
+    @{ Name = 'desktop-launch-exit';    Lane = 'gate';     Head = 'coop desktop: the launcher console exits once the window starts, and a failure stays visible' },
     @{ Name = 'desktop-bundle';         Lane = 'gate';     Head = 'coop window package: the bundled Node, Pi and extension tree (D1d)' },
     @{ Name = 'staleness';              Lane = 'gate';     Head = 'repo staleness nudge (throttled fetch + behind-count)' },
     @{ Name = 'setup-status';           Lane = 'gate';     Head = 'the window''s setup progress file (COOP_BOOT_STATUS): steps and items named, children under the parent''s step' },

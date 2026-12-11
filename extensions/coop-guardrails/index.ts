@@ -567,6 +567,21 @@ function ensureSessionGovernance(sessionCwd: string): SessionGovernance {
   return sessionGovernance;
 }
 
+/** A path with its links followed through the deepest part that exists, and
+ *  the rest as written (a file or folder not made yet). The guardrails' own
+ *  copy, so the commit gate and the git-internals check never call into the
+ *  change-history module, which must not run when history is off. */
+function nearestRealPath(p: string): string {
+  const full = resolve(p);
+  try { return realpathSync.native(full); } catch { /* missing */ }
+  let rest = basename(full);
+  for (let dir = dirname(full); ; dir = dirname(dir)) {
+    try { return join(realpathSync.native(dir), rest); } catch { /* keep climbing */ }
+    if (dirname(dir) === dir) return full;
+    rest = join(basename(dir), rest);
+  }
+}
+
 function canonicalRepoPath(p: string): string {
   let out = resolve(p);
   try { out = (realpathSync.native || realpathSync)(out); } catch { /* non-existent path stays resolved */ }
@@ -743,6 +758,15 @@ const COMMAND_WRAPPERS: Record<string, { valueFlags: RegExp; positional: number 
  *  that mentions git and runs one of these fails closed (#3). */
 const SHELL_LIKE_COMMANDS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd", "eval", "xargs", "source", ".", "su", "script"]);
 
+/** One part of a shell word as bash reads it: an escaped blank, a plain
+ *  character, "…" and $'…' with their escapes, '…', `…`, ${…}, $((…)), $(…)
+ *  (one level of parentheses inside), and an array value =(…) (#674). */
+const SHELL_WORD_PART = String.raw`(?<==)\([^()]*\)|\\\s|[^\s"'$\x60]|\$(?!['{(])|"(?:[^"\\]|\\[\s\S])*"|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\x60[^\x60]*\x60|\$\{[^}]*\}|\$\(\((?:[^)]|\)(?!\)))*\)\)|\$\((?:[^()]|\([^()]*\))*\)`;
+/** A shell word whose every quote closes (see resolveCommandWord). */
+const WHOLE_SHELL_WORD = new RegExp(`^(?:${SHELL_WORD_PART})+$`);
+/** Shell words, where a quote, `, ${ or $( that never closes takes the rest. */
+const SHELL_WORD_RE = new RegExp(`(?:${SHELL_WORD_PART}|\\$?['"\x60][\\s\\S]*|\\$[{(][\\s\\S]*)+`, "g");
+
 /** Walk a shell segment's words and find the word that resolves to the COMMAND
  *  position, skipping grouping punctuation, reserved words (then/do/else/!),
  *  VAR=value assignments, and supported wrappers (command/builtin/exec/time/env/
@@ -750,10 +774,17 @@ const SHELL_LIKE_COMMANDS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish",
  *  value flags). Returns that word's program name (see programName) and where it
  *  starts, or null when the segment has no command word. Mentioning git as an
  *  ARGUMENT (grep git README.md) never makes a command a Git invocation.
- *  Quote-glued names count: bash executes "git" and "gi"t exactly like git. */
-function resolveCommandWord(segment: string): { name: string; charOffset: number } | null {
-  // A quoted word may hold spaces ("C:/Program Files/Git/bin/git.exe").
-  const wordRe = /"[^"]*"[^\s"']*|'[^']*'[^\s"']*|\S+/g;
+ *  Quote-glued names count: bash executes "git" and "gi"t exactly like git.
+ *  `unparsable` marks an assignment whose quote never closes. */
+function resolveCommandWord(segment: string): { name: string; charOffset: number; unparsable?: true } | null {
+  // One shell word, as bash splits it: unquoted characters, an escaped blank,
+  // "…" (with its escapes), $'…' (with its escapes) and '…', glued in any order.
+  // Any other backslash stays a plain character, as in a Windows path
+  // (C:\tools\"python.exe" is python).
+  // A quoted part may hold spaces ("C:/Program Files/Git/bin/git.exe",
+  // FOO='a b' git …: #674). A quote that never closes takes the rest of the
+  // segment, and the word is unparsable (the caller fails closed).
+  const wordRe = new RegExp(SHELL_WORD_RE.source, "g");
   let m: RegExpExecArray | null;
   let wrapper: { valueFlags: RegExp; positional: number } | null = null;
   let valuePending = false;
@@ -765,12 +796,23 @@ function resolveCommandWord(segment: string): { name: string; charOffset: number
     if (valuePending) { valuePending = false; continue; } // consumed wrapper flag value
     if (wrapper) {
       if (core.startsWith("-") && core !== "-") {
+        // `env -S 'git add …'` runs its string as a command, and `env -C` /
+        // `sudo -D` run it in another folder: which git runs, and where, is not
+        // in the text (#674, #676).
+        if ((wrapper === COMMAND_WRAPPERS.env && /^(?:-[A-Za-z]*[SC]|--(?:sp|ch)[a-z-]*(?:=|$))/.test(core)) || (wrapper === COMMAND_WRAPPERS.sudo && /^(?:-[A-Za-z]*D|--chd[a-z-]*(?:=|$))/.test(core))) return { name: "", charOffset, unparsable: true };
         if (wrapper.valueFlags.test(core)) valuePending = true;
         continue;
       }
       if (wrapper === COMMAND_WRAPPERS.env && /^[A-Za-z_][A-Za-z0-9_]*=/.test(core)) continue; // env VAR=val
       if (wrapper.positional > 0) { wrapper = { ...wrapper, positional: wrapper.positional - 1 }; continue; } // timeout DURATION
       wrapper = null; // wrapper arguments ended — this word is the command
+    }
+    if (!WHOLE_SHELL_WORD.test(core)) {
+      // An assignment whose quote never closes may hide the command after it
+      // (#674). Any other such word cannot run (bash refuses it), and is often a
+      // here-document line (`Don't …`): read its first blank-separated part.
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(core)) return { name: "", charOffset, unparsable: true };
+      return { name: programName(core.split(/\s/)[0]), charOffset };
     }
     const bare = core.replace(/['"]/g, "").toLowerCase();
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(core)) continue; // assignment prefix
@@ -997,6 +1039,9 @@ export function hasAmbiguousGitInvocation(cmd: string): boolean {
     // A shell, `eval`, `xargs` or `source` runs text this segment does not show
     // (`bash -c "git commit -am wip"`, `echo commit | xargs git`): fail closed (#3).
     const word = resolveCommandWord(segment);
+    // A word bash would read differently (a quote that never closes) hides
+    // which word is the command (#674): fail closed.
+    if (word && word.unparsable) return true;
     if (word && SHELL_LIKE_COMMANDS.has(word.name)) return true;
     // Real Git command word we cannot safely parse -> fail closed.
     if (word && word.name === "git") {
@@ -1397,6 +1442,12 @@ function gitLeavesIndexUntouched(seg: ParsedGitCommand): boolean {
   return gitIndexEffect(seg) === "none";
 }
 
+/** The Git segments before a commit in the same command that can change the
+ *  index (#669: any verb but a pure read), wherever they run (#676). */
+function stagingSegmentsBefore(cmd: string, commit: ParsedGitCommand): ParsedGitCommand[] {
+  return parseGitCommands(cmd).filter((seg) => seg.segmentStart < commit.segmentStart && gitIndexEffect(seg) !== "none");
+}
+
 /** What the index-changing Git segments BEFORE a commit in the same command put
  *  into the index: `git add` / `git stage` pathspecs (expanded against HEAD and the
  *  untracked files at check time), `git rm` / `git mv` paths (named as given, since
@@ -1410,14 +1461,17 @@ function gitLeavesIndexUntouched(seg: ParsedGitCommand): boolean {
  *  without being named (the commit might not include that file). A config
  *  write or an unknown verb is opaque but not `mayStage`: it asks. Only
  *  segments that target the commit's repository count (#282). A dry run stages
- *  nothing. */
-export function precedingStagingPlan(cmd: string, cwd: string, commit: ParsedGitCommand): { everything: boolean; tracked: boolean; pathspecs: string[]; literal: string[]; opaque: boolean; mayStage: boolean } | null {
+ *  nothing. `sameRepoElsewhere` maps the segments (by segmentStart) that run in
+ *  another folder of the same repository (#676) to that folder, relative to the
+ *  commit's folder. */
+export function precedingStagingPlan(cmd: string, cwd: string, commit: ParsedGitCommand, sameRepoElsewhere: ReadonlyMap<number, string> = new Map()): { everything: boolean; tracked: boolean; pathspecs: string[]; literal: string[]; opaque: boolean; mayStage: boolean } | null {
   const repoDir = gitRepoDir(cmd, cwd, commit);
   const plan = { everything: false, tracked: false, pathspecs: [] as string[], literal: [] as string[], opaque: false, mayStage: false };
   let found = false;
   for (const seg of parseGitCommands(cmd)) {
     if (seg.segmentStart >= commit.segmentStart) continue;
-    if (gitRepoDir(cmd, cwd, seg) !== repoDir) continue;
+    const prefix = sameRepoElsewhere.get(seg.segmentStart);
+    if (prefix === undefined && gitRepoDir(cmd, cwd, seg) !== repoDir) continue;
     const effect = gitIndexEffect(seg);
     if (effect === "none") continue;
     const sub = seg.subcommand || "";
@@ -1434,7 +1488,12 @@ export function precedingStagingPlan(cmd: string, cwd: string, commit: ParsedGit
     }
     if (seg.args.some((a) => a === "-n" || a === "--dry-run" || a === "--check" || /^-[A-Za-z]*n[A-Za-z]*$/.test(a))) continue;
     found = true;
-    const paths = [...seg.args.filter((a) => !a.startsWith("-")), ...seg.pathspecs];
+    const raw = [...seg.args.filter((a) => !a.startsWith("-")), ...seg.pathspecs];
+    // #676: staging run from another folder of the same repository names its
+    // paths relative to that folder: name them from the commit's folder. A
+    // pathspec with magic (`:/`, `:(top)…`) cannot be moved, so the whole tree counts.
+    if (prefix && raw.some((p) => p.startsWith(":"))) plan.everything = true;
+    const paths = raw.map((p) => (!prefix || isAbsoluteOrWinAbsolute(p) || p.startsWith(":") ? p : `${prefix}/${p}`));
     if (seg.subcommand === "rm" || seg.subcommand === "mv") { plan.literal.push(...paths); continue; }
     const flags = seg.args.filter((a) => a.startsWith("-"));
     const short = (letter: string) => flags.some((a) => /^-[A-Za-z]+$/.test(a) && a.includes(letter));
@@ -1734,6 +1793,65 @@ export function commitHasLeadingCd(cmd: string, parsed: ParsedGitCommand | null 
   return cd.dir !== null || cd.unverifiable !== null;
 }
 
+/** The command with the bodies of here-documents fed to cat, tee or git blanked:
+ *  they are text (a file's content, a commit message), and the file they land
+ *  in is named on the operator line, which stays. A body fed to anything else
+ *  (python, sh, node …), or on a line with a pipe, stays as it is. */
+export function blankDataHereDocs(cmd: string): string {
+  const lines = cmd.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const flat = unquotedText(line);
+    const m = /<<(-?)[^\S\n]*(['"]?)([A-Za-z0-9_.-]+)\2/.exec(line);
+    if (!m || flat.slice(m.index, m.index + 2) !== "<<" || line[m.index + 2] === "<" || flat.includes("|")) continue;
+    const word = resolveCommandWord(line);
+    if (!word || !["cat", "tee", "git"].includes(word.name)) continue;
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const body = lines[j].replace(/\r$/, "");
+      if ((m[1] === "-" ? body.replace(/^\t+/, "") : body) === m[3]) break;
+      lines[j] = "";
+    }
+    i = j;
+  }
+  return lines.join("\n");
+}
+
+/** Environment variables that make git, or a program git starts, run a command
+ *  the caller chooses (a diff tool, ssh, an editor, a pager, a password prompt,
+ *  a proxy, git's own helpers) or read configuration (core.hooksPath, aliases)
+ *  this check never sees (#675). They do the same job as `-c`. */
+const GIT_EXEC_VARIABLE = /(?<![A-Za-z0-9_])(GIT_EXTERNAL_DIFF|GIT_SSH_COMMAND|GIT_SSH|GIT_SEQUENCE_EDITOR|GIT_EDITOR|GIT_PAGER|PAGER|EDITOR|VISUAL|GIT_ASKPASS|SSH_ASKPASS|GIT_PROXY_COMMAND|GIT_EXEC_PATH|GIT_CONFIG_(?:COUNT|PARAMETERS|GLOBAL|SYSTEM|KEY_\d+|VALUE_\d+)|GIT_CONFIG)(?![A-Za-z0-9_])/g;
+/** An editor or pager value that runs nothing of the caller's choosing. */
+const EDITOR_RUNS_NOTHING = new Set(["", "cat", "true", ":"]);
+const EDITOR_OR_PAGER = new Set(["GIT_SEQUENCE_EDITOR", "GIT_EDITOR", "GIT_PAGER", "PAGER", "EDITOR", "VISUAL"]);
+
+/** The first variable of GIT_EXEC_VARIABLE a command names, or null. Any mention
+ *  counts (`FOO=x git …`, `export`, `read NAME`, `declare`), in the text as
+ *  written and with quotes and backslashes removed (`GIT_ED''ITOR`), outside the
+ *  text of a here-document fed to cat, tee or git and the quoted arguments of a
+ *  git command. An editor or pager set to cat, true, `:` or nothing is not counted. */
+export function gitExecVariable(cmd: string): string | null {
+  let text = blankDataHereDocs(cmd);
+  // A git command's own arguments set no variable: their quoted text (a commit
+  // message) is not read. Assignments before the git word stay.
+  for (const g of parseGitCommands(text)) {
+    if (text.slice(g.segmentStart, g.segmentStart + g.segment.length) !== g.segment) continue;
+    text = text.slice(0, g.segmentStart) + unquotedText(g.segment) + text.slice(g.segmentStart + g.segment.length);
+  }
+  for (const view of new Set([text, text.replace(/["'\\]/g, "")])) {
+    for (const m of view.matchAll(GIT_EXEC_VARIABLE)) {
+      const name = m[1];
+      if (EDITOR_OR_PAGER.has(name)) {
+        const value = /^=((?:[^\s;&|()<>"'\\]|\\.|"[^"]*"|'[^']*')*)(?=$|[\s;&|()<>])/.exec(view.slice((m.index ?? 0) + name.length));
+        if (value && EDITOR_RUNS_NOTHING.has(value[1].replace(/["'\\]/g, ""))) continue;
+      }
+      return name;
+    }
+  }
+  return null;
+}
+
 /** Why the repository a Git invocation targets cannot be resolved from the
  *  command text, or null when it can (#2): git's own `--git-dir`/`--work-tree`
  *  or an expanded `-C`, a `GIT_DIR`/`GIT_WORK_TREE`-style variable anywhere in
@@ -1741,6 +1859,14 @@ export function commitHasLeadingCd(cmd: string, parsed: ParsedGitCommand | null 
 export function commitTargetUnverifiable(cmd: string, parsed: ParsedGitCommand): string | null {
   if (parsed.unverifiable) return parsed.unverifiable;
   if (/\bGIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)=/.test(cmd)) return "a GIT_DIR / GIT_WORK_TREE-style variable points git elsewhere";
+  const exec = gitExecVariable(cmd);
+  if (exec) return `${exec} runs a program the guardrail cannot see, and it can change what this commit includes`;
+  // An earlier git command that may change the index (not a pure read, #669)
+  // and whose repository the text does not name (#676:
+  // `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add src/x && git commit`)
+  // may change this commit's index.
+  const earlier = parseGitCommands(cmd).find((g) => g.segmentStart < parsed.segmentStart && g.unverifiable && gitIndexEffect(g) !== "none");
+  if (earlier) return `an earlier git command: ${earlier.unverifiable}`;
   // An absolute -C wins over any cd; a relative one resolves against the cd target.
   if (parsed.cwdOverride && isAbsoluteOrWinAbsolute(parsed.cwdOverride)) return null;
   return leadingCd(cmd.slice(0, parsed.segmentStart)).unverifiable;
@@ -1882,6 +2008,25 @@ export function repoRelativePath(top: string, dir: string, file: string): string
   return out.replace(/\\/g, "/");
 }
 
+/** Does a word of `before` name `dir` or a folder above it (not a drive or
+ *  file-system root), read from the session's folder? */
+function namesFolderOrAbove(before: string, dir: string, cwd: string): boolean {
+  const win = process.platform === "win32";
+  const key = (p: string) => { const k = resolve(p).replace(/\\/g, "/").replace(/\/+$/, ""); return win ? k.toLowerCase() : k; };
+  const target = key(dir);
+  for (const { segment } of splitShellSegments(before)) {
+    for (const { word } of shellWords(segment)) {
+      const w = word.replace(/^\d*[<>&|]+/, "").replace(/^[^=]*=/, "");
+      if (!w || w.startsWith("-") || /[$`]/.test(w)) continue;
+      let full: string;
+      try { full = key(resolveDir(w, cwd)); } catch { continue; }
+      if (full === key(parse(full).root)) continue;
+      if (target === full || target.startsWith(`${full}/`)) return true;
+    }
+  }
+  return false;
+}
+
 async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, parsed: ParsedGitCommand, governance: SessionGovernance): Promise<CommitCheck> {
   const unverifiable = commitTargetUnverifiable(cmd, parsed);
   if (unverifiable) return { offending: [], unverifiable, nothing: true };
@@ -1947,7 +2092,36 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
   // runs, so the cached diff above is not the index the commit will see. Fold in
   // what that staging will add; when it cannot be established, name the whole
   // tree so the commit is refused rather than guessed (#282).
-  const staging = precedingStagingPlan(cmd, cwd, parsed);
+  // #676: a staging segment that runs in another folder (`git -C src add x`, a
+  // link to the repository) is this commit's when git names the same top level.
+  const topOf = async (dir: string): Promise<string | null> => {
+    let res: { stdout: string; code: number };
+    try { res = await pi.exec("git", ["-C", dir, "rev-parse", "--show-toplevel"], { cwd }); } catch { return null; }
+    if (!res || res.code !== 0) return null;
+    return canonicalRepoPath(String(res.stdout || "").split("\n")[0].trim() || dir);
+  };
+  const sameRepoElsewhere = new Map<number, string>();
+  let commitTop: string | null | undefined;
+  for (const seg of stagingSegmentsBefore(cmd, parsed)) {
+    const dir = gitRepoDir(cmd, cwd, seg);
+    if (dir === repoDir) continue;
+    if (commitTop === undefined) commitTop = await topOf(repoDir);
+    if (commitTop === null) return { offending: [], unverifiable: "git could not name the repository this commit targets", nothing: true };
+    // A folder git cannot read yet (one the command makes first) is this
+    // repository's when it sits inside the commit's top level. Outside it, an
+    // earlier part of the command that names it or a folder above it may make it
+    // a link to this repository (`ln -s <repo> /tmp/l && git -C /tmp/l add
+    // src/x`), so the commit asks.
+    const real = nearestRealPath(dir);
+    const segTop = await topOf(dir);
+    const inside = (() => { const rel = relative(commitTop, canonicalRepoPath(real)); return !rel.startsWith("..") && !isAbsolute(rel); })();
+    if (segTop === null && !inside && namesFolderOrAbove(cmd.slice(0, seg.segmentStart), dir, cwd)) return { offending: [], unverifiable: `git cannot read ${dir} yet, and an earlier part of the command may make it`, nothing: true };
+    if (segTop === null ? !inside : segTop !== commitTop) continue;
+    // Both folders as git resolves them, so a link to the repository adds no
+    // prefix, in their real letter case (a pathspec is case-sensitive on Windows too).
+    sameRepoElsewhere.set(seg.segmentStart, relative(nearestRealPath(repoDir), real).replace(/\\/g, "/"));
+  }
+  const staging = precedingStagingPlan(cmd, cwd, parsed, sameRepoElsewhere);
   if (staging) {
     const add = (list: string[] | null, fallback: string) => {
       if (list === null) { files.push(fallback); return; }
@@ -4244,6 +4418,122 @@ export function writesProdUnlock(p: string, cwd: string): boolean {
   return false;
 }
 
+/** Git's own hooks, config and info folder (#677): a hook runs on a plain
+ *  `git commit` and can stage anything; config and info steer what git runs
+ *  (core.hooksPath, filters, attributes). Matched inside a word as written
+ *  (`.git/hooks/x`, `"$GIT_DIR/hooks/x"`, a script string), with a submodule's
+ *  or a linked worktree's folder too. */
+const GIT_INTERNAL_PATH = /(?:\.git|\$\{?GIT_(?:COMMON_)?DIR\}?)[\\/]+(?:(?:modules|worktrees)[\\/]+[^\\/\s'"]+[\\/]+)*(?:hooks|info|config(?:\.worktree)?)(?![A-Za-z0-9_-])/i;
+/** The user's global git config and attributes (~/.gitconfig, ~/.config/git/…,
+ *  $XDG_CONFIG_HOME/git/…), as a shell spells them: they steer every repository
+ *  the same way .git/config does (core.hooksPath, filters, includes). */
+const GLOBAL_GIT_CONFIG_SPELLED = /(?:(?:~|\$\{?HOME\}?|%(?:HOME|USERPROFILE)%|\$env:(?:HOME|USERPROFILE))[\\/]+(?:\.gitconfig|\.config[\\/]+git[\\/]+(?:config|attributes))|(?:\$\{?XDG_CONFIG_HOME\}?|%XDG_CONFIG_HOME%|\$env:XDG_CONFIG_HOME)[\\/]+git[\\/]+(?:config|attributes))(?![A-Za-z0-9_.-])/i;
+/** git config keys that make a plain `git add` or `git commit` run a program or
+ *  read config this check never sees: a hooks folder, a file-system monitor, a
+ *  filter driver, an included file, another work tree or attributes file. */
+const GIT_HOOK_CONFIG_KEY = /^(?:core\.(?:hookspath|fsmonitor|worktree|attributesfile)|include\.path|includeif\..+\.path|filter\..+\.(?:clean|smudge|process))$/i;
+const GIT_INTERNAL_BLOCK = "coop guardrails: blocked. git's own hooks, config and info folder (.git/hooks, .git/config, .git/info, the global git config, and settings such as core.hooksPath) run or steer every git command, commits included, so a session never changes them. Ask the user to make this change.";
+/** Programs that copy, move or unpack into a folder they name. */
+const COPY_INTO_PROGRAMS = new Set(["cp", "mv", "rsync", "ln", "install", "tar", "unzip", "cpio", "ditto", "scp", "rclone", "7z", "robocopy", "xcopy", "copy", "move", "copy-item", "move-item"]);
+
+/** Is this absolute path the user's global git config or attributes file? */
+function isGlobalGitConfig(full: string): boolean {
+  const win = process.platform === "win32";
+  const key = (q: string) => { const k = resolve(q).replace(/\\/g, "/"); return win ? k.toLowerCase() : k; };
+  const target = key(full);
+  const homes = [...new Set([coopHomeDir(), process.env.HOME, process.env.USERPROFILE].filter((h): h is string => !!h))];
+  const configHomes = [...homes.map((h) => join(h, ".config")), ...(process.env.XDG_CONFIG_HOME ? [process.env.XDG_CONFIG_HOME] : [])];
+  if (homes.some((h) => target === key(join(h, ".gitconfig")))) return true;
+  return configHomes.some((c) => target === key(join(c, "git", "config")) || target === key(join(c, "git", "attributes")));
+}
+
+/** Does a file tool's write to `p` land in git's own hooks, config or info
+ *  folder, or the global git config (as written, resolved, along its links, or
+ *  by its real name: a Windows short name such as GIT~1)? */
+export function writesGitInternals(p: string, cwd: string): boolean {
+  if (!p) return false;
+  let real = "";
+  try { real = nearestRealPath(resolve(cwd || ".", p === "~" || /^~[/\\]/.test(p) ? join(coopHomeDir(), p.slice(1)) : p)); } catch { /* not a path */ }
+  const views = [p, ...linkChain(p, cwd), ...(real ? [real] : [])];
+  return views.some((v) => GIT_INTERNAL_PATH.test(v.replace(/\\/g, "/")) || GLOBAL_GIT_CONFIG_SPELLED.test(v) || (isAbsoluteOrWinAbsolute(v) && isGlobalGitConfig(v)));
+}
+
+/** The words of a shell segment as bash splits them (see resolveCommandWord),
+ *  each with its quotes as written (`raw`) and removed (`word`). */
+function shellWords(segment: string): { raw: string; word: string }[] {
+  return [...segment.matchAll(new RegExp(SHELL_WORD_RE.source, "g"))].map((m) => ({ raw: m[0], word: m[0].replace(/\$(?=')/g, "").replace(/["']/g, "") }));
+}
+
+/** The hook-running key a `git config` invocation sets (GIT_HOOK_CONFIG_KEY),
+ *  `--edit` when it opens a config file to edit, or null for a read or another
+ *  key. Any scope counts (--local, --global, --file). */
+function gitConfigHookWrite(git: ParsedGitCommand): string | null {
+  const args = git.args;
+  const long = (a: string, names: string[]) => names.includes(normalizeGitLongOption(a.split("=")[0], names).slice(2));
+  // The action word of `git config set|unset|get|list|edit …` (git 2.46).
+  const action = args.find((a) => !a.startsWith("-")) || "";
+  if (args.some((a) => a === "-e" || (a.startsWith("--") && long(a, ["edit"]))) || action === "edit") return "git config --edit";
+  const keyAt = args.findIndex((a) => GIT_HOOK_CONFIG_KEY.test(a));
+  if (keyAt < 0) return null;
+  const reads = ["get", "get-all", "get-regexp", "get-urlmatch", "list"];
+  if (args.some((a) => a === "-l" || (a.startsWith("--") && long(a, reads))) || reads.includes(action)) return null;
+  const writes = ["add", "replace-all", "unset", "unset-all"];
+  // `git config <key>` with no value reads it; a value after it, or a write action, sets it.
+  const valueAfter = args.slice(keyAt + 1).some((a) => !a.startsWith("-"));
+  if (valueAfter || args.some((a) => a.startsWith("--") && long(a, writes)) || ["set", "unset"].includes(action)) return `git config ${args[keyAt]}`;
+  return null;
+}
+
+/** The first word of a shell command that can change git's own hooks, config
+ *  or info folder or the global git config (#677), or null: a word that names
+ *  one in a segment that does more than read (a redirect, tee, cp, mv, ln,
+ *  chmod, sed -i, a script string), also with its backslash escapes read as bash
+ *  reads them or as an unquoted glob over a `.git` folder, a relative path that
+ *  resolves into one after a literal `cd`, the `.git` folder itself as what cp /
+ *  mv / tar … copy into, or a `git config` that sets a hook-running key. The
+ *  text of a here-document written by cat or tee is not read (its target file
+ *  is), and neither is the prose of a `gh pr` / `gh issue` title or body. */
+export function shellGitInternalsTarget(cmd: string, cwd: string): string | null {
+  let dir = resolve(cwd || ".");
+  const short = (t: string) => (t.length > 120 ? `${t.slice(0, 120)}…` : t);
+  for (const { segment } of splitShellSegments(blankDataHereDocs(cmd))) {
+    const words = shellWords(segment.trim()).map((w) => ({ raw: w.raw, word: w.word }));
+    while (words.length && /^[({]+$/.test(words[0].word)) words.shift();
+    const toks = words.map((w) => w.word);
+    const first = programName((toks[0] || "").replace(/^[({]+/, ""));
+    if ((first === "cd" || first === "pushd") && toks[1] && !SHELL_EXPANDS_OPERAND.test(toks[1]) && !toks[1].startsWith("-")) { dir = resolveDir(toks[1], dir); continue; }
+    const word = resolveCommandWord(segment);
+    if (word && word.name === "git") {
+      const git = parseGitSegment(segment.trim(), 0);
+      const hook = git && git.subcommand === "config" ? gitConfigHookWrite(git) : null;
+      if (hook) return hook;
+    }
+    if (segmentOnlyReads(segment)) continue;
+    const copies = !!word && COPY_INTO_PROGRAMS.has(word.name);
+    // gh pr / gh issue send their title and body to GitHub: prose there is not a path.
+    const ghProse = !!word && word.name === "gh" && /^(pr|issue)$/i.test(toks.slice(1).find((t) => !t.startsWith("-")) || "");
+    for (const [at, { raw, word: tok }] of words.entries()) {
+      const t = tok.replace(/^\d*[<>&|]+/, "");
+      if (!t) continue;
+      if (ghProse && /\s/.test(t)) continue;
+      // Named anywhere in a word, the first included (a script line on stdin),
+      // as written or with bash's backslash escapes read (.git/hook\s).
+      for (const v of new Set([t, t.replace(/\\(.)/g, "$1")])) {
+        if (GIT_INTERNAL_PATH.test(v) || GLOBAL_GIT_CONFIG_SPELLED.test(v)) return short(t);
+      }
+      // An unquoted glob or brace over a .git folder (.git/hoo*, .git/{hooks,x}).
+      if (/[*?[{]/.test(unquotedText(raw)) && /(?:^|[\\/])\.git(?:[\\/*?[{]|$)/i.test(t)) return short(t);
+      if (at === 0 || t.startsWith("-") || /[$`]/.test(t)) continue;
+      let full: string;
+      try { full = nearestRealPath(resolveDir(t, dir)); } catch { continue; }
+      const flat = full.replace(/\\/g, "/");
+      if (GIT_INTERNAL_PATH.test(flat) || isGlobalGitConfig(full)) return t;
+      if (copies && /(?:^|\/)\.git\/*$/i.test(flat)) return t;
+    }
+  }
+  return null;
+}
+
 /** First secret-looking path token in a bash command, or null. Mirrors the
  *  read/edit/write secret gate so bash isn't an unguarded exfil path
  *  (`cat .env`, `cp .env /tmp`, `curl -F f=@.env`, `base64 .env`, `>.env`). */
@@ -4684,6 +4974,11 @@ const fileRule: Rule = {
       audit({ cwd: ctx.cwd, kind: "secret-confirm", tool, decision: "blocked", label: "production unlock", detail: "prod-unlock-self" });
       return block(PROD_UNLOCK_SELF_BLOCK);
     }
+    // #677: git's own hooks, config and info folder; no confirmation overrides it.
+    if (writes && path && writesGitInternals(path, ctx.cwd)) {
+      audit({ cwd: ctx.cwd, kind: "danger-confirm", tool, decision: "blocked", label: "git internals", detail: "git-internals" });
+      return block(GIT_INTERNAL_BLOCK);
+    }
     // CW2: the change history is the person's record; while the feature is on, no
     // model read or write reaches it, by any spelling or link. Off runs no history
     // code at all (the tool path is exactly as before the feature).
@@ -5090,6 +5385,12 @@ const gitCommitRule: Rule = {
   id: "git-commit",
   applies: isShell,
   check: async ({ ctx, command }, session) => {
+    // #677: a hook written now runs on the next plain `git commit` and can stage
+    // anything, so a shell change to git's hooks, config or info is blocked.
+    if (shellGitInternalsTarget(command, ctx.cwd)) {
+      audit({ cwd: ctx.cwd, kind: "danger-confirm", tool: "bash", decision: "blocked", label: "git internals", detail: "git-internals" });
+      return block(GIT_INTERNAL_BLOCK);
+    }
     // CW1: a shell write to .coop/rules/ is judged first (it fires only on a
     // command that names a .coop/rules/ path or the approval ledger).
     const rulesWrite = await clientRulesShellCheck(ctx, command, session);

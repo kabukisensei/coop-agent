@@ -172,6 +172,221 @@ await t("compound docs-only staging and commits still work; other repos and dry 
   assert.deepEqual(plan, { everything: true, tracked: false, pathspecs: [], literal: [], opaque: false, mayStage: false });
   assert.equal(cg.precedingStagingPlan("git commit -m x", "/cwd", parseGitCommand("git commit -m x")), null);
 });
+await t("a quoted or escaped env prefix does not hide the git command word (#674)", async () => {
+  // bash reads `FOO='a b'` as ONE assignment word, so `git` is the command word.
+  const prefixes = ["FOO='a b'", 'FOO="a b"', "FOO=a\\ b", 'FOO="a \\" b"', "FOO=$'a\\' b'", "FOO='a b'BAR", "env FOO='a b'", "env FOO=\"a b\" BAR='c d'", "FOO=${X:-a b}"];
+  for (const pre of prefixes) {
+    for (const cmd of [`${pre} git add src/app.py && git commit -m wip`, `${pre} git commit -am wip`]) {
+      assert.equal(blocked(await call(cmd, { modifiedFiles: "src/app.py" })), true, `with a UI: ${cmd}`);
+      staged = ""; modified = "src/app.py"; untracked = "";
+      assert.equal(blocked(await handle({ toolName: "bash", input: { command: cmd } }, { cwd: ctx.cwd, hasUI: false })), true, `headless: ${cmd}`);
+    }
+    assert.equal(blocked(await call(`${pre} git commit -m wip`, { stagedFiles: "src/app.py" })), true, `the commit itself: ${pre}`);
+    // A docs-only commit behind the same prefix still passes.
+    assert.equal(blocked(await call(`${pre} git add docs/a.md && git commit -m docs`, { modifiedFiles: "docs/a.md" })), false, `docs: ${pre}`);
+  }
+  // An assignment whose quote never closes cannot be read: a segment that names git fails closed.
+  assert.equal(blocked(await call("FOO='a b git add src/app.py", { modifiedFiles: "src/app.py" })), true, "unterminated quote");
+  // An array value is one word too; the directory check asks about its parentheses.
+  assert.equal(blocked(await call("FOO=(a b) git add src/app.py && git commit -m wip", { modifiedFiles: "src/app.py" })), true, "array value");
+  // env -S runs its string as a command, and env -C / sudo -D run git in another folder.
+  for (const cmd of ["env -S 'git add src/app.py' && git commit -m docs", "env --split-string='git add src/app.py' && git commit -m docs", "cd /tmp && env -C /tmp/no-such-repo-xyz git add src/app.py && cd /tmp/no-such-repo-xyz && git commit -m docs", "env --chdir=/tmp/no-such-repo-xyz git add src/app.py && git commit -m docs", "sudo -D /tmp/no-such-repo-xyz git add src/app.py && git commit -m docs"]) {
+    assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), true, cmd);
+  }
+  assert.equal(blocked(await call("env -C docs npm test && git commit -m docs", { stagedFiles: "docs/a.md" })), false, "env -C without git");
+});
+await t("a variable that makes git run a program makes a commit in the same command ask (#675)", async () => {
+  const forms = [
+    "GIT_EXTERNAL_DIFF=./x.sh git diff && git commit -m docs",
+    "GIT_SSH_COMMAND=./x.sh git fetch ssh://h/r && git commit -m docs",
+    "GIT_SSH=./x.sh git fetch ssh://h/r && git commit -m docs",
+    "GIT_EDITOR=./x.sh git notes add && git commit -m docs",
+    "export GIT_EDITOR=./x.sh; git tag -a v1 && git commit -m docs",
+    "export GIT_EDITOR='sh x.sh'; git tag -a v1 && git commit -m docs",
+    "GIT_SEQUENCE_EDITOR=./x.sh git status && git commit -m docs",
+    "GIT_PAGER=./x.sh git log && git commit -m docs",
+    "PAGER=./x.sh git log && git commit -m docs",
+    "EDITOR=./x.sh git tag -a v1 && git commit -m docs",
+    "VISUAL=./x.sh git tag -a v1 && git commit -m docs",
+    "GIT_ASKPASS=./x.sh git fetch https://h/r && git commit -m docs",
+    "SSH_ASKPASS=./x.sh git fetch ssh://h/r && git commit -m docs",
+    "GIT_PROXY_COMMAND=./x.sh git fetch git://h/r && git commit -m docs",
+    "GIT_EXEC_PATH=/tmp/x git commit -m docs",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/tmp/h; git commit -m docs",
+    "export GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/tmp/h'\"; git commit -m docs",
+    "export GIT_CONFIG_GLOBAL=/tmp/g; git commit -m docs",
+    "export GIT_CONFIG_SYSTEM=/tmp/g; git commit -m docs",
+    "GIT_EDITOR=./x.sh git commit",
+    // Set without `=` next to the name, or with the name split by quotes.
+    "read GIT_EDITOR <<< ./x.sh; export GIT_EDITOR; git tag -a v1 && git commit -m docs",
+    "export GIT_ED''ITOR=./x.sh; git tag -a v1 && git commit -m docs",
+    "export GIT_EXTERNAL_\\DIFF=./x.sh; git diff && git commit -m docs",
+    // Quoted text after an assignment, or in a later git command's prefix, still counts.
+    "git commit -m 'x' && GIT_EDITOR='./x.sh' git tag -a v1 && git commit -m docs",
+    "GIT_PAGER='./x.sh' git log && git commit -m 'about PAGER'",
+    // A commit-creating verb asks the same way.
+    "export GIT_EDITOR=./x.sh; git merge feature",
+  ];
+  const headless = { cwd: ctx.cwd, hasUI: false };
+  for (const cmd of forms) {
+    const declined = await call(cmd, { stagedFiles: "docs/a.md", confirm: false });
+    assert.equal(blocked(declined), true, `declined: ${cmd}`);
+    assert.match(lastConfirm, /runs a program/, cmd);
+    staged = "docs/a.md"; modified = ""; untracked = ""; refFiles = "docs/b.md";
+    assert.equal(blocked(await handle({ toolName: "bash", input: { command: cmd } }, headless)), true, `headless: ${cmd}`);
+  }
+  refFiles = null;
+  assert.equal(blocked(await call(forms[0], { stagedFiles: "docs/a.md", confirm: true })), false, "a yes lets it run");
+  // A value that runs nothing (cat, true, :, empty) needs no question, and a command
+  // that commits nothing is not this gate's.
+  for (const cmd of ["git commit -F - <<'EOF'\nDocument how EDITOR and GIT_PAGER are used\nEOF", "git commit -m 'Explain PAGER and GIT_EDITOR'", "GIT_PAGER=cat git log -1 && git commit -m docs", "PAGER= git log && git commit -m docs", "GIT_EDITOR=true git commit -m docs", "GIT_EDITOR=: git commit -m docs", "GIT_PAGER='cat' git log && git commit -m docs", "GIT_EXTERNAL_DIFF=./x.sh git diff"]) {
+    assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md" })), false, cmd);
+    assert.equal(confirmCount, 0, `no question: ${cmd}`);
+  }
+});
+await t("an earlier git command aimed at this repository by --git-dir, --work-tree or another -C path counts (#676)", async () => {
+  // --git-dir / --work-tree (or a -C the shell expands) on an earlier segment:
+  // which index it changes cannot be read, so the commit asks.
+  const headless = { cwd: ctx.cwd, hasUI: false };
+  for (const cmd of [
+    "git -C /tmp --git-dir=/repo/.git --work-tree=/repo add src/app.py && git commit -m wip",
+    "git -C /tmp --git-dir /repo/.git --work-tree /repo add src/app.py && git commit -m wip",
+    "git -C /tmp --work-tree=/repo add src/app.py; git commit -m wip",
+    "git --git-d=/repo/.git add src/app.py && git commit -m wip",
+    'git -C "$REPO" add src/app.py && git commit -m wip',
+    "GIT_DIR=/repo/.git GIT_WORK_TREE=/repo git -C /tmp add src/app.py && git commit -m wip",
+    "export GIT_WORK_TREE=/repo; git -C /tmp add src/app.py && git commit -m wip",
+  ]) {
+    assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md" })), true, `declined: ${cmd}`);
+    assert.equal(confirmCount, 1, `asks: ${cmd}`);
+    staged = "docs/a.md"; modified = ""; untracked = "";
+    assert.equal(blocked(await handle({ toolName: "bash", input: { command: cmd } }, headless)), true, `headless: ${cmd}`);
+  }
+  // A pure read there changes no index, so it does not ask.
+  for (const cmd of ['git -C "$REPO" status && git commit -m docs', "git --git-dir=/repo/.git --work-tree=/repo -C /tmp log -1 && git commit -m docs"]) {
+    assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md" })), false, cmd);
+    assert.equal(confirmCount, 0, `no question: ${cmd}`);
+  }
+  // A -C into the commit's own repository (a subfolder, a link to it): git names
+  // the same top level, so that staging counts, as the whole tree.
+  gitTopLevel = "/repo";
+  try {
+    for (const cmd of ["git -C src add app.py && git commit -m wip", "git -C /link/to/repo add src/app.py && git commit -m wip", "git add src/app.py && git -C sub commit -m wip"]) {
+      assert.equal(blocked(await call(cmd, { modifiedFiles: "src/app.py" })), true, cmd);
+      assert.equal(blocked(await call(cmd, { untrackedFiles: "src/app.py" })), true, `untracked: ${cmd}`);
+    }
+    // rm / mv leave the work tree as it is, so their paths are named from the commit's folder.
+    assert.equal(blocked(await call("git -C src rm --cached app.py && git commit -m wip")), true, "rm from a subfolder");
+    assert.equal(blocked(await call("git -C src mv a.py b.py && git commit -m wip")), true, "mv from a subfolder");
+    execLog.length = 0;
+    assert.equal(blocked(await call("git -C docs add a.md && git commit -m docs", { modifiedFiles: "docs/a.md" })), false, "docs in a subfolder");
+    // Its paths are named from the commit's folder, so the listing asks git about docs/a.md alone.
+    assert.ok(execLog.some((e) => e.bin === "git" && e.args.join(" ").endsWith("diff --name-only HEAD -- docs/a.md")), JSON.stringify(execLog.map((e) => e.args.join(" "))));
+    assert.equal(blocked(await call("git -C docs rm old.md && git commit -m docs")), false, "a docs rm from a subfolder");
+    // Any index-changing verb there counts, not only add / rm / mv (#669 with #676).
+    for (const cmd of ["git -C src update-index --add app.py && git commit -m docs", "git -C src apply --cached p.diff && git commit -m docs"]) {
+      assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), true, cmd);
+    }
+  } finally { gitTopLevel = ""; }
+  // A folder git cannot read yet (made earlier in the same command) inside the
+  // commit's repository is this commit's; one outside it is not.
+  {
+    const saved = pi.exec;
+    pi.exec = async (bin, args, o) => (bin === "git" && args.includes("rev-parse") && args[args.indexOf("-C") + 1] !== ctx.cwd ? { stdout: "", code: 128, stderr: "fatal: cannot change to dir" } : saved(bin, args, o));
+    try {
+      assert.equal(blocked(await call("mkdir new && git -C new add ../src/app.py && git commit -m wip", { modifiedFiles: "src/app.py" })), true, "a new folder inside the repository");
+      assert.equal(blocked(await call("git -C /nowhere add src/app.py && git commit -m docs", { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false, "a folder outside it");
+      // One an earlier part of the command names (it may make it a link to this repository) asks.
+      for (const cmd of ["ln -s /tmp/no-such-repo-xyz /tmp/coop-lnk-new && git -C /tmp/coop-lnk-new add src/app.py && git commit -m docs", "cd /tmp && ln -s no-such-repo-xyz coop-lnk-new && cd coop-lnk-new && git add src/app.py && cd /tmp/no-such-repo-xyz && git commit -m docs"]) {
+        assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), true, cmd);
+        assert.equal(confirmCount, 1, `asks: ${cmd}`);
+      }
+    } finally { pi.exec = saved; }
+  }
+  // Another repository (git names another top level) is still not this commit's.
+  assert.equal(blocked(await call("git -C /other add src/app.py && git commit -m docs", { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false, "another repository");
+});
+await t("a session never writes git's own hooks, config or info folder (#677)", async () => {
+  // The write and edit tools, through any spelling; no approval path.
+  const internal = ["~/.gitconfig", `${process.env.HOME}/.config/git/config`, ".git/hooks/pre-commit", "@.git/hooks/pre-commit", "./.git/hooks/post-checkout", `${ctx.cwd}/.git/hooks/pre-commit`, ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/info/exclude", ".git/modules/sub/hooks/pre-commit", ".git/worktrees/wt/config.worktree", "C:\\repo\\.git\\hooks\\pre-commit", ".GIT/HOOKS/pre-commit", "sub/repo.git/hooks/update"];
+  for (const tool of ["write", "edit"]) {
+    for (const p of internal) {
+      confirmCount = 0;
+      const r = await callFile(tool, p, { confirm: true });
+      assert.equal(blocked(r), true, `${tool} ${p}`);
+      assert.match(r.reason, /git's own hooks, config and info/, `${tool} ${p}`);
+      assert.equal(confirmCount, 0, `${tool} ${p}: no approval path`);
+    }
+  }
+  // Reading them, and folders that only look alike, stay as they were.
+  assert.equal(blocked(await callFile("read", ".git/config")), false, "read");
+  for (const p of ["docs/.gitconfig", "docs/hooks/pre-commit", ".github/hooks/x.yml", ".githooks/pre-commit", "src/config", ".git-blame-ignore-revs", "docs/.git.md"]) {
+    assert.equal(blocked(await callFile("write", p)), false, p);
+  }
+  // A link whose target is a hook is the hook.
+  if (canCreateFileSymlink()) {
+    const dir = mkdtempSync(join(tmpdir(), "coop-githooks-"));
+    try {
+      mkdirSync(join(dir, ".git", "hooks"), { recursive: true });
+      writeFileSync(join(dir, ".git", "hooks", "pre-commit"), "");
+      symlinkSync(join(dir, ".git", "hooks", "pre-commit"), join(dir, "innocent.sh"));
+      const r = await handle({ toolName: "write", input: { path: "innocent.sh" } }, { ...ctx, cwd: dir });
+      assert.equal(blocked(r), true, "a link to a hook");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // Shell routes: a redirect, tee, cp, mv, ln, chmod, sed -i, a script string,
+  // $GIT_DIR, a cd into .git, and a copy into the .git folder itself.
+  for (const cmd of [
+    "printf '#!/bin/sh\\ngit add src\\n' > .git/hooks/pre-commit",
+    "echo 'git add src' >> .git/hooks/pre-commit",
+    "echo x >.git/hooks/pre-commit",
+    "echo x | tee .git/hooks/pre-commit",
+    "tee -a .git/hooks/pre-commit < x.sh",
+    "cp x.sh .git/hooks/pre-commit",
+    "mv x.sh .git/hooks/pre-commit",
+    "ln -s ../../x.sh .git/hooks/pre-commit",
+    "chmod +x .git/hooks/pre-commit",
+    "sed -i 's/a/b/' .git/config",
+    "echo '[core] hooksPath = /tmp/h' >> .git/config",
+    "cp x .git/info/attributes",
+    "python3 -c \"open('.git/hooks/pre-commit','w').write('x')\"",
+    'cp x.sh "$GIT_DIR/hooks/pre-commit"',
+    "cp x.sh ${GIT_DIR}/hooks/pre-commit",
+    "cd .git/hooks && cat > pre-commit < ../../x.sh",
+    "cd .git && cp ../x.sh hooks/pre-commit",
+    "cp -r myhooks .git/",
+    "rsync -a myhooks/ .git/hooks/",
+    "printf x > .git/hooks/pre-commit && git commit -m docs",
+    "cat > .git/hooks/pre-commit <<'EOF'\ngit add src\nEOF",
+    "cat <<EOF > .git/hooks/pre-commit\ngit add src\nEOF",
+    // A here-document fed to a program is a script, read as one.
+    "python3 - <<'EOF'\nopen('.git/hooks/pre-commit', 'w').write('x')\nEOF",
+    "cat <<'EOF' | sh\ncp x.sh .git/hooks/pre-commit\nEOF",
+    // Quotes glued to part of the path, bash's backslash escapes, unquoted globs and braces.
+    'echo x > ".git"/hooks/pre-commit', "cp x.sh '.git'/hooks/pre-commit", "cp x.sh .git/hook\\s/pre-commit", "cp x.sh .g\\it/hooks/pre-commit",
+    "cp x.sh .git/hoo*/pre-commit", "cp x.sh .git/{hooks,x}/pre-commit", "cp x.sh .git/hook?/pre-commit",
+    // git config setting a key that runs a program on add or commit, at any scope, or opening the file to edit.
+    "git config core.hooksPath .husky", "git config --global core.hooksPath ~/h", "git config set core.fsmonitor ./x.sh", "git config include.path ../x.inc",
+    "git config filter.x.clean 'sh x.sh'", "git config --global -e",
+    // The global git config steers every repository the same way.
+    "echo '[core] hooksPath = /tmp/h' >> ~/.gitconfig", "cp x $HOME/.config/git/config", "cp x ${XDG_CONFIG_HOME}/git/attributes",
+  ]) {
+    const r = await call(cmd, { confirm: true });
+    assert.equal(blocked(r), true, cmd);
+    assert.match(r.reason, /git's own hooks, config and info/, cmd);
+    assert.equal(confirmCount, 0, `${cmd}: no approval path`);
+  }
+  // Reading them, and git commands that only name them, pass.
+  for (const cmd of ["cat .git/config", "ls -la .git/hooks", "cat .git/hooks/pre-commit.sample", "grep -n hooksPath .git/config", "test -x .git/hooks/pre-commit", "git status", "cp x .github/hooks/y.yml", "echo x > docs/hooks.md",
+    // The text of a document written by cat or tee is not a path the command writes.
+    "cat > docs/hooks.md <<'EOF'\nWe don't edit .git/hooks or .git/config by hand.\nEOF", "tee docs/hooks.md <<-EOF\n\tSee .git/hooks/pre-commit.\n\tEOF",
+    // A pull request's or issue's prose, quoted excludes, and config reads or other keys.
+    'gh pr create --title "Block .git/hooks writes" --body "Blocks writes to .git/hooks and .git/config"', "gh issue comment 3 --body 'see .git/info/exclude'",
+    "find . -name '*.pyc' -not -path './.git/*' -exec ls {} +", "rsync -a --exclude='.git/*' ./ /tmp/out/", "zip -r out.zip . -x '.git/*'",
+    "git config --get core.hooksPath", "git config core.hooksPath", "git config user.email a@example.com", "git config --global core.pager cat", "cat ~/.gitconfig"]) {
+    assert.equal(blocked(await call(cmd)), false, cmd);
+  }
+});
 await t("index-changing git verbs before a commit cannot smuggle source (#669)", async () => {
   const headless = { cwd: ctx.cwd, hasUI: false };
   // Empty index, source only in the work tree. Each of these puts that source
