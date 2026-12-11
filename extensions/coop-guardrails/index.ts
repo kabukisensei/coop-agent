@@ -3192,7 +3192,7 @@ function dangerLabel(cmd: string): string | null {
 /** Shell words with quotes resolved: `-Q"DELETE FROM t"` is one word, `-Q DELETE`
  *  two. `dynamic` marks a word whose text the shell would still expand (an
  *  unquoted or double-quoted `$` or a backtick), so its SQL cannot be read. */
-export function shellWords(segment: string): { text: string; dynamic: boolean }[] {
+export function sqlShellWords(segment: string): { text: string; dynamic: boolean }[] {
   const out: { text: string; dynamic: boolean }[] = [];
   let text = "", dynamic = false, inWord = false;
   const s = segment;
@@ -3332,7 +3332,7 @@ export function shellSqlCalls(cmd: string, cwd = ""): ShellSqlCall[] {
   for (const { segment } of splitShellSegments(cmd || "")) {
     const word = resolveCommandWord(segment);
     if (!word) continue;
-    const words = shellWords(segment.slice(word.charOffset));
+    const words = sqlShellWords(segment.slice(word.charOffset));
     const name = word.name.replace(/\.exe$/, "");
     if (SQL_CLIENTS.has(name)) {
       if (name === "bcp") calls.push(bcpCall(words));
