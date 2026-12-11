@@ -1436,6 +1436,25 @@ export function repoRelativePath(top: string, dir: string, file: string): string
   return out.replace(/\\/g, "/");
 }
 
+/** Does a word of `before` name `dir` or a folder above it (not a drive or
+ *  file-system root), read from the session's folder? */
+function namesFolderOrAbove(before: string, dir: string, cwd: string): boolean {
+  const win = process.platform === "win32";
+  const key = (p: string) => { const k = resolve(p).replace(/\\/g, "/").replace(/\/+$/, ""); return win ? k.toLowerCase() : k; };
+  const target = key(dir);
+  for (const { segment } of splitShellSegments(before)) {
+    for (const { word } of shellWords(segment)) {
+      const w = word.replace(/^\d*[<>&|]+/, "").replace(/^[^=]*=/, "");
+      if (!w || w.startsWith("-") || /[$`]/.test(w)) continue;
+      let full: string;
+      try { full = key(resolveDir(w, cwd)); } catch { continue; }
+      if (full === key(parse(full).root)) continue;
+      if (target === full || target.startsWith(`${full}/`)) return true;
+    }
+  }
+  return false;
+}
+
 async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, parsed: ParsedGitCommand, governance: SessionGovernance): Promise<CommitCheck> {
   const unverifiable = commitTargetUnverifiable(cmd, parsed);
   if (unverifiable) return { offending: [], unverifiable, nothing: true };
@@ -1511,13 +1530,18 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
     if (commitTop === undefined) commitTop = await topOf(repoDir);
     if (commitTop === null) return { offending: [], unverifiable: "git could not name the repository this commit targets", nothing: true };
     // A folder git cannot read yet (one the command makes first) is this
-    // repository's when it sits inside the commit's top level.
-    const real = canonicalRepoPath(nearestRealPath(dir));
+    // repository's when it sits inside the commit's top level. Outside it, an
+    // earlier part of the command that names it or a folder above it may make it
+    // a link to this repository (`ln -s <repo> /tmp/l && git -C /tmp/l add
+    // src/x`), so the commit asks.
+    const real = nearestRealPath(dir);
     const segTop = await topOf(dir);
-    const inside = (() => { const rel = relative(commitTop, real); return !rel.startsWith("..") && !isAbsolute(rel); })();
+    const inside = (() => { const rel = relative(commitTop, canonicalRepoPath(real)); return !rel.startsWith("..") && !isAbsolute(rel); })();
+    if (segTop === null && !inside && namesFolderOrAbove(cmd.slice(0, seg.segmentStart), dir, cwd)) return { offending: [], unverifiable: `git cannot read ${dir} yet, and an earlier part of the command may make it`, nothing: true };
     if (segTop === null ? !inside : segTop !== commitTop) continue;
-    // Both folders as git resolves them, so a link to the repository adds no prefix.
-    sameRepoElsewhere.set(seg.segmentStart, relative(canonicalRepoPath(nearestRealPath(repoDir)), real).replace(/\\/g, "/"));
+    // Both folders as git resolves them, so a link to the repository adds no
+    // prefix, in their real letter case (a pathspec is case-sensitive on Windows too).
+    sameRepoElsewhere.set(seg.segmentStart, relative(nearestRealPath(repoDir), real).replace(/\\/g, "/"));
   }
   const staging = precedingStagingPlan(cmd, cwd, parsed, sameRepoElsewhere);
   if (staging) {
@@ -3793,44 +3817,111 @@ export function writesProdUnlock(p: string, cwd: string): boolean {
  *  (`.git/hooks/x`, `"$GIT_DIR/hooks/x"`, a script string), with a submodule's
  *  or a linked worktree's folder too. */
 const GIT_INTERNAL_PATH = /(?:\.git|\$\{?GIT_(?:COMMON_)?DIR\}?)[\\/]+(?:(?:modules|worktrees)[\\/]+[^\\/\s'"]+[\\/]+)*(?:hooks|info|config(?:\.worktree)?)(?![A-Za-z0-9_-])/i;
-const GIT_INTERNAL_BLOCK = "coop guardrails: blocked. git's own hooks, config and info folder (.git/hooks, .git/config, .git/info) run or steer every git command, commits included, so a session never changes them. Ask the user to make this change.";
+/** The user's global git config and attributes (~/.gitconfig, ~/.config/git/…,
+ *  $XDG_CONFIG_HOME/git/…), as a shell spells them: they steer every repository
+ *  the same way .git/config does (core.hooksPath, filters, includes). */
+const GLOBAL_GIT_CONFIG_SPELLED = /(?:(?:~|\$\{?HOME\}?|%(?:HOME|USERPROFILE)%|\$env:(?:HOME|USERPROFILE))[\\/]+(?:\.gitconfig|\.config[\\/]+git[\\/]+(?:config|attributes))|(?:\$\{?XDG_CONFIG_HOME\}?|%XDG_CONFIG_HOME%|\$env:XDG_CONFIG_HOME)[\\/]+git[\\/]+(?:config|attributes))(?![A-Za-z0-9_.-])/i;
+/** git config keys that make a plain `git add` or `git commit` run a program or
+ *  read config this check never sees: a hooks folder, a file-system monitor, a
+ *  filter driver, an included file, another work tree or attributes file. */
+const GIT_HOOK_CONFIG_KEY = /^(?:core\.(?:hookspath|fsmonitor|worktree|attributesfile)|include\.path|includeif\..+\.path|filter\..+\.(?:clean|smudge|process))$/i;
+const GIT_INTERNAL_BLOCK = "coop guardrails: blocked. git's own hooks, config and info folder (.git/hooks, .git/config, .git/info, the global git config, and settings such as core.hooksPath) run or steer every git command, commits included, so a session never changes them. Ask the user to make this change.";
 /** Programs that copy, move or unpack into a folder they name. */
 const COPY_INTO_PROGRAMS = new Set(["cp", "mv", "rsync", "ln", "install", "tar", "unzip", "cpio", "ditto", "scp", "rclone", "7z", "robocopy", "xcopy", "copy", "move", "copy-item", "move-item"]);
 
+/** Is this absolute path the user's global git config or attributes file? */
+function isGlobalGitConfig(full: string): boolean {
+  const win = process.platform === "win32";
+  const key = (q: string) => { const k = resolve(q).replace(/\\/g, "/"); return win ? k.toLowerCase() : k; };
+  const target = key(full);
+  const homes = [...new Set([coopHomeDir(), process.env.HOME, process.env.USERPROFILE].filter((h): h is string => !!h))];
+  const configHomes = [...homes.map((h) => join(h, ".config")), ...(process.env.XDG_CONFIG_HOME ? [process.env.XDG_CONFIG_HOME] : [])];
+  if (homes.some((h) => target === key(join(h, ".gitconfig")))) return true;
+  return configHomes.some((c) => target === key(join(c, "git", "config")) || target === key(join(c, "git", "attributes")));
+}
+
 /** Does a file tool's write to `p` land in git's own hooks, config or info
- *  folder (as written, resolved, or along its links)? */
+ *  folder, or the global git config (as written, resolved, along its links, or
+ *  by its real name: a Windows short name such as GIT~1)? */
 export function writesGitInternals(p: string, cwd: string): boolean {
   if (!p) return false;
-  const views = [p, ...linkChain(p, cwd)];
-  return views.some((v) => GIT_INTERNAL_PATH.test(v.replace(/\\/g, "/")));
+  let real = "";
+  try { real = nearestRealPath(resolve(cwd || ".", p === "~" || /^~[/\\]/.test(p) ? join(coopHomeDir(), p.slice(1)) : p)); } catch { /* not a path */ }
+  const views = [p, ...linkChain(p, cwd), ...(real ? [real] : [])];
+  return views.some((v) => GIT_INTERNAL_PATH.test(v.replace(/\\/g, "/")) || GLOBAL_GIT_CONFIG_SPELLED.test(v) || (isAbsoluteOrWinAbsolute(v) && isGlobalGitConfig(v)));
+}
+
+/** The words of a shell segment as bash splits them (see resolveCommandWord),
+ *  each with its quotes as written (`raw`) and removed (`word`). */
+function shellWords(segment: string): { raw: string; word: string }[] {
+  const re = /(?:\\\s|[^\s"'$]|\$(?!')|"(?:[^"\\]|\\[\s\S])*"|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\$?['"][\s\S]*)+/g;
+  return [...segment.matchAll(re)].map((m) => ({ raw: m[0], word: m[0].replace(/\$(?=')/g, "").replace(/["']/g, "") }));
+}
+
+/** The hook-running key a `git config` invocation sets (GIT_HOOK_CONFIG_KEY),
+ *  `--edit` when it opens a config file to edit, or null for a read or another
+ *  key. Any scope counts (--local, --global, --file). */
+function gitConfigHookWrite(git: ParsedGitCommand): string | null {
+  const args = git.args;
+  const long = (a: string, names: string[]) => names.includes(normalizeGitLongOption(a.split("=")[0], names).slice(2));
+  // The action word of `git config set|unset|get|list|edit …` (git 2.46).
+  const action = args.find((a) => !a.startsWith("-")) || "";
+  if (args.some((a) => a === "-e" || (a.startsWith("--") && long(a, ["edit"]))) || action === "edit") return "git config --edit";
+  const keyAt = args.findIndex((a) => GIT_HOOK_CONFIG_KEY.test(a));
+  if (keyAt < 0) return null;
+  const reads = ["get", "get-all", "get-regexp", "get-urlmatch", "list"];
+  if (args.some((a) => a === "-l" || (a.startsWith("--") && long(a, reads))) || reads.includes(action)) return null;
+  const writes = ["add", "replace-all", "unset", "unset-all"];
+  // `git config <key>` with no value reads it; a value after it, or a write action, sets it.
+  const valueAfter = args.slice(keyAt + 1).some((a) => !a.startsWith("-"));
+  if (valueAfter || args.some((a) => a.startsWith("--") && long(a, writes)) || ["set", "unset"].includes(action)) return `git config ${args[keyAt]}`;
+  return null;
 }
 
 /** The first word of a shell command that can change git's own hooks, config
- *  or info folder (#677), or null: a word that names one in a segment that does
- *  more than read (a redirect, tee, cp, mv, ln, chmod, sed -i, a script
- *  string), a relative path that resolves into one after a literal `cd`, or the
- *  `.git` folder itself as what cp / mv / tar … copy into. The text of a
- *  here-document written by cat or tee is not read (its target file is). */
+ *  or info folder or the global git config (#677), or null: a word that names
+ *  one in a segment that does more than read (a redirect, tee, cp, mv, ln,
+ *  chmod, sed -i, a script string), also with its backslash escapes read as bash
+ *  reads them or as an unquoted glob over a `.git` folder, a relative path that
+ *  resolves into one after a literal `cd`, the `.git` folder itself as what cp /
+ *  mv / tar … copy into, or a `git config` that sets a hook-running key. The
+ *  text of a here-document written by cat or tee is not read (its target file
+ *  is), and neither is the prose of a `gh pr` / `gh issue` title or body. */
 export function shellGitInternalsTarget(cmd: string, cwd: string): string | null {
   let dir = resolve(cwd || ".");
+  const short = (t: string) => (t.length > 120 ? `${t.slice(0, 120)}…` : t);
   for (const { segment } of splitShellSegments(blankDataHereDocs(cmd))) {
-    const toks = tokenizeArgs(segment.trim()).map((t) => stripGluedQuotes(t));
-    while (toks.length && /^[({]+$/.test(toks[0])) toks.shift();
+    const words = shellWords(segment.trim()).map((w) => ({ raw: w.raw, word: w.word }));
+    while (words.length && /^[({]+$/.test(words[0].word)) words.shift();
+    const toks = words.map((w) => w.word);
     const first = programName((toks[0] || "").replace(/^[({]+/, ""));
     if ((first === "cd" || first === "pushd") && toks[1] && !SHELL_EXPANDS_OPERAND.test(toks[1]) && !toks[1].startsWith("-")) { dir = resolveDir(toks[1], dir); continue; }
-    if (segmentOnlyReads(segment)) continue;
     const word = resolveCommandWord(segment);
+    if (word && word.name === "git") {
+      const git = parseGitSegment(segment.trim(), 0);
+      const hook = git && git.subcommand === "config" ? gitConfigHookWrite(git) : null;
+      if (hook) return hook;
+    }
+    if (segmentOnlyReads(segment)) continue;
     const copies = !!word && COPY_INTO_PROGRAMS.has(word.name);
-    for (const [at, tok] of toks.entries()) {
+    // gh pr / gh issue send their title and body to GitHub: prose there is not a path.
+    const ghProse = !!word && word.name === "gh" && /^(pr|issue)$/i.test(toks.slice(1).find((t) => !t.startsWith("-")) || "");
+    for (const [at, { raw, word: tok }] of words.entries()) {
       const t = tok.replace(/^\d*[<>&|]+/, "");
       if (!t) continue;
-      // Named anywhere in a word, the first included (a script line on stdin).
-      if (GIT_INTERNAL_PATH.test(t)) return t.length > 120 ? `${t.slice(0, 120)}…` : t;
+      if (ghProse && /\s/.test(t)) continue;
+      // Named anywhere in a word, the first included (a script line on stdin),
+      // as written or with bash's backslash escapes read (.git/hook\s).
+      for (const v of new Set([t, t.replace(/\\(.)/g, "$1")])) {
+        if (GIT_INTERNAL_PATH.test(v) || GLOBAL_GIT_CONFIG_SPELLED.test(v)) return short(t);
+      }
+      // An unquoted glob or brace over a .git folder (.git/hoo*, .git/{hooks,x}).
+      if (/[*?[{]/.test(unquotedText(raw)) && /(?:^|[\\/])\.git(?:[\\/*?[{]|$)/i.test(t)) return short(t);
       if (at === 0 || t.startsWith("-") || /[$`]/.test(t)) continue;
       let full: string;
       try { full = nearestRealPath(resolveDir(t, dir)); } catch { continue; }
       const flat = full.replace(/\\/g, "/");
-      if (GIT_INTERNAL_PATH.test(flat)) return t;
+      if (GIT_INTERNAL_PATH.test(flat) || isGlobalGitConfig(full)) return t;
       if (copies && /(?:^|\/)\.git\/*$/i.test(flat)) return t;
     }
   }

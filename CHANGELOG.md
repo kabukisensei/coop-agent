@@ -11,15 +11,24 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   `tee`, `cp` or `mv`, ran on the next allowed `git commit` and could stage and
   commit source. Writes to `.git/hooks/`, `.git/config`, `.git/config.worktree`
   and `.git/info/` (a submodule's or worktree's too, `$GIT_DIR/hooks`, through
-  links) are blocked with no approval path. Reading them is unchanged. A
-  `core.hooksPath` that points into the work tree is not handled yet.
+  links, a Windows short name, bash escapes such as `.git/hook\s`, and unquoted
+  globs such as `.git/hoo*`) are blocked with no approval path, and so are the
+  global git config (`~/.gitconfig`, `~/.config/git/config` and `attributes`)
+  and a `git config` that sets `core.hooksPath`, `core.fsmonitor`,
+  `core.worktree`, `core.attributesFile`, an include or a filter driver, or
+  opens a config file to edit. Reading them is unchanged, and the title and
+  body of `gh pr` / `gh issue` are prose, not paths. A `core.hooksPath` that
+  already points into the work tree is not handled yet.
 - **Staging aimed at the repository from somewhere else now counts for the
   commit (#676).** `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add
   src/app.py && git commit` was read as staging in `/tmp` and skipped. An earlier
   git command that names its repository with `--git-dir`, `--work-tree` or a `-C`
   the shell expands now makes the commit ask (blocked headless). Staging with a
   `-C` into the same repository (a subfolder, a link to it: git names the same
-  top level) now counts too, with its paths named from the commit's folder.
+  top level) now counts too, with its paths named from the commit's folder in
+  their real letter case. Staging in a folder git cannot read yet, outside the
+  repository, asks when an earlier part of the command names that folder or one
+  above it (`ln -s <repo> /tmp/l && git -C /tmp/l add src/app.py`).
 - **A commit asks when the same command sets a variable that makes git run a
   program (#675).** `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND`,
   `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_PAGER`, `PAGER`, `EDITOR`, `VISUAL`,

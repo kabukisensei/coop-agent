@@ -270,6 +270,11 @@ await t("an earlier git command aimed at this repository by --git-dir, --work-tr
     try {
       assert.equal(blocked(await call("mkdir new && git -C new add ../src/app.py && git commit -m wip", { modifiedFiles: "src/app.py" })), true, "a new folder inside the repository");
       assert.equal(blocked(await call("git -C /nowhere add src/app.py && git commit -m docs", { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), false, "a folder outside it");
+      // One an earlier part of the command names (it may make it a link to this repository) asks.
+      for (const cmd of ["ln -s /tmp/no-such-repo-xyz /tmp/coop-lnk-new && git -C /tmp/coop-lnk-new add src/app.py && git commit -m docs", "cd /tmp && ln -s no-such-repo-xyz coop-lnk-new && cd coop-lnk-new && git add src/app.py && cd /tmp/no-such-repo-xyz && git commit -m docs"]) {
+        assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), true, cmd);
+        assert.equal(confirmCount, 1, `asks: ${cmd}`);
+      }
     } finally { pi.exec = saved; }
   }
   // Another repository (git names another top level) is still not this commit's.
@@ -277,7 +282,7 @@ await t("an earlier git command aimed at this repository by --git-dir, --work-tr
 });
 await t("a session never writes git's own hooks, config or info folder (#677)", async () => {
   // The write and edit tools, through any spelling; no approval path.
-  const internal = [".git/hooks/pre-commit", "@.git/hooks/pre-commit", "./.git/hooks/post-checkout", `${ctx.cwd}/.git/hooks/pre-commit`, ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/info/exclude", ".git/modules/sub/hooks/pre-commit", ".git/worktrees/wt/config.worktree", "C:\\repo\\.git\\hooks\\pre-commit", ".GIT/HOOKS/pre-commit", "sub/repo.git/hooks/update"];
+  const internal = ["~/.gitconfig", `${process.env.HOME}/.config/git/config`, ".git/hooks/pre-commit", "@.git/hooks/pre-commit", "./.git/hooks/post-checkout", `${ctx.cwd}/.git/hooks/pre-commit`, ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/info/exclude", ".git/modules/sub/hooks/pre-commit", ".git/worktrees/wt/config.worktree", "C:\\repo\\.git\\hooks\\pre-commit", ".GIT/HOOKS/pre-commit", "sub/repo.git/hooks/update"];
   for (const tool of ["write", "edit"]) {
     for (const p of internal) {
       confirmCount = 0;
@@ -289,7 +294,7 @@ await t("a session never writes git's own hooks, config or info folder (#677)", 
   }
   // Reading them, and folders that only look alike, stay as they were.
   assert.equal(blocked(await callFile("read", ".git/config")), false, "read");
-  for (const p of ["docs/hooks/pre-commit", ".github/hooks/x.yml", ".githooks/pre-commit", "src/config", ".git-blame-ignore-revs", "docs/.git.md"]) {
+  for (const p of ["docs/.gitconfig", "docs/hooks/pre-commit", ".github/hooks/x.yml", ".githooks/pre-commit", "src/config", ".git-blame-ignore-revs", "docs/.git.md"]) {
     assert.equal(blocked(await callFile("write", p)), false, p);
   }
   // A link whose target is a hook is the hook.
@@ -331,6 +336,14 @@ await t("a session never writes git's own hooks, config or info folder (#677)", 
     // A here-document fed to a program is a script, read as one.
     "python3 - <<'EOF'\nopen('.git/hooks/pre-commit', 'w').write('x')\nEOF",
     "cat <<'EOF' | sh\ncp x.sh .git/hooks/pre-commit\nEOF",
+    // Quotes glued to part of the path, bash's backslash escapes, unquoted globs and braces.
+    'echo x > ".git"/hooks/pre-commit', "cp x.sh '.git'/hooks/pre-commit", "cp x.sh .git/hook\\s/pre-commit", "cp x.sh .g\\it/hooks/pre-commit",
+    "cp x.sh .git/hoo*/pre-commit", "cp x.sh .git/{hooks,x}/pre-commit", "cp x.sh .git/hook?/pre-commit",
+    // git config setting a key that runs a program on add or commit, at any scope, or opening the file to edit.
+    "git config core.hooksPath .husky", "git config --global core.hooksPath ~/h", "git config set core.fsmonitor ./x.sh", "git config include.path ../x.inc",
+    "git config filter.x.clean 'sh x.sh'", "git config --global -e",
+    // The global git config steers every repository the same way.
+    "echo '[core] hooksPath = /tmp/h' >> ~/.gitconfig", "cp x $HOME/.config/git/config", "cp x ${XDG_CONFIG_HOME}/git/attributes",
   ]) {
     const r = await call(cmd, { confirm: true });
     assert.equal(blocked(r), true, cmd);
@@ -340,7 +353,11 @@ await t("a session never writes git's own hooks, config or info folder (#677)", 
   // Reading them, and git commands that only name them, pass.
   for (const cmd of ["cat .git/config", "ls -la .git/hooks", "cat .git/hooks/pre-commit.sample", "grep -n hooksPath .git/config", "test -x .git/hooks/pre-commit", "git status", "cp x .github/hooks/y.yml", "echo x > docs/hooks.md",
     // The text of a document written by cat or tee is not a path the command writes.
-    "cat > docs/hooks.md <<'EOF'\nWe don't edit .git/hooks or .git/config by hand.\nEOF", "tee docs/hooks.md <<-EOF\n\tSee .git/hooks/pre-commit.\n\tEOF"]) {
+    "cat > docs/hooks.md <<'EOF'\nWe don't edit .git/hooks or .git/config by hand.\nEOF", "tee docs/hooks.md <<-EOF\n\tSee .git/hooks/pre-commit.\n\tEOF",
+    // A pull request's or issue's prose, quoted excludes, and config reads or other keys.
+    'gh pr create --title "Block .git/hooks writes" --body "Blocks writes to .git/hooks and .git/config"', "gh issue comment 3 --body 'see .git/info/exclude'",
+    "find . -name '*.pyc' -not -path './.git/*' -exec ls {} +", "rsync -a --exclude='.git/*' ./ /tmp/out/", "zip -r out.zip . -x '.git/*'",
+    "git config --get core.hooksPath", "git config core.hooksPath", "git config user.email a@example.com", "git config --global core.pager cat", "cat ~/.gitconfig"]) {
     assert.equal(blocked(await call(cmd)), false, cmd);
   }
 });
