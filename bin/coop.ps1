@@ -984,6 +984,19 @@ function Build-CoopPiArgs {
 # WARNING_STATES. This function only splits that validated frame and keeps the
 # state-to-message table.
 function Get-CoopFabricMcpToken {
+  # No Azure CLI: the helper's only Azure result is azure_cli_unavailable, and
+  # it is silent when nothing needs a token. Skip node and python in those
+  # cases and print the same warning. When `az` is on PATH, the helper runs
+  # exactly as before (a planted or rejected `az` included).
+  if (-not (Test-Have 'az')) {
+    $py = Get-CoopPython
+    if (-not $py) { return '' }
+    if (-not (Test-Have 'node')) {
+      Coop-Warn 'live SQL sign-in unavailable: token helper supervisor is unavailable'
+      return ''
+    }
+    if (Write-CoopFabricTokenAzSkip (Get-CoopFabricTokenAzSkip)) { return '' }
+  }
   $py = Get-CoopPython
   if (-not $py) { return '' }
   $agentDir = Get-CoopEffectiveAgentDir
@@ -1126,7 +1139,8 @@ function Initialize-CoopLaunch {
   # The standards refresh is a network call that depends on nothing below: it
   # starts now and is awaited where it always ran.
   $standardsRefresh = $null
-  if (Test-Have 'node') { $standardsRefresh = Start-CoopStandardsRefresh }
+  $standardsFresh = Test-CoopStandardsRefreshFresh
+  if ((Test-Have 'node') -and -not $standardsFresh) { $standardsRefresh = Start-CoopStandardsRefresh }
   Set-CoopFirstRunLaunch -Window:$Window
 
   # Guard against launching into a known-broken extension load (agent/extension skew).
@@ -1208,7 +1222,7 @@ function Initialize-CoopLaunch {
   # PowerShell 5.1 cannot turn an offline credential diagnostic into a launch error.
   if ($standardsRefresh) {
     Wait-CoopStandardsRefresh $standardsRefresh
-  } elseif (Test-Have 'node') {
+  } elseif ((Test-Have 'node') -and -not $standardsFresh) {
     try { & node (Join-Path $script:CoopRoot 'lib\standards-cli.mjs') refresh 2>$null | Out-Null } catch { }
   }
   # F2: one line the first time this user's launches read the standards from this machine.

@@ -53,6 +53,22 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   and Open in terminal stay in the foreground.
 - **A stale first dependent no longer hides every column lineage.** `sql_impact` treated any "invalid object" error on the first dependent as `sys.dm_sql_referenced_entities` being missing, so a view over a dropped table (SQL Server Msg 208) marked column lineage unavailable for every dependent. That error now marks only the dependent that failed as `columns: "not readable"`. The column section is unavailable only when the error names `sys.dm_sql_referenced_entities` itself.
 
+### Changed
+- **Launch reuses the MCP config when every generator input is unchanged.** A
+  hash of the config, project file, working folder, release manifest, generator
+  sources, and the contract path and `COOP_PROJECT_YML` sits beside the written
+  file. A mismatch or a missing output runs `lib/mcp_config.py` again, and that
+  run writes the same bytes as before.
+- **Launch skips the standards refresh while the last good check is still fresh.**
+  The freshness window is `canonical.freshness_seconds` in
+  `config/standards-registry.json` (900 seconds today). A missing, unreadable, or
+  stale state file still starts `standards-cli.mjs refresh`.
+- **Launch skips the Fabric token helper when Azure CLI is not on PATH.** The
+  helper is not started, and the launch prints the same warning it prints today
+  (`Azure CLI is not installed or not on PATH`, or the invalid-config warning, or
+  nothing when there is no token to mint). When `az` is on PATH the helper runs
+  as before.
+
 ## [0.47.0] — 2026-12-08
 
 ### Added
