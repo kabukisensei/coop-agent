@@ -15,6 +15,44 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   calling window. Schema compare and the live docs find their package on PATH
   without the working folder, and schema compare no longer passes the Fabric
   sign-in token to the package.
+- **A session can no longer write git's hooks, config or info folder (part of
+  #677).** A hook written through the write or edit tool, or a shell redirect,
+  `tee`, `cp` or `mv`, ran on the next allowed `git commit` and could stage and
+  commit source. Writes to `.git/hooks/`, `.git/config`, `.git/config.worktree`
+  and `.git/info/` (a submodule's or worktree's too, `$GIT_DIR/hooks`, through
+  links, a Windows short name, bash escapes such as `.git/hook\s`, and unquoted
+  globs such as `.git/hoo*`) are blocked with no approval path, and so are the
+  global git config (`~/.gitconfig`, `~/.config/git/config` and `attributes`)
+  and a `git config` that sets `core.hooksPath`, `core.fsmonitor`,
+  `core.worktree`, `core.attributesFile`, an include or a filter driver, or
+  opens a config file to edit. Reading them is unchanged, and the title and
+  body of `gh pr` / `gh issue` are prose, not paths. A `core.hooksPath` that
+  already points into the work tree is not handled yet.
+- **Staging aimed at the repository from somewhere else now counts for the
+  commit (#676).** `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add
+  src/app.py && git commit` was read as staging in `/tmp` and skipped. An earlier
+  git command that names its repository with `--git-dir`, `--work-tree` or a `-C`
+  the shell expands now makes the commit ask (blocked headless). Staging with a
+  `-C` into the same repository (a subfolder, a link to it: git names the same
+  top level) now counts too, with its paths named from the commit's folder in
+  their real letter case. Staging in a folder git cannot read yet, outside the
+  repository, asks when an earlier part of the command names that folder or one
+  above it (`ln -s <repo> /tmp/l && git -C /tmp/l add src/app.py`).
+- **A commit asks when the same command sets a variable that makes git run a
+  program (#675).** `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND`,
+  `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_PAGER`, `PAGER`, `EDITOR`, `VISUAL`,
+  `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_EXEC_PATH` and the
+  `GIT_CONFIG_*` variables could run a command that stages source before the
+  commit, inline or through an earlier `export`. A commit in such a command now
+  asks, and is blocked headless. An editor or pager set to `cat`, `true`, `:` or
+  nothing still passes.
+- **A quoted variable before `git` no longer hides the command from the commit
+  gate (#674).** `FOO='a b' git add src/app.py && git commit` read `b'` as the
+  command, so source was committed with no question. The guardrails now read a
+  quoted or escaped value (`'a b'`, `"a b"`, `a\ b`, `$'…'`, `${X:-a b}`, an
+  array `(a b)`, `env FOO='a b'`) as one word. A quote that never closes in a
+  segment that names git is blocked, and so is git behind `env -S` (it runs a
+  string) or `env -C` / `sudo -D` (another folder).
 - **The launcher console closes once the coop window is open.** On Windows the
   desktop shortcut's console exits after the window starts, and a failed launch
   still waits for Enter. Signing in to Windows no longer waits 3 seconds after
