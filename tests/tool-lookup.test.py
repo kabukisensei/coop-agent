@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""coop never runs a program a work repo ships in place of the real one.
+
+Dec 11 review: Windows looks in the current folder before PATH, so a work repo
+holding powershell.bat, findstr.bat, coop-schema-compare.bat or
+coop-data-doc.bat could run instead of the installed program. The two launchers
+name Windows' own programs by full path, and compare_tool and live_docs find
+their package without the working folder. compare_tool also stops passing the
+Fabric launch token to the package, as live_docs already did.
+"""
+
+import importlib.util
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+
+
+def load(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "lib" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def program(folder: Path, name: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (name + (".exe" if os.name == "nt" else ""))
+    path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+checks = 0
+for module_name, tool in (("compare_tool", "coop-schema-compare"), ("live_docs", "coop-data-doc")):
+    mod = load(module_name)
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        home = base / "home"
+        home.mkdir()
+        work = base / "work"
+        installed = program(base / "installed", tool)
+        planted = program(work, tool)
+        program(work / "tools", tool)
+        env = {mod.TOOL_ENV: "", "PIPX_BIN_DIR": ""}
+        before = Path.cwd()
+        try:
+            os.chdir(work)
+            with mock.patch.dict(os.environ, env), mock.patch.object(Path, "home", return_value=home):
+                # PATH lists the working folder (".", an empty entry, a folder inside it) before the real install.
+                for entries in ([".", str(installed.parent)], ["", str(installed.parent)], [str(work / "tools"), str(installed.parent)]):
+                    os.environ["PATH"] = os.pathsep.join(entries)
+                    found = mod.find_tool()
+                    assert Path(found).resolve() == installed, (module_name, entries, found)
+                    checks += 1
+                # Only the copy in the working folder: none is found.
+                os.environ["PATH"] = os.pathsep.join([".", str(work / "tools")])
+                assert mod.find_tool() == "", (module_name, "a planted copy is not a tool")
+                # A copy PATH resolves into the working folder anyway (Windows prepends it): refused.
+                with mock.patch.object(mod.shutil, "which", return_value=str(planted)):
+                    assert mod.find_tool() == "", (module_name, "a hit in the working folder is refused")
+                # A relative PIPX_BIN_DIR is not a fallback either.
+                os.environ["PIPX_BIN_DIR"] = "."
+                assert mod.find_tool() == "", (module_name, "relative PIPX_BIN_DIR")
+                checks += 3
+            # Run from the home folder (not a work repo), a tool installed under the profile is fine.
+            profile_tool = program(home / ".local" / "bin", tool)
+            os.chdir(home)
+            with mock.patch.dict(os.environ, {**env, "PATH": str(profile_tool.parent)}), mock.patch.object(Path, "home", return_value=home):
+                assert Path(mod.find_tool()).resolve() == profile_tool.resolve(), module_name
+                checks += 1
+        finally:
+            os.chdir(before)
+
+# compare_tool does not hand the Fabric launch token to the package; the SQL token it means to pass still goes.
+ct = load("compare_tool")
+seen = {}
+
+
+class FakePopen:
+    def __init__(self, argv, **kw):
+        seen.update(kw["env"])
+        self.returncode = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def communicate(self, timeout=None):
+        return ('{"ok": true, "state": "ok"}', "")
+
+
+with mock.patch.dict(os.environ, {"COOP_FABRIC_MCP_TOKEN": "launch-token"}), mock.patch.object(ct, "find_tool", return_value="tool"), mock.patch.object(ct.subprocess, "Popen", FakePopen):
+    out = ct.run_tool(["compare"], env={ct.TOKEN_ENV: "sql-token"})
+assert "COOP_FABRIC_MCP_TOKEN" not in seen, "the launch token stays with coop"
+assert seen[ct.TOKEN_ENV] == "sql-token"
+checks += 2
+
+# The launchers name Windows' own programs by full path.
+cmd = (ROOT / "bin" / "coop.cmd").read_text(encoding="utf-8")
+lines = [line.strip() for line in cmd.splitlines() if line.strip() and not line.strip().lower().startswith("rem")]
+assert "setlocal" in [line.lower() for line in lines], "coop.cmd keeps PSModulePath to itself"
+assert any(line.startswith('"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" ') for line in lines), cmd
+assert not any(line.lower().startswith("powershell") for line in lines), "no bare powershell"
+shim = (ROOT / "scripts" / "machine-install.ps1").read_text(encoding="utf-8-sig")
+body = shim[shim.index("function Get-CoopMachineShimBody"):shim.index("function Get-CoopPathEntries")]
+assert "'\"%SystemRoot%\\System32\\findstr.exe\" /I" in body, "the machine shim runs findstr by full path"
+assert "'findstr " not in body, "no bare findstr"
+checks += 4
+
+print(f"✓ tool lookup: {checks} checks")
