@@ -6,6 +6,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **coop no longer runs a program a work repo ships in place of the real one.**
+  Windows looks in the current folder before PATH, so a work repo holding
+  `powershell.bat`, `findstr.bat`, `coop-schema-compare.bat` or
+  `coop-data-doc.bat` could run instead. `coop.cmd` and the machine-wide shim
+  now run Windows PowerShell and findstr by their full paths, and `coop.cmd`
+  keeps its `PSModulePath` change to itself instead of clearing it in the
+  calling window. Schema compare and the live docs find their package on PATH
+  without the working folder, and schema compare no longer passes the Fabric
+  sign-in token to the package.
 - **The launcher console closes once the coop window is open.** On Windows the
   desktop shortcut's console exits after the window starts, and a failed launch
   still waits for Enter. Signing in to Windows no longer waits 3 seconds after
