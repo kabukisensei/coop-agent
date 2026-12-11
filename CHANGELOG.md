@@ -7,6 +7,345 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ### Fixed
 - Searching for `DROP` or `TRUNCATE` with a read-only command (`grep`, `rg`, `git log -S`, and pipes of reads) no longer asks as if it were a destructive command. A command that can run SQL, writes a file, or hides a command in `$(…)`, backticks or a subshell still asks.
+- **A session can no longer write git's hooks, config or info folder (part of
+  #677).** A hook written through the write or edit tool, or a shell redirect,
+  `tee`, `cp` or `mv`, ran on the next allowed `git commit` and could stage and
+  commit source. Writes to `.git/hooks/`, `.git/config`, `.git/config.worktree`
+  and `.git/info/` (a submodule's or worktree's too, `$GIT_DIR/hooks`, through
+  links, a Windows short name, bash escapes such as `.git/hook\s`, and unquoted
+  globs such as `.git/hoo*`) are blocked with no approval path, and so are the
+  global git config (`~/.gitconfig`, `~/.config/git/config` and `attributes`)
+  and a `git config` that sets `core.hooksPath`, `core.fsmonitor`,
+  `core.worktree`, `core.attributesFile`, an include or a filter driver, or
+  opens a config file to edit. Reading them is unchanged, and the title and
+  body of `gh pr` / `gh issue` are prose, not paths. A `core.hooksPath` that
+  already points into the work tree is not handled yet.
+- **Staging aimed at the repository from somewhere else now counts for the
+  commit (#676).** `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add
+  src/app.py && git commit` was read as staging in `/tmp` and skipped. An earlier
+  git command that names its repository with `--git-dir`, `--work-tree` or a `-C`
+  the shell expands now makes the commit ask (blocked headless). Staging with a
+  `-C` into the same repository (a subfolder, a link to it: git names the same
+  top level) now counts too, with its paths named from the commit's folder in
+  their real letter case. Staging in a folder git cannot read yet, outside the
+  repository, asks when an earlier part of the command names that folder or one
+  above it (`ln -s <repo> /tmp/l && git -C /tmp/l add src/app.py`).
+- **A commit asks when the same command sets a variable that makes git run a
+  program (#675).** `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND`,
+  `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_PAGER`, `PAGER`, `EDITOR`, `VISUAL`,
+  `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_EXEC_PATH` and the
+  `GIT_CONFIG_*` variables could run a command that stages source before the
+  commit, inline or through an earlier `export`. A commit in such a command now
+  asks, and is blocked headless. An editor or pager set to `cat`, `true`, `:` or
+  nothing still passes.
+- **A quoted variable before `git` no longer hides the command from the commit
+  gate (#674).** `FOO='a b' git add src/app.py && git commit` read `b'` as the
+  command, so source was committed with no question. The guardrails now read a
+  quoted or escaped value (`'a b'`, `"a b"`, `a\ b`, `$'…'`, `${X:-a b}`, an
+  array `(a b)`, `env FOO='a b'`) as one word. A quote that never closes in a
+  segment that names git is blocked, and so is git behind `env -S` (it runs a
+  string) or `env -C` / `sudo -D` (another folder).
+- **The launcher console closes once the coop window is open.** On Windows the
+  desktop shortcut's console exits after the window starts, and a failed launch
+  still waits for Enter. Signing in to Windows no longer waits 3 seconds after
+  the window has opened; a failed sign-in still waits 30 seconds. On macOS and
+  Linux, `coop desktop` starts the window in its own session and returns to the
+  prompt, so closing the terminal does not close the window. The terminal agent
+  and Open in terminal stay in the foreground.
+- **A stale first dependent no longer hides every column lineage.** `sql_impact` treated any "invalid object" error on the first dependent as `sys.dm_sql_referenced_entities` being missing, so a view over a dropped table (SQL Server Msg 208) marked column lineage unavailable for every dependent. That error now marks only the dependent that failed as `columns: "not readable"`. The column section is unavailable only when the error names `sys.dm_sql_referenced_entities` itself.
+
+## [0.47.0] — 2026-12-08
+
+### Added
+- **Pause a production pipeline schedule during a deployment.** A client
+  runbook can name one Fabric workspace, DataPipeline and schedule ID and the
+  five steps pause, deploy, verify deployment, resume and verify restoration
+  (see `docs/extending.md`). `/runbook` then pauses the schedule in place,
+  deploys, and puts the schedule back as it was. It uses Microsoft's
+  [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule)
+  endpoint, and the [job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
+  explains who owns a schedule.
+- Before it pauses a schedule, `/runbook` checks that the runbook file on disk
+  names the same workspace, pipeline and schedule ID as the committed one. It
+  saves the original schedule to the client's backups folder. It also lists
+  the other enabled schedules on the pipeline, checks for active runs and
+  confirms that the prod unlock lasts through verification. After the pause it
+  checks active runs again and asks before deploying if another schedule could
+  fire during the work.
+- Schedule writes use `fab api` and show the full schedule ID and the JSON body
+  before each write. For a production workspace, the operator runs each
+  schedule write by default. coop runs the read-only steps and shows the exact
+  command, the full schedule ID and the JSON body file, and it checks that the
+  workspace ID was labelled prod in the project file loaded at session start.
+  If that file changed since session start, or the check is uncertain, the
+  command goes to the operator or coop asks for a fresh session. The operator
+  is told that each write makes the identity running it the schedule's owner,
+  and is warned that a past start time can trigger a run as soon as the
+  schedule is enabled again. coop waits for their go-ahead before enabling it.
+- If the operator declines a schedule update, the runbook stops. Deleting and
+  recreating the schedule is considered only after the service rejects a valid
+  update with an error saying it is not supported (an invalid request body is
+  corrected and approved again first). The operator sees that
+  error word for word, and the step then needs the committed runbook or the
+  operator to authorize it. Each write still needs its own approval. Before deleting,
+  coop checks that create can reproduce a complete copy of the saved settings
+  and that a new schedule ID and owner are acceptable, and an uncertain create
+  is checked before any retry.
+- After the deployment, `/runbook` compares the schedule's writable settings
+  with the saved copy and lists recent pipeline runs. If a step fails, it
+  reports what still needs restoring. If it cannot confirm the restore, the
+  summary opens with "Schedule restoration unverified" and gives the last
+  observed state and the check that failed.
+- **Azure to Fabric pairs in the project file.** Add the optional
+  `platform_equivalents` list to `.coop/project.yml` to pair an Azure SQL
+  target with the Fabric workspace and item it becomes. When at least one pair
+  is usable, coop names it during migration work, and schema compare and
+  `/runbook` get migration guidance. Without the list, or with no usable pair,
+  the launch context and command text are the same as before.
+- `coop doctor` names the usable pairs and gives one warning for each entry it
+  leaves out, with the reason. Reasons include a SQL target kind in the wrong
+  case (such as `AZURE_SQL`), a SQL target with no valid kind, or a numeric
+  name that needs quotes so YAML reads it as text; long target and kind values
+  are shortened in the warning. An empty list (`[]`, `~`,
+  `null` or a bare `platform_equivalents:` key) shows `no entries yet` without
+  a warning. An unsupported inline list or scalar value (such as `[warehouse]`
+  or `yes`) gets one warning. coop reads only the first 20 entries, and doctor
+  says so once when there are more.
+- A badly formed `platform_equivalents` list never hides `sql_targets` or the
+  later sections of `.coop/project.yml`: an unreadable entry is skipped on its
+  own, entries left under `platform_equivalents: []` are ignored, stray lines
+  are skipped up to the next aligned entry, and a list nested under a key such
+  as `pairs:` gets one warning while its entries still load. `docs/tool-contract.md`
+  has the full rules.
+- Names such as "Todo Items" are usable: only a value that starts with the
+  word `TODO` in uppercase, such as `TODO: fill in`, is a placeholder. An empty
+  note or a comment after `note:` leaves a pair usable. In the launch context,
+  migration notes are quoted, names and notes are marked as project labels,
+  invisible formatting controls are removed and control characters are
+  replaced with spaces. The Azure side is named by its target and kind, not its
+  database label.
+
+### Changed
+- **Tool updates.** coop-data-doc 1.6.7, coop-schema-compare 0.1.20 and
+  coop-sql-source-control 1.0.22 are pinned. They stop a corrupt snapshot file
+  from letting an unread object be published as deleted, keep an older stale
+  definition out of a schema compare when the file for an object could not be
+  read, make `status` say incomplete for a merge conflict in `Migrations/`, and
+  stop long varchar static data with a line break being cut at 4,000
+  characters.
+- Each account sees each release notice once per version: the update-ready
+  notice, the installed release link and the developer checkout's
+  **coop-agent is N commit(s) behind release vX.Y.Z** reminder. When the
+  update-ready notice and the installed release link are both due, coop shows
+  the waiting release first and keeps the installed link for a later launch.
+  The installed-release line now ends at the link (the sentence "Your client's
+  sessions and settings are unchanged." is gone).
+- coop announces an installed release only when the account has a recorded
+  older release. A notice coop cannot save in the account profile is still
+  shown.
+- While manual tool setup or a version sync is needed, a terminal shows the
+  hint at every launch, and the installed release link waits until setup
+  finishes; it can then appear even if the account already saw the
+  update-ready notice. Developer checkouts check for a new release at most once a day and
+  reuse that result for the launch reminder.
+- If an Azure check fails, reopening coop within ten minutes skips another
+  probe and sign-in attempt. The terminal and the window repeat the remedy for
+  that failure, whether it was a sign-in failure, a timeout, an invalid tenant
+  or another token error. Changing the watched Azure CLI profile or running
+  `coop onboard` allows an immediate check.
+- The window's set-up card gives the exact command for an Azure warning: the
+  tenant sign-in command,
+  the token command after a timeout or other token error, or
+  `coop onboard --config-only` for an invalid tenant ID. For these warnings it
+  replaces the general "missing or expired" line and the plain `az login`.
+- On contract-labelled dev, run a named script, create or alter one live object
+  from the user's own script text, or move up to three named tables between dev
+  databases. A named script that moves tables has the same limit of three
+  explicitly named tables. These live-only operations skip the PLAN approval turn and the
+  standards self-check. They edit no SQL, DAX or model file, so there is no
+  `standards_check` request to skip. With SQL source control on, a live object
+  change is a source edit: it takes the quick lane when eligible or the full
+  sequence. Coop still appends the task log when required.
+  It can write the copy and count queries for a qualifying move. A live object
+  change uses the shortcut only after an impact check on that object's database.
+  When coop authors
+  or rewrites SQL, DAX or model source or an object definition, anything beyond
+  the user's own script text, it takes the quick lane when eligible or the full
+  sequence. Write approvals are unchanged, including a
+  session approval already given. Moves report counts. Any drop, rename, truncate,
+  wider scope or unexpected result returns to the full checklist.
+- A dev target is outside the dev lane when a test or prod entry has the same
+  server and database together, or the same item ID or lakehouse SQL endpoint ID,
+  including when a named target shares the primary target's endpoint. A
+  different database on the same server is a different target.
+  A script target that cannot be resolved from its text takes the full sequence.
+- `/runbook` shows every step and target up front, and outside the dev lane it
+  waits for the go-ahead before it starts. Small edits keep the quick lane's
+  existing dependency check for drops, renames and retypes.
+- coop uses answers already in the conversation, the project file or the repo.
+  It records obvious defaults in its summary and asks about conflicts,
+  material ambiguity and decisions that need the owner. When a required fact
+  has no stated or obvious default, it asks once, in one message. `/spec-first` asks
+  once about an open audience, scope or finish line and marks its own
+  assumptions. The Start menu guide explains this and says when a dev edit goes
+  through `/spec-first` and `/slice-next`.
+- **SQL targets explained in plain words.** `sql_targets.dev`, `test` and
+  `prod` are the client's main database in each environment. A named set
+  (`sql_targets.named.<set>`) is an extra database beside it, such as a
+  reporting database or a Lakehouse SQL endpoint, and you refer to it as
+  `<env>@<set>` (for example `dev@reporting`). The README's new "Targets at a
+  glance" section, the example project file (with made-up dev and prod entries
+  for both a reporting database and a Lakehouse SQL endpoint), `/setup-project`
+  and the Project pane now explain this, `coop doctor` ends each ready
+  named-set row with the `<env>@<set>` name to use, and the target table and
+  setup help say that SQL source control accepts only the main `dev`, `test`
+  and `prod` entries. No key was renamed and nothing
+  resolves differently.
+- **The Data Warehouse Manager section is easier to find.** In the project file
+  it is the Schema Manager, the `warehouse_manager` block. It applies to Azure
+  SQL and Fabric clients alike, and its own `platform` setting says where its
+  pipelines run (Fabric pipelines or Azure Data Factory). The example project
+  file, the README, the `/setup-project` question and the Project pane say so,
+  and the guide explains that answering No when editing a project keeps an
+  existing block. The section itself is unchanged.
+
+### Fixed
+- **Update notices on a machine install are accurate.** When a newer release was
+  waiting, "coop updated to ..." showed the waiting release's link instead of
+  the installed one. A downgrade or an unreadable or malformed last-seen
+  version could announce an update that had not happened, or hide the waiting
+  release's notice. The link now points to the installed release, an update is
+  announced only after a recorded older release, and an unreadable history
+  still shows a waiting release and is left as it was for a later launch.
+- **`coop uninstall` no longer reports success when something was left
+  behind.** When a folder could not be removed (for example because a coop or
+  Pi session was still open) or a tool's npm or pipx uninstall failed, it still
+  printed "uninstall complete" and exited 0. Every step still runs, but now the
+  summary says "uninstall incomplete", names each leftover and exits 1. A
+  component that is already gone, or a tool kept by `--keep-tools`, does not
+  count as a failure.
+- **The window's Docs pane no longer shows an old read as the current one.**
+  After a live source was pointed at another database, "read from dev ..."
+  still showed the previous database's read, and a snapshot outside `live/` was
+  never found. The date now comes from each configured live source's own repo
+  folder and counts only when the snapshot names the server and database that
+  the config names now. Until every configured source has such a read, the
+  pane says "dev not read yet".
+
+## [0.46.3] — 2026-12-05
+
+### Changed
+- **New tool pin: coop-schema-compare 0.1.19.** A schema compare no longer reads a
+  repo it could not read as an empty one: a folder that could not be listed counts
+  as unread, an unreadable `sqlsc.yml` marks that side as partial, and a damaged
+  snapshot `manifest.json` stops the compare with `snapshot_incomplete`. Each of
+  these could before look like a repo with nothing in it and script false drops. An
+  edited `deploy.sql` is kept as its own bytes, also on Windows when a folder
+  already has the name for the kept copy. On a machine install, coop updates each
+  set-up account's tools in the background the next time it starts (unless
+  automatic tool updates are off); a tool in use is retried later.
+
+## [0.46.2] — 2026-12-04
+
+### Changed
+- **`/semantic-model-review` is retired; use `/clean-model`.** Both reviewed a
+  Power BI semantic model against the standards. `/clean-model` covers the same
+  checks in more detail (model and measure metadata, relationships, DAX, BPA when
+  configured, the reports a fix could break) and then fixes only what you pick;
+  the remaining steps of the old prompt (project file, plan and approval, backup,
+  docs and daily log, never commit source) come from the `coop-workflow` skill
+  both use. The two tips that named the old command now name `/clean-model`.
+- **The tips coop shows by default are the client-safe ones.** With no vibe set
+  picked, the terminal's working line and the window's splash rotated through
+  every file in `vibes/`, including `coop-internal.txt` (crew in-jokes, two lines
+  with swearing), on screens clients see. This reverses 0.23.0's "the default
+  rotation also includes `coop-internal`". The default rotation is now the
+  `professional` and `tips` sets only; `/coop-vibe all` is every set except
+  `coop-internal`; `/coop-vibe coop-internal` (by name) is the only way to see
+  the crew's set, and `/coop-vibe <set>` works as before. The terminal
+  (`extensions/coop-powerline`) and the window (`desktop/lib/vibes.mjs`) follow
+  the same rule; a custom `COOP_VIBES_DIR` without those two sets shows its own
+  sets.
+
+### Fixed
+- **A mistyped command now offers `coop -p <word>` to send the word as a
+  message with coop's guardrails.** The raw Pi command remains available.
+- **The window uses the selected project's tenant and resource for SQL sign-in.**
+  Opening a folder that relies on a remembered or neighboring project file
+  previously allowed an inherited project file to direct the token request.
+- **Manual setup and the automatic tool update take turns on a machine install.**
+  `coop update`, `coop install` and `coop doctor --fix` report when this
+  account's tools are already updating. A launch during manual setup leaves
+  the account's pipx environments to the command that is running. When a worker
+  holds the lock at window setup, the window reports the update in progress
+  and retries setup on the next launch.
+- **A file path spelled with a leading `@` is judged as the file it opens.** Pi's
+  `read`, `edit` and `write` drop one leading `@` from a path before they open it,
+  and the guardrails' file rule read the path as written, so `read("@.env")` did
+  not ask, `write("@prod-unlock.json")` and a write of
+  `@.coop/rules/corrections.md` were not blocked, an edit of `@.coop/rules/AGENTS.md`
+  did not ask, and an edit of `@changes/x.sql` could skip the lineage lookup. The
+  rule now drops the same `@` first and every check below it (production unlock,
+  change history, client instructions, backups and drafts, secret files, the SQL
+  edit lookup) uses that path; the lineage lookup coop-tools runs before a SQL
+  edit does the same. Both SQL checks expand a leading `~`. Daily logging and
+  model routing also recognize a log edit spelled with a leading `@`. The daily
+  log check expands home-relative paths such as `@~/repo/docs/agent/logs/...`.
+- **Fabric and Azure writes are recognised by their Windows program names.**
+  `az.cmd rest --method post ...`, `"C:\...\az.cmd" rest ...`, a full path to
+  `fab.exe` written with backslashes, `fab.cmd` / `fab.bat` and `rayfin.bat` were
+  not read as `az` / `fab` / `rayfin`, so the write did not ask. One reader now
+  drops the folder on either separator and the `.exe`, `.cmd`, `.bat` or `.ps1`
+  suffix; the same reader names `az` for the sign-in and token check
+  (`az.cmd account get-access-token`, `az.cmd login`) and the delete check
+  (`az.cmd group delete`), `sqlsc` for the SQL source control check, and the
+  Power BI Desktop reload check. Desktop reloads through a Windows `npx`
+  launcher receive the same checks as their plain command name, as do
+  fabric-cicd scripts run by Windows Python or Conda launchers (including when
+  only part of the program name is quoted).
+- **A `cd` on its own line moves the commit check to that folder.** The check
+  that finds the repository of a `git commit` split the command on `&&`, `||`,
+  `;`, `&` and `|` only, so `echo hi`, `cd /other`, `git commit` on three lines
+  was judged against the session folder. It now reads one command per line with
+  the same quote-aware splitter that finds the git command (a `;` or a line break
+  inside quotes is text). A `cd` line that follows a here-document cannot be told
+  from the document's text, so that commit asks. Successive relative directory
+  changes and a relative `git -C` now use the preceding directory. The check
+  also recognizes here-documents attached to a directory change and numeric
+  or quoted delimiters. Quoted text, comments and arithmetic shifts containing
+  `<<` allow the following directory change to be resolved normally.
+- **`--help` and a mistyped flag no longer run `coop install`, `coop update`,
+  `coop sync` or `coop uninstall`.** `coop install --help` and `coop update
+  --help` warned "ignoring unknown flag" and ran the full install or update,
+  `coop sync` ignored everything on its line, a mistyped `coop update --chek` ran
+  the real update, and `coop uninstall --keep-tool --yes` removed the tools. Each
+  of the four now prints its usage and exits 0 for `-h`, `--help` or `-?` (given
+  anywhere on the line, including `coop sync --bogus --help`), and prints the usage and exits 2 for a flag it does not
+  know. A missing or invalid `coop install --prereqs` or `--platform` value also
+  prints usage and exits 2 before installation starts. Every flag they
+  accepted before still works, including `--pi-latest` (deprecated, still warns)
+  and the ones coop passes itself (`--prereqs auto`, `--unattended`).
+- **coop no longer tells the model that a production read asks.** With two or
+  more SQL targets in the project file, every session was handed "Production
+  entries still ask before reading, as always", while the guardrails (and
+  `docs/guardrails.md`) let a plain read run without a question on every
+  environment, production included; only writes ask. The note now says so. The
+  same stale claim is corrected where it was repeated: the Fabric target note
+  ("the guardrails' approval prompt before Warehouse SQL still applies"), the
+  team-knowledge skill, the Microsoft skills README, `docs/tool-contract.md`,
+  and the `approval_policy` lists in this repository's `.coop/project.yml`, the
+  example project file and the project file `/setup-project` writes (three
+  "read ... rows / production metadata" lines moved out of `ask_first`).
+- **`/discovery` and `/fabric-architecture-review` no longer tell coop to scan or
+  build lineage docs on its own.** `/discovery` step 3 said to run `coop-data-doc
+  scan` and then `build` when no manifest exists, and `/fabric-architecture-review`
+  said to run `scan`, while the `data_doc` tool, `docs/guardrails.md` and the
+  lineage note all say never to scan or build unasked. `/discovery` loses the
+  step; `/fabric-architecture-review` reads the existing docs and lineage. `/discovery`'s
+  `git status` and `git pull` step stays: the workflow and the approval policy
+  allow it. The impact-analysis and data-doc skills also use existing docs
+  unless the user requests a scan or build. The setup wizard, tool description,
+  default tips and reference docs now describe the same live-read policy.
 
 ## [0.46.1] — 2026-12-03
 

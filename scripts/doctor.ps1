@@ -1118,6 +1118,16 @@ D-Head 'Powerline / splash assets'
 if (Test-Path -LiteralPath (Join-Path $script:CoopRoot 'extensions\coop-powerline\assets\splash.ansi') -PathType Leaf) { D-Ok 'brand splash present' } else { D-Warn 'splash.ansi missing' 'run: coop sync' }
 if (Test-Path -LiteralPath (Join-Path $script:CoopRoot 'themes\cooptimize.json') -PathType Leaf) { D-Ok 'Cooptimize theme present' } else { D-Warn 'theme missing' }
 
+$repairMutex = $null
+if ($script:FIX -and (Test-CoopBundledRuntime) -and (Test-CoopMachineInstall)) {
+  $repairMutex = Lock-CoopToolsFollow
+  if (-not $repairMutex) {
+    D-Head 'Account tools'
+    D-Warn (Get-CoopToolsFollowBusyLine) 'no fix was applied'
+    $script:FIX = $false
+  }
+}
+try {
 # A machine that predates the client platform setting is asked once (--fix,
 # interactive, never in --json): the answer is saved to ~/.coop/config and the
 # rows above read it on the next run.
@@ -1133,7 +1143,8 @@ if ($script:FIX -and -not $script:JSON -and -not [Console]::IsInputRedirected -a
   else { Coop-Warn 'client platform not saved; run: coop onboard --platform fabric|azure_sql|both' }
 }
 
-if ($script:FIX -and ($script:FAIL -gt 0 -or $script:WARN -gt 0)) {
+$applyFixes = $script:FIX -and ($script:FAIL -gt 0 -or $script:WARN -gt 0)
+if ($applyFixes) {
   D-Head 'Applying fixes (--fix)'
   $repairFailed = $false
   $syncScript = Join-Path $script:CoopRoot 'scripts\sync.ps1'
@@ -1176,6 +1187,13 @@ if ($script:FIX -and ($script:FAIL -gt 0 -or $script:WARN -gt 0)) {
     Coop-Warn 'pipx missing — cannot auto-install tools (install pipx first: see the hint above)'
   }
   if ($repairFailed) { exit 1 }
+}
+} catch {
+  Coop-Err 'doctor could not finish applying the fixes'
+  exit 1
+} finally { Unlock-CoopToolsFollow $repairMutex }
+
+if ($applyFixes) {
   Coop-Info 'Re-checking... (system deps like node/python/pipx install manually — see hints above)'
   [Console]::Error.WriteLine('')
   # Propagate --json/--publish so the re-check emits the (final) machine-readable document.

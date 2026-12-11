@@ -284,7 +284,7 @@ function Repair-CoopOlderCloneShortcuts([string]$CloneRoot) {
         $sc = $ws.CreateShortcut($lnk)
         if (-not ([string]$sc.Arguments -match '-File\s+"([^"]+)"') -or -not (Test-CoopPathInside -Path $Matches[1] -Root $CloneRoot)) { continue }
         if ($name -eq 'coop (terminal).lnk' -and (Test-Path -LiteralPath $desktopLauncher -PathType Leaf)) {
-          $sc.Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$desktopLauncher`""
+          $sc.Arguments = Get-CoopDesktopShortcutArguments -Launcher $desktopLauncher
           if (Test-Path -LiteralPath $icon -PathType Leaf) { $sc.IconLocation = "$icon,0" }
           $sc.Save()
           $changed += "the `"coop (terminal)`" shortcut now opens this machine's coop ($lnk)"
@@ -914,6 +914,11 @@ function Unlock-CoopToolsFollow($Mutex) {
   try { $Mutex.ReleaseMutex() } catch { }
   $Mutex.Dispose()
 }
+# The mutex can already be held before the worker has written its running record.
+function Get-CoopToolsFollowBusyLine($State = (Get-CoopToolsFollowState)) {
+  $since = if ($State -and $State.result -eq 'running' -and $State.started) { " (started $(Format-CoopToolsFollowClock $State.started))" } else { '' }
+  return "coop is updating this account's tools right now${since}; check again in a few minutes"
+}
 # Once Pi or the window is started: when the launch decided 'due', claim the run
 # under the profile's mutex, deciding again from the record as it is now (a
 # launch that decided 'due' at the same moment finds this claim, a fresh
@@ -1158,7 +1163,7 @@ function Get-CoopToolsFollowNote {
     $plan = Get-CoopToolsFollowLaunchPlan
     switch ($plan.Action) {
       'due' { return 'on this machine''s install coop updates this account''s tools by itself at the next coop launch' }
-      'running' { return "coop is updating this account's tools right now (started $(Format-CoopToolsFollowClock $plan.State.started)); check again in a few minutes" }
+      'running' { return (Get-CoopToolsFollowBusyLine $plan.State) }
       'wait' {
         $since = ConvertTo-CoopToolsFollowTime $plan.State.finished
         if ($null -eq $since) { $since = ConvertTo-CoopToolsFollowTime $plan.State.started }
@@ -1454,14 +1459,38 @@ function Enable-CoopStartupDefault {
 
 # The per-account marker of the version this account last launched.
 function Get-CoopLastSeenVersionFile { return (Join-Path (Get-CoopProfileDir) 'last-seen-version') }
+# Claim before printing so two simultaneous launches cannot announce a version
+# twice. Each kind of notice has its own per-account claim.
+function New-CoopUpdateNoticeClaim([ValidateSet('ready', 'updated', 'nudge')][string]$Kind, [string]$Version) {
+  if ($Version -notmatch '^\d+\.\d+\.\d+$') { return $false }
+  $claim = $null
+  try {
+    $dir = Join-Path (Get-CoopProfileDir) 'update-notices' -ErrorAction Stop
+    $claim = Join-Path $dir "$Kind-$Version" -ErrorAction Stop
+    [void][IO.Directory]::CreateDirectory($dir)
+    $file = [IO.File]::Open($claim, 'CreateNew', 'Write', 'None')
+    $file.Dispose()
+    return $true
+  } catch {
+    # An existing claim belongs to another launch. If storage failed, show the notice.
+    return (-not [IO.File]::Exists($claim))
+  }
+}
+# Only a recorded release followed by a newer release is an installed update.
+function Test-CoopInstalledUpdate([string]$Installed, [string]$LastSeen) {
+  $release = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+  return ($LastSeen -match $release -and $Installed -match $release -and (Test-CoopVersionNewer $Installed $LastSeen))
+}
 # The launch lines about updates, pure: the installed version changed since this
 # account's last launch, and an update waiting for coop to close. @() otherwise.
 function Get-CoopUpdateLines {
-  param([string]$Installed, [string]$LastSeen, $State, [string]$ReleaseUrl = '')
+  param([string]$Installed, [string]$LastSeen, $State, [string]$ReleaseUrl = '', [switch]$Brief)
   $lines = @()
-  if ($LastSeen -and $Installed -and ($LastSeen -ne $Installed)) {
+  if (Test-CoopInstalledUpdate $Installed $LastSeen) {
     $url = if ($ReleaseUrl) { $ReleaseUrl } else { "https://github.com/kabukisensei/coop-agent/releases/tag/v$Installed" }
-    $lines += "coop updated to v$Installed (this machine): $url. Your client's sessions and settings are unchanged."
+    $line = "coop updated to v$Installed (this machine): $url."
+    if (-not $Brief) { $line += " Your client's sessions and settings are unchanged." }
+    $lines += $line
   }
   if ($State -and $State.pending_version -and (([string]$State.last_result) -like 'waiting*') -and (Test-CoopVersionNewer ([string]$State.pending_version) $Installed)) {
     $lines += "An update to v$($State.pending_version) is ready; it installs within the hour after coop closes."
@@ -1473,19 +1502,34 @@ function Get-CoopUpdateLines {
 # one waiting; then the per-account marker moves to this version. Fail-soft and
 # silent on the account's very first launch (nothing to compare with).
 function Write-CoopUpdateLines {
+  param([switch]$DeferInstalled)
   if (-not (Test-CoopMachineInstall)) { return }
   try {
     $file = Get-CoopLastSeenVersionFile
     $seen = ''
-    if (Test-Path -LiteralPath $file -PathType Leaf) { $seen = ([System.IO.File]::ReadAllText($file)).Trim() }
+    $unread = $false
+    # A history that exists but cannot be read now stays for a later launch.
+    try { $seen = ([IO.File]::ReadAllText($file)).Trim() } catch { $unread = [IO.File]::Exists($file) }
     $state = Get-CoopUpdateState
     $url = ''
-    if ($state -and ([string]$state.installed_version -eq [string]$script:CoopVersion) -and $state.release_url) { $url = [string]$state.release_url }
-    foreach ($line in (Get-CoopUpdateLines -Installed ([string]$script:CoopVersion) -LastSeen $seen -State $state -ReleaseUrl $url)) {
-      Coop-Info $line
-      if ($null -ne $script:CoopWarnSink) { [void]$script:CoopWarnSink.Add($line) }
+    $installed = [string]$script:CoopVersion
+    # The task may already be linking to the next release while it waits.
+    if ($state -and ([string]$state.installed_version -eq $installed) -and
+        ([string]$state.release_url).EndsWith("/releases/tag/v$installed", [StringComparison]::Ordinal)) {
+      $url = [string]$state.release_url
     }
-    if ($seen -ne [string]$script:CoopVersion) {
+    $lines = @(Get-CoopUpdateLines -Installed $installed -LastSeen $seen -State $state -ReleaseUrl $url -Brief)
+    $changed = Test-CoopInstalledUpdate $installed $seen
+    $pending = $state -and ([string]$state.last_result -like 'waiting*') -and (Test-CoopVersionNewer ([string]$state.pending_version) $installed)
+    if ($pending -and (New-CoopUpdateNoticeClaim 'ready' $state.pending_version)) {
+      Coop-Notice $lines[-1]
+      # Keep the installed notice eligible for the next launch.
+      if ($changed) { return }
+    } elseif ($changed) {
+      if ($DeferInstalled) { return }
+      if (New-CoopUpdateNoticeClaim 'updated' $installed) { Coop-Notice $lines[0] }
+    }
+    if (-not $unread -and $seen -ne [string]$script:CoopVersion) {
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
       [System.IO.File]::WriteAllText($file, [string]$script:CoopVersion)
     }
@@ -4125,9 +4169,8 @@ function Sync-CoopExtensionFleet {
 #
 # Cached: a verified check stamps the tenant id into <agent-dir>/.az-ok. Tokens
 # live ~60 minutes and `az` cold-starts in ~1-3s, so within 30 minutes of a
-# success for the SAME tenant no az call is made. A failed check (or a stale,
-# missing or mismatched marker) re-checks; marker I/O is best-effort and never
-# fails the launch.
+# success for the SAME tenant no az call is made. Failures have a separate
+# ten-minute retry window, invalidated by onboarding or changed CLI login state.
 
 # Resolve the client Azure tenant. The chain and its
 # rules live in one place, `lib/warehouse_mcp.py tenant`. Returns
@@ -4378,8 +4421,8 @@ function Get-CoopAzTokenRc {
 # not exist (the contract's fabric.tenant_id wins over ~/.coop/config), else the
 # token command that shows az's full error.
 function Get-CoopAzFailureHint {
-  param([string]$Tenant)
-  if ($script:CoopAzLastError -like '*AADSTS90002*') {
+  param([string]$Tenant, [bool]$InvalidTenant = ($script:CoopAzLastError -like '*AADSTS90002*'))
+  if ($InvalidTenant) {
     return 'fix the tenant id: run coop onboard --config-only (or fabric.tenant_id in the project''s .coop/project.yml)'
   }
   return (Get-CoopAzTokenHint $Tenant)
@@ -4391,6 +4434,60 @@ function Get-CoopAzFailureText {
   $text = "token check failed for tenant $Tenant (not an auth error)"
   if ($script:CoopAzLastError) { $text += ": $($script:CoopAzLastError)" }
   return $text
+}
+
+# Watch the directory az selects with AZURE_CONFIG_DIR or Python's expanduser("~").
+# Only metadata enters the key. An uncertain path disables the failure shortcut.
+function Get-CoopAzFailureKey([string]$Tenant, [bool]$CanLogin) {
+  try {
+    $dir = $env:AZURE_CONFIG_DIR
+    if (-not $dir) {
+      if ($env:OS -eq 'Windows_NT') {
+        $cliHome = $env:USERPROFILE
+        if (-not $cliHome -and $env:HOMEPATH) { $cliHome = $env:HOMEDRIVE + $env:HOMEPATH }
+      } else {
+        $cliHome = $env:HOME
+        if (-not $cliHome) { $cliHome = [Environment]::GetFolderPath('UserProfile') }
+      }
+      if (-not $cliHome) { return '' }
+      $dir = [IO.Path]::Combine($cliHome, '.azure')
+    }
+    # Relative overrides resolve against az's working directory. Start-Process
+    # on Windows uses the current PowerShell location. Process.Start on Unix
+    # inherits the process working directory. A literal tilde stays literal.
+    if ($env:OS -eq 'Windows_NT') { $dir = [IO.Path]::Combine((Get-Location).ProviderPath, $dir) }
+    $dir = [IO.Path]::GetFullPath($dir)
+    $parts = @($Tenant, $CanLogin, (Get-CoopClientPlatform), $dir)
+    foreach ($name in @('azureProfile.json', 'msal_token_cache.bin', 'msal_token_cache.json', 'service_principal_entries.bin', 'service_principal_entries.json', 'accessTokens.json', 'config', 'clouds.config')) {
+      try {
+        $file = Get-Item -LiteralPath (Join-Path $dir $name) -Force -ErrorAction Stop
+        $parts += "$($file.LastWriteTimeUtc.Ticks)/$($file.Length)"
+      } catch [System.Management.Automation.ItemNotFoundException] { $parts += '-' }
+    }
+    return ($parts -join "`n")
+  } catch { return '' }
+}
+
+# Store only the failure kind. Keep CLI stderr in the original warning only.
+function Write-CoopAzFailureWarning([string]$Kind, [string]$Tenant, [switch]$Cached) {
+  $ending = if ($Cached) { '; not re-checked.' } else { '; continuing.' }
+  switch ($Kind) {
+    'timeout' {
+      Coop-Warn "Azure token check timed out for tenant $Tenant (network or VPN?)$ending" (Get-CoopAzTokenHint $Tenant)
+    }
+    { $_ -in 'token', 'invalid-tenant' } {
+      $reason = if (-not $Cached) { Get-CoopAzFailureText $Tenant }
+        elseif ($Kind -eq 'invalid-tenant') { "token check failed for tenant $Tenant (AADSTS90002): the configured tenant id was invalid" }
+        else { "token check failed for tenant $Tenant (not an auth error)" }
+      Coop-Warn "Azure $reason$ending" (Get-CoopAzFailureHint $Tenant ($Kind -eq 'invalid-tenant'))
+    }
+    default {
+      $reason = if ($Cached) { "Azure sign-in for tenant $Tenant was not verified at the last check" }
+        elseif ($Kind -eq 'login') { "Azure sign-in for tenant $Tenant is not verified" }
+        else { "Azure: not signed in to tenant $Tenant" }
+      Coop-Warn "$reason$ending" (Get-CoopAzLoginHint $Tenant)
+    }
+  }
 }
 
 function Invoke-CoopAzPreflight {
@@ -4412,11 +4509,25 @@ function Invoke-CoopAzPreflight {
     try { $cached = ([System.IO.File]::ReadAllText($marker)).Trim() } catch { }
     if ($cached -ceq $tenant) { return }
   }
-  $rc = Get-CoopAzTokenRc -Tenant $tenant
+  $failure = Join-Path $agentDir '.az-fail'
   $tried = $false
   $interactive = $false
   try { $interactive = (-not [Console]::IsInputRedirected) -and (-not [Console]::IsErrorRedirected) } catch { }
-  if ($rc -eq 1 -and ($interactive -or $env:COOP_ASSUME_YES -eq '1')) {
+  $canLogin = $interactive -or $env:COOP_ASSUME_YES -eq '1'
+  $key = Get-CoopAzFailureKey $tenant $canLogin
+  try {
+    $last = Get-Item -LiteralPath $failure -Force -ErrorAction Stop
+    $age = ([datetime]::UtcNow - $last.LastWriteTimeUtc).TotalMinutes
+    if ($key -and $age -ge 0 -and $age -lt 10) {
+      $kind, $savedKey = [IO.File]::ReadAllText($failure) -split "`n", 2
+      if ($savedKey -ceq $key -and $kind -cin 'login', 'signed-out', 'timeout', 'invalid-tenant', 'token') {
+        Write-CoopAzFailureWarning $kind $tenant -Cached
+        return
+      }
+    }
+  } catch { }
+  $rc = Get-CoopAzTokenRc -Tenant $tenant
+  if ($rc -eq 1 -and $canLogin) {
     $tried = $true
     Coop-Info "Opening Azure sign-in for tenant $tenant..."
     $login = Invoke-CoopAz -Seconds 300 -AzArgs @('login', '--tenant', $tenant, '--allow-no-subscriptions', '--output', 'none')
@@ -4428,21 +4539,27 @@ function Invoke-CoopAzPreflight {
   if ($rc -eq 0) {
     try {
       New-Item -ItemType Directory -Force -Path $agentDir -ErrorAction SilentlyContinue | Out-Null
+      Remove-Item -LiteralPath $failure -Force -ErrorAction SilentlyContinue
       [System.IO.File]::WriteAllText($marker, $tenant)
     } catch { }
     if ($tried) { Coop-Ok "Signed in to Azure for tenant $tenant." }
     return
   }
   Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
-  if ($tried) {
-    Coop-Warn "Azure sign-in for tenant $tenant is not verified; continuing." (Get-CoopAzLoginHint $tenant)
-  } elseif ($rc -eq 124) {
-    Coop-Warn "Azure token check timed out for tenant $tenant (network or VPN?); continuing." (Get-CoopAzTokenHint $tenant)
-  } elseif ($rc -eq 1) {
-    Coop-Warn "Azure: not signed in to tenant $tenant; continuing." (Get-CoopAzLoginHint $tenant)
-  } else {
-    Coop-Warn "Azure $(Get-CoopAzFailureText $tenant); continuing." (Get-CoopAzFailureHint $tenant)
+  $kind = if ($tried) { 'login' }
+    elseif ($rc -eq 124) { 'timeout' }
+    elseif ($rc -eq 1) { 'signed-out' }
+    elseif ($script:CoopAzLastError -like '*AADSTS90002*') { 'invalid-tenant' }
+    else { 'token' }
+  # Keep the snapshot from before the probe. A login during the probe must
+  # invalidate this failure just as one after it would.
+  if ($key) {
+    try {
+      [void][IO.Directory]::CreateDirectory($agentDir)
+      [IO.File]::WriteAllText($failure, "$kind`n$key")
+    } catch { }
   }
+  Write-CoopAzFailureWarning $kind $tenant
 }
 
 # --- Repo staleness (fleet drift) ---------------------------------------------
@@ -4511,8 +4628,8 @@ function Invoke-CoopRepoFetchThrottled {
 # missing, or the count is unknowable, so a checkout that is ahead, diverged or
 # held is never told to run an update that would not move it.
 function Get-CoopRepoBehindCount {
+  param([string]$Tag = (Get-CoopRepoNextRelease))
   $ErrorActionPreference = 'Continue'
-  $tag = Get-CoopRepoNextRelease
   if (-not $tag) { return 0 }
   $out = Get-CoopRepoGitLine @('rev-list', '--count', "HEAD..refs/tags/$tag")
   if ($out -match '^\d+$') { return [int]$out }
@@ -4527,8 +4644,10 @@ function Invoke-CoopUpdateNudge {
   if (-not (Invoke-CoopRepoFetchThrottled)) { return }
   $tag = Get-CoopRepoNextRelease
   if (-not $tag) { return }
-  $behind = Get-CoopRepoBehindCount
-  if ($behind -gt 0) { Coop-Warn "coop-agent is $behind commit(s) behind release $tag — run: coop update" }
+  $behind = Get-CoopRepoBehindCount -Tag $tag
+  if ($behind -gt 0 -and (New-CoopUpdateNoticeClaim 'nudge' $tag.Substring(1))) {
+    Coop-Warn "coop-agent is $behind commit(s) behind release $tag — run: coop update"
+  }
 }
 
 # First output line of a read-only git query against the coop-agent checkout; ''
@@ -6729,6 +6848,19 @@ function Get-CoopShortcutDirs {
   return $dirs
 }
 
+# The command line a desktop shortcut runs. WindowStyle stays 1 (a normal
+# window) at the call site, so a failed launch is a visible console. No
+# -NoExit: once the window is up, coop.ps1 exits 0 and the console closes.
+function Get-CoopDesktopShortcutArguments {
+  param(
+    [string]$Launcher,
+    [switch]$Window
+  )
+  $text = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$Launcher`""
+  if ($Window) { $text = $text + ' desktop' }
+  return $text
+}
+
 # The double-click launchers (master plan D1m: the icon is the front door).
 # "coop" opens the window once the window runtime is installed (or the installed
 # package wrote its own "coop" shortcut, which is left alone) and the terminal
@@ -6766,7 +6898,7 @@ function Set-CoopDesktopShortcuts {
     $packaged = (Test-Path -LiteralPath $main) -and $sc.TargetPath -and ($sc.TargetPath -notlike '*powershell.exe')
     if ($keepMain -and -not $packaged) {
       $sc.TargetPath       = $psExe
-      $sc.Arguments        = if ($window) { "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$desktopLauncher`" desktop" } else { "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$desktopLauncher`"" }
+      $sc.Arguments        = Get-CoopDesktopShortcutArguments -Launcher $desktopLauncher -Window:$window
       $sc.WorkingDirectory = $HOME
       $sc.Description      = if ($window) { 'coop - the Cooptimize analytics agent, in a window' } else { 'coop - the Cooptimize analytics agent' }
       $sc.WindowStyle      = 1
@@ -6778,7 +6910,7 @@ function Set-CoopDesktopShortcuts {
     # "coop (terminal)": always the terminal.
     $tc = $ws.CreateShortcut($terminal)
     $tc.TargetPath       = $psExe
-    $tc.Arguments        = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$desktopLauncher`""
+    $tc.Arguments        = Get-CoopDesktopShortcutArguments -Launcher $desktopLauncher
     $tc.WorkingDirectory = $HOME
     $tc.Description      = 'coop - the Cooptimize analytics agent, in a terminal'
     $tc.WindowStyle      = 1

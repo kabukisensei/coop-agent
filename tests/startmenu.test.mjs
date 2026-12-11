@@ -71,7 +71,7 @@ t("prompt-sending items name the prompt or tool that does the work", async () =>
   assert.match(sent[4], /az login/);
 });
 
-t("each task guide sends its prompt template, which asks first, specs before writing and names its standards", () => {
+t("each task guide sends its prompt template with lineage, approvals and applicable standards", () => {
   const expectStandards = {
     "new-fact": [/Gold Fact Tables/, /FK\{DimensionName\}/, /\/spec-first/, /sql_impact/],
     "new-dimension": [/Gold Dimension Tables/, /\/spec-first/, /sql_impact/],

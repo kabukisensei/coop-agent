@@ -132,6 +132,12 @@ try {
 
   # --- C. the library in process: detection, prefix, seeding --------------------
   . (Join-Path $snapshot 'lib\common.ps1')
+  # A busy worker returns 3. The window reports progress and leaves setup due.
+  [System.IO.File]::WriteAllText((Join-Path $snapshot 'scripts\install.ps1'), "exit 3`n", $utf8)
+  $busy = Invoke-Coop $coop @('desktop', $work) $work
+  $busyText = $busy.Out + $busy.Err
+  if ($busyText.Contains((Get-CoopToolsFollowBusyLine)) -and $busyText -notmatch 'setup did not finish' -and -not (Test-Path -LiteralPath (Get-CoopBundledSetupMarker))) { Ok 'busy setup reports the worker and leaves the version pending' }
+  else { Ko 'a busy setup must show progress and retry on next launch' $busyText }
   if (Test-CoopBundledRuntime) { Ok 'lib/common.ps1 detects the runtime folder beside the snapshot' } else { Ko 'bundled runtime not detected' }
   # An existing terminal install keeps the `coop` command: its link forwards elsewhere.
   $otherRoot = Join-Path $t 'other-coop-agent'

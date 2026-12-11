@@ -106,8 +106,10 @@ import {
   SQL_TARGET_DISCOVERED_KINDS,
   SQL_TARGET_KINDS,
   SQL_TARGET_OTHER_ENVIRONMENTS,
+  SQL_TARGETS_HELP,
   TABLE_MAPPING_RULES,
   WAREHOUSE_MANAGER_ENVIRONMENTS,
+  WAREHOUSE_MANAGER_HELP,
   WAREHOUSE_MANAGER_PLATFORMS,
   applyProjectWizardSettings,
   badSchemaNames,
@@ -129,6 +131,7 @@ import {
   proposeContractRoot,
   siblingRepositoryEntries,
   parseProjectWizardSettings,
+  platformEquivalentsNote as contractPlatformEquivalentsNote,
   projectFileGapsNote,
   projectSqlEndpointType,
   projectYamlScalar,
@@ -1927,9 +1930,9 @@ export function dailyLogOptOut(prompt: string): boolean {
 /** Classify successful tool calls for the quiet end-of-task logging verifier. */
 export function dailyLogToolEffect(toolName: string, input: Record<string, unknown>, cwd: string, logPath: string): DailyLogToolEffect {
   if (toolName === "edit" || toolName === "write") {
-    const rawPath = typeof input.path === "string" ? input.path : "";
+    const rawPath = typeof input.path === "string" ? input.path.replace(/^@/, "") : "";
     if (!rawPath) return "none";
-    const target = isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
+    const target = resolve(cwd, expandHomePath(rawPath));
     return samePath(target, logPath) ? "log" : "meaningful";
   }
   if (toolName === "bpa_review") return "meaningful";
@@ -2243,6 +2246,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
   // SQL connection target for the dev environment (sql_targets:, SQ1). Enter keeps
   // the proposal; blank means no sql_targets block (today's fabric:-only contract).
   if (want("sql")) {
+  notify(ctx, `SQL targets: ${SQL_TARGETS_HELP.environments}`, "info");
   const kindDefault = settings.sqlTargetKind || proposedSqlTargetKind(platform, settings.fabricEnabled);
   const kind = await askChoice(ctx, "Dev SQL target: what kind of database does coop read and write in dev?", `Dev SQL target kind (${SQL_TARGET_KINDS.join(", ")}; blank = none)`,
     [["fabric_warehouse", "Fabric Warehouse"], ["fabric_lakehouse", "Fabric Lakehouse"], ["fabric_sql_database", "Fabric SQL database"], ["azure_sql", "Azure SQL"], ["synapse_serverless", "Synapse serverless"], ["", "None"]], kindDefault);
@@ -2316,6 +2320,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
     }
     // Named target sets (a second engine beside the main one) are edited in the
     // coop window's Project pane or the file: the terminal wizard keeps them as they are.
+    notify(ctx, `${SQL_TARGETS_HELP.named} This wizard keeps the file's named sets as they are: add or edit one in the coop window's Project pane or under sql_targets.named in the file.`, "info");
   }
   }
 
@@ -2334,7 +2339,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
   // a No leaves an existing block exactly as the file has it.
   const wm = settings as Record<string, unknown>;
   const hadBlock = Boolean(settings.warehouseManagerEnabled);
-  if (want("manager")) settings.warehouseManagerEnabled = await askConfirm(ctx, "Schema Manager", `Does this client add source columns to Silver through a Schema Manager (generated Bronze views, one pipeline that regenerates a Silver table and one that reloads it)? The add-silver-columns skill reads these answers.${hadBlock ? " The file already has a warehouse_manager block: Yes edits it, No leaves it as it is." : " Blanks are fine: coop discovers what it can read-only and asks before any write."}`);
+  if (want("manager")) settings.warehouseManagerEnabled = await askConfirm(ctx, "Schema Manager", `Does this client add source columns to Silver through a Schema Manager (generated Bronze views, one pipeline that regenerates a Silver table and one that reloads it)? The add-silver-columns skill reads these answers. ${WAREHOUSE_MANAGER_HELP}${hadBlock ? " The file already has a warehouse_manager block: Yes edits it, No leaves it as it is." : " Blanks are fine: coop discovers what it can read-only and asks before any write."}`);
   if (want("manager") && settings.warehouseManagerEnabled) {
     const platform = await askChoice(ctx, "Schema Manager: where do its pipelines run?", `Schema Manager platform: ${WAREHOUSE_MANAGER_PLATFORMS.join(" (Fabric pipelines) or ")} (Azure Data Factory)`,
       [["fabric", "Fabric pipelines"], ["adf", "Azure Data Factory"]], settings.warehouseManagerPlatform || "fabric");
@@ -2403,7 +2408,7 @@ export async function runProjectWizard(pi: ExtensionAPI, ctx: any): Promise<bool
   await offerShare(ctx, path);
 
   if (!settings.repositories.length) {
-    notify(ctx, "Discovery mode is ready. Coop can inspect dev/test metadata read-only; row data and production access still ask first.", "info");
+    notify(ctx, "Discovery mode is ready. Coop can read metadata and rows on any environment, including production. Writes require approval.", "info");
   }
   return true;
 }
@@ -2616,8 +2621,8 @@ export function teamKnowledgeNote(coopDir?: string, homeDir?: string): string | 
  *  `fabric-sqlendpoint` tool with the contract ids instead of rediscovering
  *  them through team-knowledge searches, memory, skills, or Fabric catalog
  *  calls. Null when the contract has no usable Warehouse/Lakehouse target.
- *  The approval prompt before Warehouse SQL is unchanged — this only removes
- *  the detour, never the gate. */
+ *  A plain read never asks and a write keeps its question (the guardrails
+ *  decide) — this only removes the detour, never a gate. */
 /* --- Committed dev catalog snapshot (master plan SQ9) --------------------------
  * lib/catalog_snapshot.py (the pinned coop-schema-compare) writes the dev/test catalog as one file per object
  * under the contract's snapshot folder; this reads the same folder rule and the
@@ -2753,6 +2758,20 @@ export function sqlTargetsNote(cwd: string): { contractPath: string; content: st
   }
 }
 
+/** Once per contract, and only when the file has a `platform_equivalents` list
+ *  with a usable entry: the Azure to Fabric pairs, so "move this from here to
+ *  here" resolves through the file. Null otherwise: nothing is added to the turn. */
+export function platformEquivalentsNote(cwd: string): { contractPath: string; content: string } | null {
+  try {
+    const contractPath = findProjectYml(cwd);
+    if (!contractPath) return null;
+    const content = contractPlatformEquivalentsNote(safeRead(contractPath));
+    return content ? { contractPath, content } : null;
+  } catch {
+    return null; // contract guidance must never break a turn
+  }
+}
+
 export function fabricTargetNote(cwd: string): { contractPath: string; content: string } | null {
   try {
     const contractPath = findProjectYml(cwd);
@@ -2782,7 +2801,7 @@ export function fabricTargetNote(cwd: string): { contractPath: string; content: 
       `For a SIMPLE READ — one bounded SELECT TOP (n), a table or column listing, a connection check — call the ` +
       `fabric-sqlendpoint execute_query tool DIRECTLY with workspaceId ${workspaceId} and itemId ${endpointId}. ` +
       `Do not search team knowledge, memory, or the Fabric catalog, load skills, or discover tools first: these ids are the answer, ` +
-      `and the guardrails' approval prompt before Warehouse SQL still applies. ` +
+      `and a plain read needs no approval (writes still ask). ` +
       `Save team knowledge, lineage, and standards for design or change work.`;
     return { contractPath, content };
   } catch {
@@ -2815,16 +2834,16 @@ export function shouldSuggestShareLearning(signals: ShareLearningSessionSignals)
 /** The task guides at the top of the Start menu: what the team builds most
  *  (a fact, a dimension, a model cleanup, ...). Each is a prompt template in
  *  prompts/<name>.md, so the terminal also has it as /<name>; the menu sends the
- *  template's text, which asks for the specifics first and names the
+ *  template's text, which uses the request and project context and names the
  *  coop-standards articles that apply. The window's empty page offers the first
  *  three (desktop/renderer/welcome.mjs EXAMPLES). */
 export const TASK_GUIDES: ReadonlyArray<{ name: string; label: string; fallback: string }> = Object.freeze([
-  { name: "new-fact", label: "\u{1F4CA}  Set up a fact table", fallback: "Guide me through setting up a new gold fact table in SQL, following the Cooptimize standards. Ask me the grain, sources, dimensions and measures first, and write a spec for my approval before editing anything." },
-  { name: "new-dimension", label: "\u{1F9E9}  Set up a dimension", fallback: "Guide me through setting up a new gold dimension table in SQL, following the Cooptimize standards. Ask me the business key, sources and attributes first, and write a spec for my approval before editing anything." },
+  { name: "new-fact", label: "\u{1F4CA}  Set up a fact table", fallback: "Guide me through setting up a new gold fact table in SQL, following the Cooptimize standards. Use the workflow’s When to ask rule to settle the grain, sources, dimensions and measures, and write a spec for my approval before editing anything." },
+  { name: "new-dimension", label: "\u{1F9E9}  Set up a dimension", fallback: "Guide me through setting up a new gold dimension table in SQL, following the Cooptimize standards. Use the workflow’s When to ask rule to settle the business key, sources and attributes, and write a spec for my approval before editing anything." },
   { name: "clean-model", label: "\u{1F9F9}  Clean up a semantic model", fallback: "Review a Power BI semantic model against the Cooptimize semantic model standards, list what to fix most important first, and fix only what I approve." },
-  { name: "dax-measure", label: "\u{1F9EE}  Add or fix a DAX measure", fallback: "Help me add or fix a DAX measure in a Power BI semantic model, following the Cooptimize DAX and Measure Metadata standards. Ask me what it should answer first, and wait for my approval before editing." },
-  { name: "new-load", label: "\u{1F504}  Build a silver load or gold view", fallback: "Help me build or change a silver table load or a gold view or stored procedure in SQL, following the Cooptimize standards. Ask me the layer, object and sources first, and write a spec for my approval before editing anything." },
-  { name: "model-table", label: "\u{1F517}  Add a table to the model and relate it", fallback: "Help me add a SQL table to a Power BI semantic model and relate it, following the Cooptimize semantic model standards. Ask me the model and table first, and wait for my approval before editing." },
+  { name: "dax-measure", label: "\u{1F9EE}  Add or fix a DAX measure", fallback: "Help me add or fix a DAX measure in a Power BI semantic model, following the Cooptimize DAX and Measure Metadata standards. Use the workflow’s When to ask rule to settle the business question, and wait for my approval before editing." },
+  { name: "new-load", label: "\u{1F504}  Build a silver load or gold view", fallback: "Help me build or change a silver table load or a gold view or stored procedure in SQL, following the Cooptimize standards. Use the workflow’s When to ask rule to settle the layer, object and sources, and write a spec for my approval before editing anything." },
+  { name: "model-table", label: "\u{1F517}  Add a table to the model and relate it", fallback: "Help me add a SQL table to a Power BI semantic model and relate it, following the Cooptimize semantic model standards. Use the workflow’s When to ask rule to settle the model and table, and wait for my approval before editing." },
   { name: "clean-unused", label: "\u{1F5D1}\uFE0F  Clean up unused tables and columns", fallback: "Help me find tables and columns nothing uses any more, from the data_doc lineage and sql_impact on dev, and remove them safely. List the candidates with their evidence and what the docs cannot see, wait for my approval, change dev only one item at a time, and prepare the promotion script for a person to run." },
 ]);
 
@@ -2845,8 +2864,8 @@ export function taskGuidePrompt(name: string, root = process.env.COOP_ROOT || re
 /** The task guides, then the seven common workflows (master plan FR1, section 9), each wired to a prompt,
  *  skill or native wizard coop already ships. A choice either runs a native wizard
  *  or sends a friendly, first-person request AS the user (the menu just pre-writes
- *  the prompt a newcomer would otherwise have to compose); the agent then asks for
- *  specifics. The retired `sql-review` / `dax-review` tools are the standards
+ *  the prompt a newcomer would otherwise have to compose); the agent uses the workflow’s
+ *  question rule for missing details. The retired `sql-review` / `dax-review` tools are the standards
  *  self-check now (ST1), so item 1 asks for that. */
 export function buildStartMenu(): MenuItem[] {
   return [
@@ -2858,7 +2877,7 @@ export function buildStartMenu(): MenuItem[] {
       label: "🔎  Check SQL, DAX or a model against our standards",
       run: async (pi) => {
         pi.sendUserMessage(
-          "I'd like to check some T-SQL / Fabric Warehouse SQL, DAX, or a semantic model against our Cooptimize standards. Ask me which file or folder to check, read it, compare it with the standards articles you were given for that domain, and walk me through what does not meet them (with file and line references and the standard section each one comes from). For a semantic model, also run bpa_review when Tabular Editor is configured.",
+          "I'd like to check some T-SQL / Fabric Warehouse SQL, DAX, or a semantic model against our Cooptimize standards. Use the workflow’s When to ask rule to identify the file or folder, read it, compare it with the standards articles you were given for that domain, and walk me through what does not meet them (with file and line references and the standard section each one comes from). For a semantic model, also run bpa_review when Tabular Editor is configured.",
         );
       },
     },
@@ -2866,7 +2885,7 @@ export function buildStartMenu(): MenuItem[] {
       label: "🧭  Trace the impact of a change",
       run: async (pi) => {
         pi.sendUserMessage(
-          "Before I change something, I want to see its impact. Ask me which SQL object, table, measure, or semantic model I'm about to touch. For a live SQL object run sql_impact first, then use the data_doc lineage for the same object, and show me what's upstream and downstream and what could break.",
+          "Before I change something, I want to see its impact. Use the workflow’s When to ask rule to identify the SQL object, table, measure, or semantic model. For a live SQL object run sql_impact first, then use the data_doc lineage for the same object, and show me what's upstream and downstream and what could break.",
         );
       },
     },
@@ -2874,7 +2893,7 @@ export function buildStartMenu(): MenuItem[] {
       label: "🛠️  Fix or edit an object on dev, with approval",
       run: async (pi) => {
         pi.sendUserMessage(
-          "I want to fix or edit a SQL object, a DAX measure or a semantic model on the dev target. Follow the Cooptimize workflow: ask me what to change and why, write a short spec with /spec-first and wait for my approval before editing anything, then work it one slice at a time with /slice-next, asking for approval before every write and verifying each slice with data on dev.",
+          "I want to fix or edit a SQL object, a DAX measure or a semantic model on the dev target. Use coop-workflow’s When to ask rule to settle the change. For authored SQL, DAX or model changes, use the quick lane if eligible or the full lane. In the full lane use /spec-first and /slice-next with plan approval and verification on dev. Honor every write approval.",
         );
       },
     },
@@ -2884,7 +2903,7 @@ export function buildStartMenu(): MenuItem[] {
       label: "📝  Write today's log or a handoff",
       run: async (pi) => {
         pi.sendUserMessage(
-          "Help me write up my work. Ask whether it's today's log or the weekly roll-up (the daily-logger skill) or a handoff for whoever picks this up next (/handoff), then help me capture what I worked on and turn it into a clean entry.",
+          "Help me write up my work. Use the workflow’s When to ask rule to settle whether I need the daily log or weekly roll-up (daily-logger) or a handoff (/handoff), then help me capture what I worked on and turn it into a clean entry.",
         );
       },
     },
@@ -3526,7 +3545,7 @@ export default function coopTools(pi: ExtensionAPI) {
     name: "fabric_sql_query",
     label: "Fabric SQL Query (pyodbc fallback)",
     description: "Governed pyodbc read of one bounded SELECT against the contract's default sql_targets entry, or the entry `environment` names (dev, test or prod, to compare them, or <env>@<set> for a second engine under sql_targets.named such as dev@serverless), (Azure SQL, Fabric SQL database, Synapse serverless, Fabric Warehouse/Lakehouse), or the canonical Fabric SQL target without sql_targets. When a managed fabric-sqlendpoint MCP tool exists, attempt it first and call fabric_sql_query only after that actual attempt fails (unavailable/missing, authentication, timeout, connection, transport). Never use it for SQL/business/query rejection. Accepts no target, server, credential, or token fields.",
-    promptSnippet: "Post-MCP-failure pyodbc fallback for one approval-gated bounded Fabric SELECT TOP read",
+    promptSnippet: "Post-MCP-failure pyodbc fallback for one bounded Fabric SELECT TOP read",
     promptGuidelines: [
       "With a managed fabric-sqlendpoint MCP server, attempt it first; call fabric_sql_query only after an actual unavailable/authentication/timeout/connection/transport/tool-missing failure, never for SQL/business/query rejection, and never cascade automatically. Direct sql_targets kinds (Azure SQL, Fabric SQL database, Synapse) have no MCP server: fabric_sql_query is the live read route.",
       "Use only one plain SELECT with a literal TOP bound; mutations, batches, cross-database names, and unbounded reads are rejected before authentication or connection.",
@@ -3844,6 +3863,7 @@ export default function coopTools(pi: ExtensionAPI) {
     announcedCwds.clear();
     announcedFabricTargets.clear();
     announcedSqlTargets.clear();
+    announcedPlatformEquivalents.clear();
     announcedCatalogSnapshots.clear();
     announcedProjectGaps.clear();
     // Docs built from the live dev database: refresh when over a week old (background).
@@ -3914,6 +3934,7 @@ export default function coopTools(pi: ExtensionAPI) {
   const announcedCwds = new Set<string>();
   const announcedFabricTargets = new Set<string>();
   const announcedSqlTargets = new Set<string>();
+  const announcedPlatformEquivalents = new Set<string>();
   // SQ8: the SQL object each in-flight edit or write is about (by toolCallId).
   const pendingSqlEdits = new Map<string, string>();
   const announcedCatalogSnapshots = new Set<string>();
@@ -4027,6 +4048,15 @@ export default function coopTools(pi: ExtensionAPI) {
         announcedSqlTargets.add(sqlTargets.contractPath);
         if (message) message.content = `${message.content}\n\n${sqlTargets.content}`;
         else message = { customType: "coop-sql-targets", display: false, content: sqlTargets.content, details: { contractPath: sqlTargets.contractPath } };
+      }
+
+      // Once per contract, only when the file lists them: the Azure to Fabric
+      // equivalents (platform_equivalents). A file without the list adds nothing.
+      const equivalents = platformEquivalentsNote(cwd);
+      if (equivalents && !announcedPlatformEquivalents.has(equivalents.contractPath)) {
+        announcedPlatformEquivalents.add(equivalents.contractPath);
+        if (message) message.content = `${message.content}\n\n${equivalents.content}`;
+        else message = { customType: "coop-platform-equivalents", display: false, content: equivalents.content, details: { contractPath: equivalents.contractPath } };
       }
 
       // Once per folder: the committed catalog snapshot (SQ9), so SQL work starts
@@ -4149,9 +4179,10 @@ export default function coopTools(pi: ExtensionAPI) {
   async function holdLineageForEdit(event: any, ctx: ExtensionContext): Promise<void> {
     const tool = event?.toolName;
     if (tool !== "edit" && tool !== "write") return;
-    const rawPath = String(event?.input?.path ?? "");
+    // Pi's edit and write drop one leading `@` (resolveToCwd): look up the file Pi opens.
+    const rawPath = String(event?.input?.path ?? "").replace(/^@/, "");
     if (!/\.sql$/i.test(rawPath)) return;
-    const filePath = resolve(ctx.cwd, rawPath);
+    const filePath = resolve(ctx.cwd, expandHomePath(rawPath));
     const content = tool === "write" ? String(event.input?.content ?? "") : "";
     const prepared = prepareEditContext(ctx.cwd, filePath, content);
     if (!prepared) return;

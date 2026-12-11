@@ -5,8 +5,9 @@ Use the `coop-workflow` skill.
 Help me add a table to a Power BI semantic model and relate it, following our
 semantic model standards.
 
-1. **Ask** which semantic model, which SQL table or view to bring in (a gold
-   `fact.` or `dim.` object), and whether it is a fact or a dimension in the model.
+1. Identify the model and source SQL table or view from the brief and repo.
+   Use its gold `fact.` or `dim.` schema as the default table role.
+   Follow the workflow’s “When to ask” rule for any gaps.
 2. **Look first.** Look up the SQL object's lineage with `data_doc`
    (`command="lineage"`), read its columns from its file or the catalog snapshot,
    and read the model's existing tables and relationships.

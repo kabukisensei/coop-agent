@@ -13,7 +13,7 @@ At launch, `bin/coop.ps1` loads, from this repo:
 | Theme | `themes/cooptimize.json` | registered via `--theme`; a user picks it in `/settings` |
 | Guardrails prompt | `docs/guardrails.md` | via `--append-system-prompt` (advisory; the `coop-guardrails` extension enforces it) |
 | Companion extensions | `extensions/coop-*/` (`coop-powerline`, `coop-tools`, `coop-guardrails`, `coop-profile`, and on Pi 1.x `coop-codemode` and `coop-router`) | via `pi -e` |
-| Vibes | `vibes/*.txt` | read by `coop-powerline` |
+| Vibes | `vibes/*.txt` | read by `coop-powerline` (`professional` + `tips` by default; another set with `/coop-vibe <set>`, `coop-internal` only by name) |
 
 So adding a capability is usually just **adding a file and committing it**.
 
@@ -298,6 +298,13 @@ when the person says go, waits at each `(manual)` step, never skips or reorders,
 and summarizes what ran and what is left. `/runbook` alone lists the runbooks the
 client has. Runbooks hold no secrets or client identifiers coop should not log;
 the project file already names the targets.
+
+For a deployment that pauses a Fabric pipeline schedule, give the literal workspace
+and DataPipeline names and one schedule ID from that pipeline's schedule list. Write
+five numbered, marked steps in this order: pause, deploy, verify deployment, resume,
+verify restoration. Name the deployment action and its checks. Specify delete/recreate
+only when that fallback is intended. The operator reviews each production write.
+See the [runbook prompt](../prompts/runbook.md).
 
 ---
 

@@ -35,6 +35,50 @@ Fabric/Power BI authoring skills (`powerbi-report-cli`,
 they may edit source files, but they still require plan approval, backups,
 review, diff summary, and human commit.
 
+## Deployment runbooks with a Fabric pipeline schedule
+
+When the client's approved `/runbook` names a schedule, prefer an in-place toggle.
+Use the Fabric Job Scheduler endpoint
+`PATCH https://api.fabric.microsoft.com/v1/workspaces/{workspaceId}/items/{itemId}/jobs/{jobType}/schedules/{scheduleId}`.
+Schedule writes use `fab api` in bash. Use `az rest` for reads only.
+GET that same resource first. Send the saved `configuration` object in full,
+`enabled` as a boolean (false to pause, the saved value to restore), and
+`executionData` verbatim when present. Omit response metadata such as owner, id
+and creation time. A successful PATCH returns the updated schedule (HTTP 200). Its owner is
+the identity that created or last modified it. Tell the operator that enabling a schedule
+with a past start time can trigger an immediate run. [Update Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/update-item-schedule)
+
+Taking over the pipeline leaves its existing schedules with their owners. [Job scheduler overview](https://learn.microsoft.com/en-us/fabric/fundamentals/job-scheduler)
+
+If the operator declines the PATCH, stop. Stop on permission failure or timeout.
+Correct an invalid request body first and seek approval for the corrected PATCH.
+Confirm that in-place update is unsupported for this schedule before considering delete/recreate.
+Unsupported means the service's error for a valid body says the update is not supported.
+Show that error verbatim to the operator.
+Take the named fallback from the committed revision `/runbook` read in its preflight.
+Do not read the committed revision a second time: `HEAD` may have moved since.
+Use delete/recreate only after that error, and only if the committed runbook names it
+or the operator authorizes it after seeing the PATCH failure. Each write still needs
+its own approval. Before DELETE, establish that
+the available create operation can reproduce the complete saved settings and that
+a new schedule ID and owner are acceptable. At restoration, POST the captured
+definition to the same schedules collection and GET the returned ID for comparison.
+On an uncertain POST result, list and reconcile before retrying. An approval refusal,
+permissions error or timeout is a stop. [Delete Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/delete-item-schedule)
+[Create Item Schedule](https://learn.microsoft.com/en-us/rest/api/fabric/core/job-scheduler/create-item-schedule)
+
+For a prod workspace, verify the workspace ID was labelled prod in the contract loaded at session start.
+The current file alone cannot prove this. Acceptable evidence is a native SQL read earlier in this session,
+after you read the contract file, that returned without `contract_changed`.
+That read is evidence for the session-start file only. It does not prove that the shell guardrail's snapshot holds the bound workspace GUID.
+The guardrails build their snapshot at the first governed call, not at session start.
+If the contract changed since session start
+or the snapshot cannot be established, hand the exact command to the operator or ask for a fresh session.
+The operator handoff is the default for prod schedule writes. Run every read-only step yourself.
+For each write, prepare and show the exact `fab api` command and its body file, and have the operator run it.
+Run a prod schedule write yourself only with independent evidence that the shell guardrail's snapshot holds the bound workspace GUID.
+No such evidence is visible to you today: exposing the shell snapshot to the model is a guardrail follow-up.
+
 ## Quick lane (small tasks)
 
 Most tasks are small. Use the quick lane when **all** of these hold: one file or
@@ -61,6 +105,71 @@ In the quick lane:
 
 The guardrails are the same in both lanes: data write rules, destructive and
 production approvals, and desk-only production approvals never change.
+
+## Dev lane (simple operations on dev)
+
+Use this lane only for live operations that edit no repository source. If coop
+authors or rewrites SQL, DAX or model source or an object definition, anything
+beyond the user's own script text, use the quick lane above for a small source
+edit that meets its conditions, or use the full sequence. Check the whole
+request against these conditions before the first write.
+
+- The project contract labels every target dev, including both databases in a
+  move and every target the script uses. A dev entry is outside the lane when
+  a test or prod entry has the same server and database together, or the same
+  item ID or SQL endpoint ID. A different database on the same server is a
+  different target. Compare primary and named entries as well: a lakehouse
+  `sql_endpoint_id` shared between dev and test or prod excludes the dev
+  target. A target you cannot resolve from the script text counts as
+  unlabelled. Check dynamic SQL, called procedure bodies, three-part names and
+  linked-server names.
+- The user asks to run one named script, create or alter one live dev object
+  from the user's own script text, or move up to three named tables between dev
+  databases in one data move. Every data move, including one run by a named
+  script, requires the request to name every table. A move of four or more
+  tables takes the full sequence. A named setup script for that same move
+  fits only if all its effects serve that move. Independent operations need the
+  full sequence.
+- The work has no client-facing, report or semantic-model change. A delete must
+  name the exact data to delete in the user's request. “Move” alone does not
+  authorize deleting source rows.
+
+Read the target first. Inspect the script and its effects before running it.
+Keep step 3's lineage and source-control rules, including `sql_impact` before
+a live object change and `data_doc` lineage when built docs exist. With SQL
+source control on, a live object change is a source edit, also when a named
+script makes it: use the quick lane when its conditions hold, or the full
+sequence. Before taking the shortcut for a live object change, verify that the
+default connection used by
+`sql_impact` reaches the intended dev object's database. If the tool cannot
+address that database or the match is uncertain, use the full sequence before
+any write. For a move, read both sides and establish the expected row-count change for each table.
+For an eligible move, coop may compose and run a transient `INSERT ... SELECT`
+and before/after count queries for each table.
+
+Skip the separate PLAN approval turn and the step 7 rule-by-rule self-check.
+A run that stays in this lane changes no SQL, DAX or model file, so there is no `standards_check` request to skip.
+Keep secrets out and use the usual governed write path with every required approval. Keep the configured task log.
+
+**Exits.** Stop and use the full sequence for production, test or an unlabelled
+target, any drop, rename or truncate (even when explicitly requested), an
+unspecified delete, wider scope or a surprise such as an error or unexpected
+row count. Inspect the script for these exits before executing any statement.
+If a step has already run, report what completed before planning the remainder.
+
+Finish with a short summary of what ran, what changed and anything not checked.
+For a move, compare the actual counts or before/after numbers with the expected
+change for each table.
+
+## When to ask
+
+Read the project file, repo and conversation before asking. Proceed on a stated
+or obvious default and record the assumption in the final summary. When a required
+fact has no stated or obvious default, ask once, in one message. Also ask for
+a conflict with the contract or guardrails, an ambiguity that changes behavior
+or safety, or an owner decision about production, credentials, client data, a
+new tool or permission. Never ask “should I proceed?” after the user names the
+work. Honor required plan, write and validation approvals in their usual places.
 
 ## Before you start
 
@@ -115,12 +224,14 @@ partial, or connected project without requiring the user to edit YAML.
    missing or partial, use read-only dev/test live metadata/schema/code to fill
    gaps. Mark each fact's provenance (repo or live
    environment) and report drift. Use **Microsoft Learn** for current Microsoft docs.
-4. **Plan the first slice + get approval.** For multi-step work, write a short PLAN
+4. **Plan the first slice + get approval.** Skip this step for a live-only operation
+   that meets every dev-lane condition. For other multi-step work, write a short PLAN
    for the first vertical slice (what, why, failing check before, passing check after,
-   blast radius, rollback). Outside the quick lane, write a short PLAN even for
-   one edit. **Do not edit anything until the user approves the slice or plan**
-   (the quick lane above is the one exception). That approval
-   covers the complete stated slice; do not seek approval again at its internal steps.
+   blast radius, rollback). Outside the quick lane, write a short
+   PLAN even for one edit. **Do not edit anything until the user approves the slice
+   or plan** (the quick lane and a qualifying dev-lane operation are the only
+   exceptions). That approval covers the complete stated slice; do not seek
+   approval again at its internal steps.
 5. **Back up.** Copy every file you will change to this client's backups folder
    before you touch it: `COOP_BACKUP_DIR` (the launcher sets it to
    `%USERPROFILE%\.coop\backups\<repository>\`), keeping the file's path inside the
@@ -350,5 +461,4 @@ These sharpen the principles above; reach for them on non-trivial or multi-step 
 - **Use memory** (pi-hermes-memory) for durable facts, preferences, and
   corrections — never for secrets.
 
-When uncertain, **stop and ask.** Raising a tension for the group to resolve by
-consent beats acting without it.
+For unresolved decisions, use “When to ask” above.

@@ -36,8 +36,9 @@ not stand in for the PLAN/approval gate at step 4.
 
 ## Tools / MCP used
 
-- **`data_doc`** (`coop-data-doc`) — `scan` to refresh `graph.json`, then read
-  lineage to walk upstream/downstream edges for the target object.
+- **`data_doc`** (`coop-data-doc`) — `lineage` reads the target object's upstream and
+  downstream dependencies from the existing graph. Refresh it with `scan` only
+  when the user requests a scan.
 - **Power BI Modeling MCP** (`powerbi-modeling-mcp`) — `List` / `Get` /
   `ExportTMDL` the semantic model, measures, and relationships.
   Impact analysis only reads; never create/update/publish.

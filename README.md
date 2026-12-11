@@ -367,7 +367,7 @@ it is close to and stops.
 | `coop onboard [--edit|--config-only|--reset|--json]` | Configure profile and managed integrations without launching the agent |
 | `coop onboard --machine [--reset|--json]` | Write the machine-level profile (your name and communication preference) once per machine, from an elevated terminal: on a VM with one Windows user per client, every user without a profile of its own starts from it, and a per-user profile wins field by field. It never holds a client, tenant, workspace or contract |
 | `coop profile [--edit|--reset|--json]` | Inspect or update the private user profile |
-| `coop uninstall [--keep-tools] [--yes]` | Remove the launcher/shortcuts/user-PATH entry and isolated agent dir; by default also uninstall Pi, pipx tools/Fabric CLI, Power BI Report Authoring CLI, Power BI Modeling MCP, and the Windows Desktop Bridge. `--keep-tools` preserves all managed npm/pipx tools. Never touches repo clones, work repos, the rest of `~/.coop`, or personal `~/.pi/agent` |
+| `coop uninstall [--keep-tools] [--yes]` | Remove the launcher/shortcuts/user-PATH entry and isolated agent dir; by default also uninstall Pi, pipx tools/Fabric CLI, Power BI Report Authoring CLI, Power BI Modeling MCP, and the Windows Desktop Bridge. `--keep-tools` preserves all managed npm/pipx tools. Never touches repo clones, work repos, the rest of `~/.coop`, or personal `~/.pi/agent`. Every step runs; when one leaves something behind (a folder in use, a tool whose uninstall failed) the summary names it and the command exits 1 instead of reporting "uninstall complete" |
 | `coop install [--edge] [--force] [--yes] [--prereqs auto] [--no-prereqs] [--no-fabric] [--platform fabric\|azure_sql\|both]` | Fresh-install/bootstrap (idempotent). Normal mode uses manifest pins; `--edge` deliberately takes upstream latest and is tools-only here (install never moves the repo). With a source arg, alias of `coop add` |
 | `coop data-doc [args]` | Run `coop-data-doc` (default: `build`) and summarize outputs |
 | `coop catalog snapshot\|status` | The committed dev catalog snapshot: `snapshot` reads the contract's dev/test target read-only and writes one file per table, view, procedure and function under the contract's snapshot folder (commit it); `status` says whether it exists and how old it is |
@@ -393,6 +393,11 @@ it is close to and stops.
 | `coop settings [--json]`, `coop settings set <key> on\|off` | This client's features (SQL source control starts off, the other four on; any can be turned off) and its other settings (cleanup age, startup). The features: Client instructions (`instructions`), Change history (`history`), Diff review comments (`comments`), Daily lineage refresh (`docs-refresh`) and SQL source control (`sql-source`, the same switch as `/sql-source on\|off`). Client instructions: with it on, the client home repository's `.coop/rules/` files (`AGENTS.md`, optional `product.md`, `tech.md`, `structure.md`, and `corrections.md`) reach coop as a hidden note with its own 2,000-token cap, only as they are on the repository's upstream main branch (plus corrections approved here with the card; a local unpushed edit is not loaded and is counted), a line that tries to relax a coop rule or holds a secret is dropped and named, `/correct` adds a correction after an Add / Edit / No card, and committing those files asks. Change history: with it on, coop keeps a private, local log of its own edits to the files that matter (`~/.coop/history`, never pushed): by default SQL files (`*.sql`), TMDL files (`*.tmdl`), anything inside a `*.Report` or `*.SemanticModel` folder (Power BI report and model definitions) and the daily log under `docs/agent/logs/daily/` (at the repository root or in a project folder inside it), plus every live Warehouse SQL write; edits to other files, reads and other tool calls are not recorded. `history.paths` in `~/.coop/config` widens it (`"all"` for every file edit, or a list of globs such as `["*.md", "config/**"]` that replaces the default file scope; a list with a pattern coop cannot read, such as `[z-a]*.sql`, is the default and said once at start; applies after `/new`). Secrets and data files are recorded without content. `/history` lists the changes and `/history restore <id>` puts a file back after asking, with a backup first, or undoes a dev/test live change's definitions (the dev safety net, below); the window's Changes pane has a History view. The model never sees it. Daily lineage refresh: with it on, once a day, 20 minutes after Windows sign-in or after coop starts (whichever comes first, never during start-up), a background script reads the dev database again and rebuilds the lineage docs in the repository's docs folder (changed docs show in Changes; nothing is committed; a dev target that names production is never read); doctor and the next session start show one line (`Docs refreshed 08:21, 3 files changed.` or why it was skipped), and `/setup-docs refresh` runs it now. Saved in `~/.coop/config` (`features.*`, and `sql_source_control.enabled` for SQL source control) through the one writer, `lib/features.mjs`, which keeps every other key and leaves a file it cannot read as it is. The window's Settings shows the same list ("Features (this client)"). `coop config` stays Pi's own command. |
 | `coop project status\|get\|share [--root <dir>] [--force]` | The shared project file from a shell: compare `.coop/project.yml` with the team's copy on origin, get the team's version (a fast-forward pull when nothing else would move, else only that file with a backup), or share yours (commits only that file and pushes the current branch; `--force` from a branch other than the default). Same code as `/project-get`, `/project-share` and the window's Project pane |
 
+`coop install`, `coop update`, `coop sync` and `coop uninstall` answer `--help`
+(`-h`, `-?`) with their usage and stop (exit 0). A flag one of them does not know
+prints the usage and exits 2: a mistyped `--check` or `--keep-tools` never runs
+the command without the flag.
+
 `coop data-doc` **flows straight through** to `coop-data-doc` — every subcommand
 (`check`, `upgrade`, the full `coop-data-doc setup` wizard, …) and the tool's own
 interactive prompts work, and the exit code propagates. The AI agent gets
@@ -409,9 +414,10 @@ semantic model** (`/clean-model`), **add or fix a DAX measure** (`/dax-measure`)
 **build a silver load or gold view** (`/new-load`), **add a table to the model
 and relate it** (`/model-table`) and **clean up unused tables and columns**
 (`/clean-unused`: candidates from the lineage docs and `sql_impact`, dev changes
-one approved item at a time, the promotion script left for a person). Each guide asks for the specifics first, looks
-up lineage, names the coop-standards articles that apply and waits for approval
-before it writes; each is also a prompt template you can type. The window's empty
+one approved item at a time, the promotion script left for a person). Each guide
+uses the request and project context before asking for missing details, looks up
+lineage, names the applicable coop-standards articles and follows the write
+approval rules. Each guide is also a prompt template you can type. The window's empty
 page offers the first three as buttons. After the guides come the
 seven common workflows (check SQL/DAX/a model against the standards, trace the
 impact of a change, fix or edit an object on dev with approval, document a
@@ -563,8 +569,10 @@ the Fabric and Power BI tokens for the client tenant: the project's
 `fabric.tenant_id`, else `~/.coop/config` `azure.tenant_id`. In an interactive console
 an authentication failure opens `az login --tenant <id> --allow-no-subscriptions`
 once, with no question and a 5-minute limit. Any failure prints one line with the
-exact command, and the launch continues. A success is cached for 30 minutes. `coop
-doctor` has a matching **Azure sign-in** row (signed in to tenant X / not signed in,
+exact command, and the launch continues. A success is cached for 30 minutes.
+After a failure, reopening within ten minutes repeats the remedy for the last failure and skips a
+repeat check while the sign-in context and watched Azure CLI files are unchanged.
+Run `coop onboard` to clear the failure and retry. `coop doctor` has a matching **Azure sign-in** row (signed in to tenant X / not signed in,
 with the command / no client tenant configured). The row only probes: doctor never
 signs in. `COOP_SKIP_AZ=1` skips both. Details: [Onboarding](https://coop.aaron-jennings.cloud/docs/onboarding.html#azure-sign-in-at-launch).
 
@@ -659,6 +667,23 @@ command text and should not be shared as sanitized exports.
     configured daily log before the final response.
 11. Commit docs/logs/site **only with approval**; never commit source.
 
+Small edits keep the quick lane’s standards review. On contract-labelled dev, coop can run a
+named script, create or alter one live object from the user's own script text,
+or move up to three named tables between dev databases in one operation. These
+live-only runs skip the PLAN approval turn and the rule-by-rule self-check. They
+edit no SQL, DAX or model file, so there is no `standards_check` request to skip.
+With SQL source control on, a live object change is a source edit: it takes the
+quick lane when eligible or the full sequence.
+Coop still appends the task log when required. It can compose the copy and count
+queries for a qualifying move. When coop authors or rewrites SQL, DAX or model
+source or an object definition, anything beyond the user's own script text, it
+takes the quick lane when eligible or the full sequence.
+Coop reads targets first, protects secrets and reports counts for data moves.
+Write approvals are unchanged, including a session approval already given. Production, test,
+unlabelled targets, a drop, rename or truncate, an unspecified delete, a
+client-facing or semantic-model change, wider scope or an unexpected result
+takes the operation through the full checklist.
+
 On non-trivial work the skill adds a few habits — vertical slices, codifying
 repeated corrections, and applying review feedback as Markdown annotations — with
 four prompts to drive them: **`/spec-first`** (an approved spec before editing),
@@ -719,6 +744,81 @@ settled task made changes or ran substantive review/validation without updating
 today's configured log. Ordinary read-only Q&A/status checks are excluded, and a
 user can explicitly opt out for a particular task. The flag authorizes the log
 append, not a commit or push.
+
+### Targets at a glance
+
+`sql_targets` in `.coop/project.yml` holds two kinds of entry. They answer two
+different questions:
+
+| Entry | What it is | How you name it |
+| --- | --- | --- |
+| `sql_targets.dev`, `sql_targets.test`, `sql_targets.prod` | The client's **main database in each environment**. `default_environment` (dev or test, never prod) is the one coop works on when nobody names one. | `dev`, `test`, `prod` |
+| `sql_targets.named.<set>` | An **extra, named group of databases** beside the main one, with its own `dev`, `test` and `prod` entries: a second warehouse, a reporting database, a Lakehouse SQL endpoint. Never the default. | `<env>@<set>`, for example `dev@reporting` |
+
+Which one to use: a client with one database per environment fills in `dev`,
+`test` and `prod` and stops. Add a named set only when the client has a second
+database coop should also read or compare.
+
+A worked example with made-up names. The main database is `ContosoDW`, and the
+client also has `ContosoReporting`:
+
+```yaml
+sql_targets:
+  default_environment: dev
+  dev:  { kind: azure_sql, server: contoso-dev.database.windows.net,  database: ContosoDW }
+  prod: { kind: azure_sql, server: contoso-prod.database.windows.net, database: ContosoDW }
+  named:
+    reporting:
+      dev:  { kind: azure_sql, server: contoso-dev.database.windows.net,  database: ContosoReporting }
+      prod: { kind: azure_sql, server: contoso-prod.database.windows.net, database: ContosoReporting }
+```
+
+| You say | coop uses |
+| --- | --- |
+| nothing, or `dev` | `ContosoDW` on the dev server |
+| `prod` | `ContosoDW` on the prod server |
+| `dev@reporting` | `ContosoReporting` on the dev server |
+| `prod@reporting` | `ContosoReporting` on the prod server |
+| SQL source control | Only the main `dev`, `test` and `prod` entries |
+
+`coop schema compare` on its own compares `dev` to `prod`; `coop schema compare
+--source dev@reporting` compares `dev@reporting` to `prod@reporting`. The comments
+in `.coop/project.example.yml` carry the same definitions next to the keys,
+`/setup-project` and the Project pane print them where they ask, and `coop doctor`
+prints one row per entry (a ready named-set row ends with the name to use). Kinds, host
+rules and the reader: `docs/tool-contract.md`, "SQL connection targets".
+
+### Azure to Fabric equivalents
+
+Use the optional `platform_equivalents` list to pair an Azure target with its
+destination in Fabric.
+
+```yaml
+platform_equivalents:
+  - name: warehouse
+    azure:
+      target: dev                       # a sql_targets entry: dev, test, prod or <env>@<set>
+      note: "contoso_dw on the Azure SQL dev server"
+    fabric:
+      workspace: "Contoso Dev"          # the workspace's display name
+      item: "Contoso_DW"                # the Warehouse, Lakehouse or SQL database name
+      kind: warehouse                   # warehouse | lakehouse | sql_database
+      note: "the dev Warehouse"
+```
+
+With this pair, “move the warehouse from here to here” means the Azure `dev`
+target and the `Contoso_DW` warehouse in the `Contoso Dev` workspace. Coop names
+the pair it uses. If several pairs fit, it asks which one you mean.
+
+Use an Azure SQL or Synapse serverless `sql_targets` entry on the Azure side.
+The Fabric side uses display names. To run a schema comparison against the
+Fabric item, configure its own SQL target as well. The list grants nothing.
+Existing target and approval rules still apply.
+
+Edit the list in the project file. The wizard and Project pane preserve it.
+`coop doctor` identifies unusable entries and loads the valid pairs. With the
+list omitted, the model receives the same launch context as before. See the
+[project contract reference](docs/tool-contract.md#azure-to-fabric-equivalents-platform_equivalents-in-the-project-contract).
 
 ### Change history: live SQL writes
 
@@ -885,7 +985,7 @@ procedures and functions, formatting-only and column-order-only differences
 labelled, and an ordered promotion script with a note per
 object, destructive statements marked (commented out on request, or per client
 in `schema_compare:` of the project file, which `/setup-project` fills in), written under `.coop/schema-compare/`;
-`coop schema compare` is the terminal form, `/schema-compare` walks a compare and the promotion, `/deploy-brief` writes the plain-English page a reviewer reads before a deployment (changes by schema, the standards check, downstream impact from the docs, who changed what from git, the destructive list), and `/runbook <name>` walks a client's own `.coop/runbooks/<name>.md` step by step; nothing is ever applied by the compare), `sql_source` (SQL
+`coop schema compare` is the terminal form, `/schema-compare` walks a compare and the promotion, `/deploy-brief` writes the plain-English page a reviewer reads before a deployment (changes by schema, the standards check, downstream impact from the docs, who changed what from git, the destructive list), and `/runbook <name>` walks a client's own `.coop/runbooks/<name>.md` step by step (see [writing a deployment runbook](docs/extending.md#client-runbooks-cooprunbooksnamemd)); nothing is ever applied by the compare), `sql_source` (SQL
 source control through `coop-sqlsc` where the client SQL repository has an
 `sqlsc.yml` and the user has run `/sql-source on`: coop checks objects out as
 `coop-agent:<user>` before changing them, writes dev's changes into the files or
@@ -961,6 +1061,16 @@ reloads it. It reads everything first, shows one plan for approval, then works o
 table at a time and verifies each one (columns, original column types, indexes, row
 counts against Bronze) before the next; it stops on any drift or failure and never
 runs parent pipelines or refreshes Gold objects and models.
+
+**Where is the Data Warehouse Manager in the project file?** It is this Schema
+Manager: the `warehouse_manager` block, a section of its own. It is not part of
+`sql_targets` and does not depend on the SQL target kind, so it is not "only for
+Azure SQL": `/setup-project` (the "Schema Manager" part) and the Project pane (the
+"Schema Manager" section) ask for it for every client, an Azure SQL client and a
+Fabric client alike, and the block's own `platform` field says where the pipelines
+run (`fabric` for Fabric pipelines, `adf` for Azure Data Factory). When creating a project, answer No to omit the block.
+When editing a project, answering No keeps any existing block. `coop doctor` has
+no row for the Schema Manager.
 
 The client's setup lives in the optional `warehouse_manager` block of
 `.coop/project.yml` (see `.coop/project.example.yml`): the Bronze database and view
@@ -1208,7 +1318,9 @@ to match coop X in the background" and starts one detached worker
 (`scripts\tools-follow.ps1`, hidden, below normal priority, in the built-in
 Windows PowerShell) that runs the same convergence functions `coop install` and
 `coop update` run, one tool at a time, to the release manifest's exact pins;
-coop stays usable meanwhile, and the next launch says how it went. A tool a
+coop stays usable meanwhile, and the next launch says how it went. If this
+worker is already running, `coop update`, `coop install` and `coop doctor --fix`
+report that the account's tools are updating and skip the repair. A tool a
 running process holds (a `data_doc` scan, an MCP server) is left as it is when
 it is already at its pin, and skipped and tried again when it is behind; a
 failed run is tried again at a later launch, not sooner than an hour after it
@@ -1271,9 +1383,9 @@ queries and no prompts. `--edge` is the only latest/upstream mode. Use `--check`
 but does not enumerate managed Pi extensions or the injected `fabric-cicd` library.
 
 **One update voice.** Coop suppresses Pi's self-update notice so a component cannot
-drift away from the tested fleet. The daily **coop-agent is N commit(s) behind release vX.Y.Z** notice
-remains: it is the safe prompt to run `coop update`, which advances the whole manifest
-together. It appears only when a newer release is waiting. Maintainers debugging an
+drift away from the tested fleet. Developer checkouts check for a new release at most daily. Each account sees
+**coop-agent is N commit(s) behind release vX.Y.Z** once per newer release.
+Run `coop update` to advance the whole manifest together. Maintainers debugging an
 upstream release can temporarily restore Pi's notice with
 `COOP_SHOW_UPSTREAM_UPDATE_NOTICES=1`. A launch runs the pinned Pi only: when the
 `pi` on PATH is another version (a hand `pi update` or `npm install -g`), coop

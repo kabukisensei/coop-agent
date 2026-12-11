@@ -33,9 +33,9 @@ workflow calls at step 3 (read target + lineage) and step 9 (document).
   as JSON from the built graph — don't reconstruct lineage by hand. An ambiguous name
   returns candidates to choose from; "no built graph" means proceed without it,
   and run `build` or mention `/setup-docs` only when the user asks for lineage docs.
-- **Scan.** Run `coop-data-doc scan` to (re)generate `graph.json` — the machine
+- **Scan.** When the user requests a scan, run `coop-data-doc scan` to (re)generate `graph.json` — the machine
   lineage graph of objects and their edges.
-- **Build.** Run `coop-data-doc build` to produce `manifest.json`, the Markdown
+- **Build.** When the user requests generated docs, run `coop-data-doc build` to produce `manifest.json`, the Markdown
   docs, and the portal. Use `manifest.json` as the structured source for analysis.
 - **Read the generated Markdown — focused.** The per-object Markdown docs are the
   canonical, human- and agent-readable documentation for the estate. To protect the

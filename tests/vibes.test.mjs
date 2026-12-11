@@ -1,9 +1,10 @@
 /**
  * Automated tests for Coop rotating feature-discovery vibes & tips contract.
  */
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
@@ -288,7 +289,7 @@ const WEBSITE_SLASH_COMMANDS = [
   "/openai-usage",
   "/discovery",
   "/impact",
-  "/semantic-model-review",
+  "/clean-model",
   "/fabric-architecture-review",
   "/spec-first",
   "/slice-next",
@@ -347,12 +348,98 @@ const powerlineSrc = readFileSync(join(ROOT, "extensions/coop-powerline/index.ts
   else ko("coop-powerline does not substitute {user} in picked vibes");
 }
 
-console.log("→ coop-powerline FALLBACK_VIBES");
-if (!powerlineSrc.includes('if (name === "coop-internal.txt") continue;')) {
-  ok("default rotation includes coop-internal.txt");
-} else {
-  ko("default rotation still excludes coop-internal.txt");
+// The default rotation (suite review 2026-12-03, reversing 0.23.0's "the default
+// rotation includes coop-internal"): what shows before anyone picks a set is on
+// client screens, so it is the professional and tips sets only. `all` is every
+// set but coop-internal; coop-internal (crew in-jokes, swearing) shows only when
+// it is picked by name. The terminal (extensions/coop-powerline) and the window
+// (desktop/lib/vibes.mjs) each load the sets and must agree.
+console.log("→ default rotation: professional and tips only; coop-internal only when picked by name");
+{
+  const lines = (pool) => readLines(join(VIBES_DIR, pool));
+  const defaults = [...lines("professional.txt"), ...lines("tips.txt")];
+  const internal = lines("coop-internal.txt");
+  const internalOnly = internal.filter((l) => !defaults.includes(l));
+  const clientSafe = POOL_NAMES.filter((p) => p !== "coop-internal.txt").flatMap(lines);
+  const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  const unsafe = (list) => list.filter((l) => CLIENT_UNSAFE_PATTERNS.some((p) => p.test(l)));
+  if (unsafe(internal).length > 0 && internalOnly.length > 0) ok("coop-internal.txt holds lines the other sets do not (the fixture this check needs)");
+  else ko("coop-internal.txt no longer holds a client-unsafe line: this check proves nothing");
+
+  const custom = mkdtempSync(join(tmpdir(), "coop-vibes-custom-"));
+  writeFileSync(join(custom, "mine.txt"), "# mine\nTry the first custom tip.\nTry the second custom tip.\n");
+  writeFileSync(join(custom, "coop-internal.txt"), "An in-joke nobody outside the crew gets.\n");
+
+  const checkLoader = (who, load) => {
+    const byDefault = load(VIBES_DIR, "");
+    if (same(byDefault, defaults)) ok(`${who}: no set picked shows professional + tips (${byDefault.length} lines)`);
+    else ko(`${who}: no set picked must show exactly professional + tips`, `${byDefault.length} lines, expected ${defaults.length}`);
+    const leaked = byDefault.filter((l) => internalOnly.includes(l));
+    if (leaked.length === 0 && unsafe(byDefault).length === 0) ok(`${who}: no coop-internal line and no client-unsafe line shows by default`);
+    else ko(`${who}: the default rotation shows coop-internal lines`, [...leaked.slice(0, 3), ...unsafe(byDefault)].join(" | "));
+    const all = load(VIBES_DIR, "all");
+    if (same(all, clientSafe) && all.every((l) => !internalOnly.includes(l))) ok(`${who}: "all" is every set but coop-internal (${all.length} lines)`);
+    else ko(`${who}: "all" must be every set but coop-internal`, `${all.length} lines, expected ${clientSafe.length}`);
+    if (same(load(VIBES_DIR, "coop-internal"), internal)) ok(`${who}: coop-internal still shows when it is picked by name`);
+    else ko(`${who}: picking coop-internal by name must show its lines`);
+    if (same(load(VIBES_DIR, "fabric"), lines("fabric.txt"))) ok(`${who}: a named set shows that set only`);
+    else ko(`${who}: a named set must show that set only`);
+    if (same(load(custom, ""), ["Try the first custom tip.", "Try the second custom tip."])) ok(`${who}: a vibes folder without professional or tips shows its own sets, never coop-internal`);
+    else ko(`${who}: a custom vibes folder must show its own sets without coop-internal`, load(custom, "").join(" | "));
+  };
+
+  const win = await import(pathToFileURL(join(ROOT, "desktop", "lib", "vibes.mjs")).href);
+  checkLoader("window", (dir, set) => win.loadVibes(dir, set));
+
+  const dist = process.env.COOP_TEST_DIST;
+  if (!dist) {
+    ko("terminal: COOP_TEST_DIST is not set, so the bundled coop-powerline cannot be checked (tests/run.sh sets it)");
+  } else {
+    const savedDir = process.env.COOP_VIBES_DIR;
+    const savedRandom = Math.random;
+    try {
+      const pl = await import(pathToFileURL(join(dist, "coop-powerline.mjs")).href);
+      if (typeof pl.loadVibes !== "function") ko("terminal: coop-powerline must export loadVibes");
+      else checkLoader("terminal", (dir, set) => { process.env.COOP_VIBES_DIR = dir; return pl.loadVibes(set || undefined); });
+      // The real /coop-vibe command, every line of the pool it rotates through:
+      // Math.random steps through [0, 1) so each index is picked.
+      process.env.COOP_VIBES_DIR = VIBES_DIR;
+      const commands = new Map();
+      pl.default({ on() {}, registerCommand: (name, options) => commands.set(name, options) });
+      const shown = async (arg) => {
+        const seen = new Set();
+        let label = "";
+        for (let i = 0; i < 2000; i++) {
+          Math.random = () => i / 2000;
+          await commands.get("coop-vibe").handler(arg, { hasUI: false, ui: { notify: (m) => { const hit = /^vibe\[(.*?)\]: (.*)$/s.exec(m); if (hit) { label = hit[1]; seen.add(hit[2]); } } } });
+          arg = ""; // the set stays picked; a bare /coop-vibe shows a fresh line of it
+        }
+        return { label, seen: [...seen] };
+      };
+      const literal = (list) => list.filter((l) => !l.includes("{user}"));
+      const atStart = await shown("");
+      if (literal(internalOnly).every((l) => !atStart.seen.includes(l)) && unsafe(atStart.seen).length === 0 && atStart.seen.length === new Set(defaults).size && literal(defaults).every((l) => atStart.seen.includes(l)))
+        ok(`terminal: a new session rotates through professional + tips only (${atStart.seen.length} lines, label "${atStart.label}")`);
+      else ko("terminal: a new session must rotate through professional + tips only", `${atStart.seen.length} lines shown, ${new Set(defaults).size} expected; unsafe: ${unsafe(atStart.seen).join(" | ")}`);
+      if (atStart.label !== "all") ok("terminal: the default rotation is not labelled all");
+      else ko("terminal: the default rotation is labelled all, which it is not");
+      const everything = await shown("all");
+      if (everything.label === "all" && literal(internalOnly).every((l) => !everything.seen.includes(l)) && everything.seen.length === new Set(clientSafe).size)
+        ok(`terminal: /coop-vibe all rotates through every set but coop-internal (${everything.seen.length} lines)`);
+      else ko("terminal: /coop-vibe all must rotate through every set but coop-internal", `${everything.seen.length} lines shown, ${new Set(clientSafe).size} expected`);
+      const crew = await shown("coop-internal");
+      if (crew.label === "coop-internal" && literal(internal).every((l) => crew.seen.includes(l)) && unsafe(crew.seen).length > 0)
+        ok("terminal: /coop-vibe coop-internal shows the crew's set, because it was asked for by name");
+      else ko("terminal: /coop-vibe coop-internal must show the crew's set");
+    } finally {
+      Math.random = savedRandom;
+      if (savedDir === undefined) delete process.env.COOP_VIBES_DIR; else process.env.COOP_VIBES_DIR = savedDir;
+    }
+  }
+  rmSync(custom, { recursive: true, force: true });
 }
+
+console.log("→ coop-powerline FALLBACK_VIBES");
 const match = powerlineSrc.match(/const FALLBACK_VIBES = \[([\s\S]*?)\];/);
 if (match) {
   const rawArray = match[1];

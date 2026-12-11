@@ -1249,7 +1249,7 @@ handle("coop:attachment-forget", (state, id) => ({ success: forget(attachmentSto
 
 handle("coop:vibe", (state, set) => {
   if (typeof set === "string" && set) {
-    if (set === "all") state.vibeSet = "";
+    if (set === "all") state.vibeSet = "all"; // every set but coop-internal (lib/vibes.mjs)
     else if (vibeSets(vibesDir(REPO)).includes(set)) state.vibeSet = set;
     else return { success: false, error: `no vibe set named ${set}` };
   }

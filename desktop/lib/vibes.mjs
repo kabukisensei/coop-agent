@@ -1,7 +1,8 @@
 // The vibes (rotating tips) the terminal shows under its splash and on its
 // working line, for the window. Same files, same rules as
 // extensions/coop-powerline: vibes/*.txt in the repo (COOP_VIBES_DIR to
-// override), one tip per line, # lines skipped, {user} is the person's name.
+// override), one tip per line, # lines skipped, {user} is the person's name;
+// professional + tips until a set is picked, coop-internal only by name.
 // Pi's RPC mode does not forward the terminal's working message, so the
 // window picks its own.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -26,16 +27,29 @@ function readLines(file) {
   } catch { return []; }
 }
 
-/** Every tip of one set (vibes/<set>.txt), or of all sets. */
+/** The sets shown until someone picks one (the same two the terminal shows):
+ *  what shows by default is on client screens. */
+export const DEFAULT_VIBE_SETS = Object.freeze(["professional", "tips"]);
+/** The crew's set (in-jokes): shown only when it is picked by name. */
+const INTERNAL_VIBE_SET = "coop-internal";
+
+/** Every tip of one set (vibes/<set>.txt); "all" is every set but the crew's; no
+ *  set is the default rotation (DEFAULT_VIBE_SETS, or every set but the crew's
+ *  when the folder has neither, as a custom COOP_VIBES_DIR may). */
 export function loadVibes(dir, set = "") {
   try {
-    if (set) {
+    if (set && set !== "all") {
       const file = join(dir, `${set}.txt`);
       return existsSync(file) ? readLines(file) : [];
     }
-    const all = [];
-    for (const name of readdirSync(dir)) if (name.endsWith(".txt")) all.push(...readLines(join(dir, name)));
-    return all;
+    const everyOther = () => {
+      const all = [];
+      for (const name of readdirSync(dir)) if (name.endsWith(".txt") && name !== `${INTERNAL_VIBE_SET}.txt`) all.push(...readLines(join(dir, name)));
+      return all;
+    };
+    if (set === "all") return everyOther();
+    const picked = DEFAULT_VIBE_SETS.flatMap((name) => readLines(join(dir, `${name}.txt`)));
+    return picked.length ? picked : everyOther();
   } catch { return []; }
 }
 

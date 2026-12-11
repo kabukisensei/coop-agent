@@ -1418,6 +1418,10 @@ await t("an existing file: pick one part, and only that part is asked; fixed cho
   assert.ok(sql.asked.select.some(([label, options]) => label.startsWith("Dev SQL target") && options.includes("None")), "the kind is a pick with a None row");
   assert.equal(sql.asked.input.filter((label) => label.startsWith("Dev SQL server host")).length, 2, "the bad host was asked again");
   assert.ok(!sql.asked.input.some((label) => label.startsWith("Client / engagement")), "no other part is asked");
+  // Targets at a glance: the SQL part says what dev/test/prod are and what a named set is.
+  assert.ok(sql.asked.notes.some((m) => m.startsWith("SQL targets: dev, test and prod are this client's main database in each environment")), sql.asked.notes.join("\n"));
+  assert.ok(sql.asked.notes.some((m) => m.includes("A named target set is an extra database beside the main one") && m.includes("<env>@<set>") && m.includes("Project pane")), sql.asked.notes.join("\n"));
+  assert.ok(!first.asked.notes.some((m) => m.includes("named target set") || m.startsWith("SQL targets:")), "another part does not print the SQL help");
   const text = readFileSync(contract, "utf8");
   assert.equal(projectYamlScalar(text, ["sql_targets", "dev", "kind"]), "azure_sql");
   assert.equal(projectYamlScalar(text, ["sql_targets", "dev", "server"]), "contoso-dev.database.windows.net");

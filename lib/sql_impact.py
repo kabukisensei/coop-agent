@@ -282,11 +282,12 @@ def _unavailable(reason: str) -> dict[str, Any]:
 def _dmv_missing(exc: BaseException) -> bool:
     """True when the column DMV itself is not on the target.
 
-    That failure says "invalid object". A dependent that no longer binds raises
-    something else, and a later call can also say "invalid object" about some
-    other name; only the first call failing this way means the view is missing.
+    SQL Server also says "invalid object" (Msg 208, SQLSTATE 42S02) when a
+    dependent's own referenced table or view is gone. That names the missing
+    table, and a stale view often sorts first. Only an error that names
+    sys.dm_sql_referenced_entities means this view is missing.
     """
-    return "invalid object" in str(exc).lower()
+    return "dm_sql_referenced_entities" in str(exc).lower()
 
 
 def _column_references(cursor: Any, qualified: str, items: list[dict[str, Any]]) -> str:
@@ -294,10 +295,11 @@ def _column_references(cursor: Any, qualified: str, items: list[dict[str, Any]])
 
     Returns the section's state: "ok" (every dependent asked), "partial" (the
     first MAX_COLUMN_REFERENCE_DEPENDENTS asked, the rest skipped), "unavailable"
-    (the DMV itself is missing: the first call failed with "invalid object", and
-    no dependent carries `columns`) or "none" (no dependents to ask). A dependent
-    that does not bind carries `columns` set to "not readable" and the others
-    keep what they returned. The exception text is never copied into the result.
+    (the DMV itself is missing: the error names sys.dm_sql_referenced_entities,
+    and no dependent carries `columns`) or "none" (no dependents to ask). A
+    dependent that does not bind, including one whose referenced object is
+    missing, carries `columns` set to "not readable" and the others keep what
+    they returned. The exception text is never copied into the result.
     """
     if not items:
         return "none"
@@ -308,6 +310,9 @@ def _column_references(cursor: Any, qualified: str, items: list[dict[str, Any]])
         try:
             rows = _rows(cursor, COLUMN_REFERENCES_SQL, (dependent, qualified), MAX_COLUMNS)
         except Exception as exc:
+            # Each dependent is its own query. Stop the whole section only when
+            # the first call shows the DMV itself is missing; a later failure,
+            # including Msg 208 for a dropped table, is that one dependent.
             if index == 0 and _dmv_missing(exc):
                 for done in items:
                     done.pop("columns", None)

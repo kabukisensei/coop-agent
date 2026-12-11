@@ -173,6 +173,9 @@ assert st.split_target_spec("prod@lakehouse") == ("prod", "lakehouse") and st.sp
 assert any("Bad Name" in e for e in named.errors) and any("named.empty has no" in e for e in named.errors) and any("named.typo has unknown" in e for e in named.errors), named.errors
 rows = st.doctor_lines(named)
 assert any(r[0] == "ok" and "sql_targets.named.lakehouse.dev: Fabric Lakehouse SQL endpoint" in r[1] for r in rows), rows
+# Targets at a glance: a ready named row ends with the name a person uses for it.
+assert any(r[0] == "ok" and r[1].startswith("sql_targets.named.lakehouse.dev: ") and r[1].endswith("(named set: use it as dev@lakehouse)") for r in rows), rows
+assert not any("named set: use it as" in r[1] for r in rows if not r[1].startswith("sql_targets.named.")), rows
 assert any(r[0] == "warn" and "sql_targets.named.lakehouse.prod" in r[1] for r in rows), rows
 assert "named" in named.to_json() and json.dumps(named.to_json())
 assert any("must be a mapping of set name" in e for e in section({"dev": {}, "named": "x"}).errors)

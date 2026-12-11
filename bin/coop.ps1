@@ -109,6 +109,7 @@ function Invoke-CoopOnboard {
   param([string[]]$Rest)
   $py = Get-CoopPython
   if (-not $py) { Coop-Die 'python3 is required for coop onboard' }
+  Remove-Item -LiteralPath (Join-Path (Get-CoopEffectiveAgentDir) '.az-fail') -Force -ErrorAction SilentlyContinue
   & $py (Join-Path $script:CoopRoot 'scripts\onboard.py') onboard @Rest
   exit $LASTEXITCODE
 }
@@ -1139,10 +1140,15 @@ function Initialize-CoopLaunch {
   # lines here cover what that does not: nothing recorded for the account yet,
   # or the extensions and settings of a new version (B6; Aaron 2026-10-21).
   $script:CoopToolsFollowPlan = Get-CoopToolsFollowLaunchPlan
+  $setupHint = ''
   if (-not $Window -and (Test-CoopBundledSetupPending)) {
     if (@('due', 'running', 'wait') -contains $script:CoopToolsFollowPlan.Action) { }
-    elseif (Test-CoopBundledToolsPending) { Coop-Warn 'new tool pins for this coop: open the coop window once, or run: coop update' }
-    elseif (Test-CoopBundledSyncPending) { Coop-Warn 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)' }
+    elseif (Test-CoopBundledToolsPending) {
+      $setupHint = 'new tool pins for this coop: open the coop window once, or run: coop update'
+    } elseif (Test-CoopBundledSyncPending) {
+      $setupHint = 'new coop version: run coop update   (refreshes the extensions and settings; no reinstall)'
+    }
+    if ($setupHint) { Coop-Warn $setupHint }
     # Else both halves are there (the follow finished after the window's refresh): the window's next launch records it.
   }
 
@@ -1166,7 +1172,7 @@ function Initialize-CoopLaunch {
   if ($Window) { Write-CoopSeveralContractsWarning (Get-Location).Path }
   Write-CoopLaunchTiming 'client folder and project file' $timing
   # F3: on a machine install, the lines about an update that installed since this account's last launch, or one waiting (console and the window's notices).
-  Write-CoopUpdateLines
+  Write-CoopUpdateLines -DeferInstalled:([bool]$setupHint)
   # coop at Windows sign-in: on by default on a machine install, once, unless this account opted out.
   Enable-CoopStartupDefault
   # Sessions, backups and drafts older than the cleanup age (45 days): once a day, fail-soft.
@@ -1407,7 +1413,10 @@ function Invoke-CoopDesktop {
     Set-CoopSetupPhase 0 8 "Setting up coop $($script:CoopVersion) for this account" 'starting the setup'
     $setupRc = Invoke-CoopScript (Join-Path $script:CoopRoot 'scripts\install.ps1') @('--prereqs', 'auto', '--unattended')
     Reset-CoopLaunchPiVersion
-    if ($setupRc -ne 0) {
+    if ($setupRc -eq 3) {
+      $setupNote = Get-CoopToolsFollowBusyLine
+      Coop-Info $setupNote
+    } elseif ($setupRc -ne 0) {
       # Not the end of the launch (the dev VM, 2026-10-20: three tool installs
       # failed and the window never opened, with the reason in a console that
       # closed at once). When Pi and Node are there the window opens anyway,
@@ -1431,6 +1440,7 @@ function Invoke-CoopDesktop {
 
   $script:CoopWarnSink = New-Object System.Collections.Generic.List[string]
   if ($setupNote) { [void]$script:CoopWarnSink.Add($setupNote) }
+  [void](Set-CoopProjectYmlEnv)
   $token = ''
   if (-not $printSpec) {
     Initialize-CoopLaunch -Window
@@ -1439,7 +1449,6 @@ function Invoke-CoopDesktop {
     $token = Get-CoopFabricMcpToken
     Write-CoopLaunchTiming 'Warehouse token' $tokenWatch
   }
-  [void](Set-CoopProjectYmlEnv)
   [void](Set-CoopClientFolderEnv)
   $piArgs = Build-CoopPiArgs
   $envMap = Get-CoopLaunchEnvMap
@@ -1492,8 +1501,35 @@ function Invoke-CoopDesktop {
   $env:COOP_DESKTOP_DATA = $dataDir
   if ($token) { $env:COOP_FABRIC_MCP_TOKEN = $token }
   try {
-    if ($exeArgs.Count) { Start-Process -FilePath $exe -ArgumentList $exeArgs -WorkingDirectory $cwd -ErrorAction Stop | Out-Null }
-    else { Start-Process -FilePath $exe -WorkingDirectory $cwd -ErrorAction Stop | Out-Null }
+    if ($env:OS -eq 'Windows_NT') {
+      # A GUI process. It does not stay attached to this console; this process
+      # exits 0 below once the start has succeeded, which is what closes the
+      # shortcut's window. A failure still exits 1, so the shortcut can pause.
+      if ($exeArgs.Count) { Start-Process -FilePath $exe -ArgumentList $exeArgs -WorkingDirectory $cwd -ErrorAction Stop | Out-Null }
+      else { Start-Process -FilePath $exe -WorkingDirectory $cwd -ErrorAction Stop | Out-Null }
+    } else {
+      # Start-Process returns at once but leaves the window in this terminal's
+      # session, so closing the terminal delivers SIGHUP and kills it. Node's
+      # detached spawn calls setsid (macOS has no setsid binary). Stdin is
+      # /dev/null; stdout and stderr append to the launch log. The helper exits
+      # 0 only after the process has actually started.
+      $launchLog = $env:COOP_BOOT_LOG
+      if (-not $launchLog) { $launchLog = Join-Path (Get-CoopDesktopDir) 'launch.log' }
+      $logParent = Split-Path -Parent $launchLog
+      if ($logParent) { New-Item -ItemType Directory -Force -Path $logParent -ErrorAction SilentlyContinue | Out-Null }
+      $env:COOP_WINDOW_LOG = $launchLog
+      $detach = Join-Path $script:CoopRoot 'desktop\lib\detach-window.mjs'
+      $detachArgs = @($detach, $exe)
+      if (-not $appExe) { $detachArgs += (Join-Path $script:CoopRoot 'desktop') }
+      $detachOut = & $nodeCmd.Source @detachArgs 2>&1
+      $detachRc = $LASTEXITCODE
+      if ($detachRc -ne 0) {
+        $detachMsg = (@($detachOut | ForEach-Object { "$_" }) | Where-Object { $_.Trim() }) -join ' '
+        $detachMsg = $detachMsg.Trim()
+        if (-not $detachMsg) { $detachMsg = "exit $detachRc" }
+        Coop-Die "could not open the coop window: $detachMsg"
+      }
+    }
     Coop-Ok "opened the coop window on $cwd"
   } catch {
     Coop-Die "could not open the coop window: $($_.Exception.Message)"
@@ -1502,13 +1538,21 @@ function Invoke-CoopDesktop {
     Remove-Item Env:COOP_DESKTOP_DATA -ErrorAction SilentlyContinue
     Remove-Item Env:COOP_FABRIC_MCP_TOKEN -ErrorAction SilentlyContinue
     Remove-Item Env:COOP_FIRST_RUN -ErrorAction SilentlyContinue
+    Remove-Item Env:COOP_WINDOW_LOG -ErrorAction SilentlyContinue
   }
   # The Daily lineage refresh (on by default): scheduled now the window is
   # open, once the token and the launch spec have left this environment.
+  # Already its own hidden process, so this console can exit.
   [void](Start-CoopDocsRefreshAtLaunch)
   # This account's tools follow the package: the detached worker starts now the
   # window is open (its notice went into the spec above).
   [void](Start-CoopToolsFollowAtLaunch)
+  # Explicit exit 0: both Windows PowerShell 5.1 and pwsh then report success.
+  # A script that merely ends can keep an earlier native command's code, and
+  # the shortcut would treat that as a failed launch and wait for Enter.
+  # Failures above already called Coop-Die (exit 1). The tools worker and the
+  # docs refresh are already separate processes, so this console can exit.
+  exit 0
 }
 
 # --- coop web (retired) --------------------------------------------------------
@@ -2071,7 +2115,7 @@ switch -CaseSensitive ($cmd) {
     # (flags, files, a quoted message) goes straight to pi as before.
     $near = ''
     if ($argList.Count -eq 1) { $near = Get-CoopNearCommand $cmd }
-    if ($near) { Coop-Die ("unknown command '{0}'. Did you mean: coop {1}   (coop help lists the commands; to send the word to coop as a message: coop pi {0})" -f $cmd, $near) }
+    if ($near) { Coop-Die ("unknown command '{0}'. Did you mean: coop {1}   (coop help lists the commands; to send the word to coop as a message: coop -p {0})" -f $cmd, $near) }
     Invoke-LaunchPi -PassArgs $argList
     break
   }

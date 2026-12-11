@@ -84,7 +84,8 @@ skill or native wizard coop already ships:
    `bpa_review` for a model)
 2. Trace the impact of a change (`sql_impact` for a live SQL object, then
    `data_doc lineage`)
-3. Fix or edit an object on dev, with approval (`/spec-first` then `/slice-next`)
+3. Fix or edit an object on dev, with approval (coop-workflow selects the lane. The full
+   sequence uses `/spec-first` then `/slice-next`.)
 4. Document a warehouse or semantic model (`/setup-docs`, or a `data_doc build`)
 5. Start a client project (the `/setup-project` wizard; asks your name while no
    profile exists)
@@ -93,7 +94,7 @@ skill or native wizard coop already ships:
 
 Items 4 and 5 run a native wizard; the others send a friendly, first-person
 request **as you** (the menu just pre-writes the prompt a newcomer would otherwise
-have to compose), and the agent then asks for specifics. The Fabric workspace
+have to compose), and coop uses the request and project context before asking for missing details. The Fabric workspace
 review stays available as `/fabric-architecture-review`.
 
 **When it opens:**
@@ -226,8 +227,8 @@ the human** (`customType: "coop-lineage"`, `display: false`), so it grounds the
 model without cluttering the transcript. It carries the markdown output dir
 (relative to cwd) and instructs the agent to look up up/downstream impact via the
 `data_doc` tool (`command="lineage"`, `object="<name>"`) and read that object's
-doc (located via `manifest.json`) plus its immediate neighbors — and to run
-`data_doc (build)` if the docs look stale.
+doc (located via `manifest.json`) plus its immediate neighbors. A stale graph can be rebuilt when the user
+requests a refresh.
 
 "Built" means the markdown output dir (from `coop-data-doc.yml`'s `output.dir`,
 defaulting to `./data-docs`) contains a built `graph.json`. The
