@@ -154,6 +154,15 @@ function segmentOnlyReads(segment: string): boolean {
   return READ_ONLY_PROGRAMS.has(word.name);
 }
 
+/** Does every segment of a shell command only read, with nothing run out of view
+ *  (no `$(…)`, backtick or `<(…)`/`>(…)` substitution)? */
+function commandOnlyReads(cmd: string): boolean {
+  if (/\$\(|`|[<>]\(/.test(cmd)) return false;
+  // A segment whose command word cannot be read (a subshell, an odd shape) is not
+  // a read: segmentOnlyReads treats it as one for its own, narrower purpose.
+  return splitShellSegments(cmd).every(({ segment }) => !segment.trim() || (resolveCommandWord(segment) !== null && segmentOnlyReads(segment)));
+}
+
 /** What a shell command would change under .coop/rules/ (fix round 2, defence in
  *  depth: the boundary is what lib/client-rules.mjs loads): "corrections" (the log,
  *  or the approval ledger), "rules" (any other path there, a glob that may reach it,
@@ -3184,7 +3193,12 @@ function dangerLabel(cmd: string): string | null {
     const force = /f/i.test(shortFlags) || /--force\b/i.test(longFlags);
     if (recursive && force) return "rm -rf";
   }
-  if (/\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i.test(cmd)) return "destructive SQL (DROP/TRUNCATE)";
+  // DROP/TRUNCATE text anywhere in the command asks, unless every segment only
+  // reads (`grep -rn "DROP TABLE" sql/`, `git log -S "TRUNCATE TABLE"`): those
+  // search for the words and run nothing. A command substitution, a backtick or a
+  // process substitution can run SQL out of view, so it still asks, as does any
+  // segment that writes, redirects or runs a program (`echo "DROP …" | sqlcmd`).
+  if (/\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i.test(cmd) && !commandOnlyReads(cmd)) return "destructive SQL (DROP/TRUNCATE)";
   return null;
 }
 
