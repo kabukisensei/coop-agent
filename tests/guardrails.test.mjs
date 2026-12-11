@@ -164,7 +164,7 @@ await t("compound docs-only staging and commits still work; other repos and dry 
 });
 await t("a quoted or escaped env prefix does not hide the git command word (#674)", async () => {
   // bash reads `FOO='a b'` as ONE assignment word, so `git` is the command word.
-  const prefixes = ["FOO='a b'", 'FOO="a b"', "FOO=a\\ b", 'FOO="a \\" b"', "FOO=$'a\\' b'", "FOO='a b'BAR", "env FOO='a b'", "env FOO=\"a b\" BAR='c d'"];
+  const prefixes = ["FOO='a b'", 'FOO="a b"', "FOO=a\\ b", 'FOO="a \\" b"', "FOO=$'a\\' b'", "FOO='a b'BAR", "env FOO='a b'", "env FOO=\"a b\" BAR='c d'", "FOO=${X:-a b}", "FOO=(a b)"];
   for (const pre of prefixes) {
     for (const cmd of [`${pre} git add src/app.py && git commit -m wip`, `${pre} git commit -am wip`]) {
       assert.equal(blocked(await call(cmd, { modifiedFiles: "src/app.py" })), true, `with a UI: ${cmd}`);
@@ -177,6 +177,11 @@ await t("a quoted or escaped env prefix does not hide the git command word (#674
   }
   // An assignment whose quote never closes cannot be read: a segment that names git fails closed.
   assert.equal(blocked(await call("FOO='a b git add src/app.py", { modifiedFiles: "src/app.py" })), true, "unterminated quote");
+  // env -S runs its string as a command, and env -C / sudo -D run git in another folder.
+  for (const cmd of ["env -S 'git add src/app.py' && git commit -m docs", "env --split-string='git add src/app.py' && git commit -m docs", "cd /tmp && env -C /tmp/no-such-repo-xyz git add src/app.py && cd /tmp/no-such-repo-xyz && git commit -m docs", "env --chdir=/tmp/no-such-repo-xyz git add src/app.py && git commit -m docs", "sudo -D /tmp/no-such-repo-xyz git add src/app.py && git commit -m docs"]) {
+    assert.equal(blocked(await call(cmd, { stagedFiles: "docs/a.md", modifiedFiles: "src/app.py" })), true, cmd);
+  }
+  assert.equal(blocked(await call("env -C docs npm test && git commit -m docs", { stagedFiles: "docs/a.md" })), false, "env -C without git");
 });
 await t("a variable that makes git run a program makes a commit in the same command ask (#675)", async () => {
   const forms = [

@@ -752,8 +752,14 @@ const COMMAND_WRAPPERS: Record<string, { valueFlags: RegExp; positional: number 
  *  that mentions git and runs one of these fails closed (#3). */
 const SHELL_LIKE_COMMANDS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd", "eval", "xargs", "source", ".", "su", "script"]);
 
+/** One part of a shell word as bash reads it: an escaped blank, a plain
+ *  character, "…" and $'…' with their escapes, '…', `…`, ${…}, $((…)), $(…)
+ *  (one level of parentheses inside), and an array value =(…) (#674). */
+const SHELL_WORD_PART = String.raw`(?<==)\([^()]*\)|\\\s|[^\s"'$\x60]|\$(?!['{(])|"(?:[^"\\]|\\[\s\S])*"|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\x60[^\x60]*\x60|\$\{[^}]*\}|\$\(\((?:[^)]|\)(?!\)))*\)\)|\$\((?:[^()]|\([^()]*\))*\)`;
 /** A shell word whose every quote closes (see resolveCommandWord). */
-const WHOLE_SHELL_WORD = /^(?:\\\s|[^\s"'$]|\$(?!')|"(?:[^"\\]|\\[\s\S])*"|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*')+$/;
+const WHOLE_SHELL_WORD = new RegExp(`^(?:${SHELL_WORD_PART})+$`);
+/** Shell words, where a quote, `, ${ or $( that never closes takes the rest. */
+const SHELL_WORD_RE = new RegExp(`(?:${SHELL_WORD_PART}|\\$?['"\x60][\\s\\S]*|\\$[{(][\\s\\S]*)+`, "g");
 
 /** Walk a shell segment's words and find the word that resolves to the COMMAND
  *  position, skipping grouping punctuation, reserved words (then/do/else/!),
@@ -772,7 +778,7 @@ function resolveCommandWord(segment: string): { name: string; charOffset: number
   // A quoted part may hold spaces ("C:/Program Files/Git/bin/git.exe",
   // FOO='a b' git …: #674). A quote that never closes takes the rest of the
   // segment, and the word is unparsable (the caller fails closed).
-  const wordRe = /(?:\\\s|[^\s"'$]|\$(?!')|"(?:[^"\\]|\\[\s\S])*"|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\$?['"][\s\S]*)+/g;
+  const wordRe = new RegExp(SHELL_WORD_RE.source, "g");
   let m: RegExpExecArray | null;
   let wrapper: { valueFlags: RegExp; positional: number } | null = null;
   let valuePending = false;
@@ -784,6 +790,10 @@ function resolveCommandWord(segment: string): { name: string; charOffset: number
     if (valuePending) { valuePending = false; continue; } // consumed wrapper flag value
     if (wrapper) {
       if (core.startsWith("-") && core !== "-") {
+        // `env -S 'git add …'` runs its string as a command, and `env -C` /
+        // `sudo -D` run it in another folder: which git runs, and where, is not
+        // in the text (#674, #676).
+        if ((wrapper === COMMAND_WRAPPERS.env && /^(?:-[A-Za-z]*[SC]|--(?:sp|ch)[a-z-]*(?:=|$))/.test(core)) || (wrapper === COMMAND_WRAPPERS.sudo && /^(?:-[A-Za-z]*D|--chd[a-z-]*(?:=|$))/.test(core))) return { name: "", charOffset, unparsable: true };
         if (wrapper.valueFlags.test(core)) valuePending = true;
         continue;
       }
@@ -3854,8 +3864,7 @@ export function writesGitInternals(p: string, cwd: string): boolean {
 /** The words of a shell segment as bash splits them (see resolveCommandWord),
  *  each with its quotes as written (`raw`) and removed (`word`). */
 function shellWords(segment: string): { raw: string; word: string }[] {
-  const re = /(?:\\\s|[^\s"'$]|\$(?!')|"(?:[^"\\]|\\[\s\S])*"|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\$?['"][\s\S]*)+/g;
-  return [...segment.matchAll(re)].map((m) => ({ raw: m[0], word: m[0].replace(/\$(?=')/g, "").replace(/["']/g, "") }));
+  return [...segment.matchAll(new RegExp(SHELL_WORD_RE.source, "g"))].map((m) => ({ raw: m[0], word: m[0].replace(/\$(?=')/g, "").replace(/["']/g, "") }));
 }
 
 /** The hook-running key a `git config` invocation sets (GIT_HOOK_CONFIG_KEY),
