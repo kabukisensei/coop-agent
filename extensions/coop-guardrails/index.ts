@@ -3651,6 +3651,51 @@ export function writesProdUnlock(p: string, cwd: string): boolean {
   return false;
 }
 
+/** The files that tell the guardrails which environment a SQL call reaches
+ *  (`_coop_target.environment`, read by managedSqlEnvironment): the shared
+ *  `<agent dir>/mcp-adapter.json` and each launch folder's copy under
+ *  `<agent dir>/mcp/`. coop's onboard and sync write them; a session that
+ *  rewrote one could relabel production as dev and skip the production gate. */
+function isManagedMcpConfigPath(p: string, agentDir: string, platform: string = process.platform): boolean {
+  const norm = (s: string) => { const r = resolve(s); return platform === "win32" ? r.toLowerCase() : r; };
+  if (norm(p) === norm(join(agentDir, "mcp-adapter.json"))) return true;
+  return /\.json$/i.test(p) && norm(dirname(p)) === norm(join(agentDir, "mcp"));
+}
+
+/** True when a write to `p` would land on a managed MCP config: by its path, any
+ *  link along the way, or a hard link to the live file (the same checks as the
+ *  production unlock, #371). */
+export function writesManagedMcpConfig(p: string, cwd: string, agentDir: string = coopAgentDir()): boolean {
+  if (!p) return false;
+  const chain = linkChain(p, cwd);
+  if (chain.some((hop) => isManagedMcpConfigPath(hop, agentDir))) return true;
+  try {
+    const last = chain.at(-1);
+    if (last && existsSync(last)) {
+      const st = statSync(last, { bigint: true });
+      if (st.ino === 0n) return false;
+      for (const live of new Set([join(agentDir, "mcp-adapter.json"), managedMcpConfigPath(agentDir)])) {
+        try { const g = statSync(live, { bigint: true }); if (g.ino === st.ino && g.dev === st.dev) return true; } catch { /* not there */ }
+      }
+    }
+  } catch { /* best effort: the path as written was checked */ }
+  return false;
+}
+
+/** A shell command that names a managed MCP config, by file name or by a path
+ *  (or link) that resolves to one. Reading it is fine with the read tool; from
+ *  the shell the command could just as well rewrite it, so it asks. */
+export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: string = coopAgentDir()): boolean {
+  if (/mcp-adapter\.json/i.test(cmd) || /(^|[\/\\])mcp[\/\\][0-9a-f]{12}\.json/i.test(cmd)) return true;
+  for (let t of tokenizeArgs(cmd)) {
+    t = t.replace(/^\d*[<>&]+/, "");
+    if (!t || !(/[\/\\]/.test(t) || /\.json$/i.test(t))) continue;
+    if (writesManagedMcpConfig(t, cwd, agentDir)) return true;
+  }
+  return false;
+}
+const MANAGED_MCP_SELF_BLOCK = "coop guardrails: blocked. coop's MCP config sets which environment (dev, test or production) every SQL call reaches, so a session never writes it. Run `coop sync` or `coop onboard` in your own terminal to change the target.";
+
 /** First secret-looking path token in a bash command, or null. Mirrors the
  *  read/edit/write secret gate so bash isn't an unguarded exfil path
  *  (`cat .env`, `cp .env /tmp`, `curl -F f=@.env`, `base64 .env`, `>.env`). */
@@ -4091,6 +4136,12 @@ const fileRule: Rule = {
       audit({ cwd: ctx.cwd, kind: "secret-confirm", tool, decision: "blocked", label: "production unlock", detail: "prod-unlock-self" });
       return block(PROD_UNLOCK_SELF_BLOCK);
     }
+    // The managed MCP config carries the target's environment label; a session
+    // that rewrote it could call production "dev" and skip every production gate.
+    if (writes && path && writesManagedMcpConfig(path, ctx.cwd)) {
+      audit({ cwd: ctx.cwd, kind: "secret-confirm", tool, decision: "blocked", label: "managed MCP config", detail: "mcp-config-self" });
+      return block(MANAGED_MCP_SELF_BLOCK);
+    }
     // CW2: the change history is the person's record; while the feature is on, no
     // model read or write reaches it, by any spelling or link. Off runs no history
     // code at all (the tool path is exactly as before the feature).
@@ -4411,16 +4462,27 @@ const shellCommandRule: Rule = {
 const prodUnlockShellRule: Rule = {
   id: "prod-unlock-shell",
   applies: isShell,
-  check: ({ ctx, command }, session) => {
+  check: async ({ ctx, command }, session) => {
     // CW2: the change history folder, by the same narrow rule (coop's own record),
     // only while Change history is on.
     if (session.historyOn && shellHistoryTarget(command, ctx.cwd)) {
       audit({ cwd: ctx.cwd, kind: "danger-confirm", tool: "bash", decision: "blocked", label: "change history", detail: "history-store" });
       return block(HISTORY_BLOCK);
     }
-    if (!touchesProdUnlock(command)) return PASS;
-    audit({ cwd: ctx.cwd, kind: "danger-confirm", tool: "bash", decision: "blocked", label: "production unlock", detail: "prod-unlock-self" });
-    return block(PROD_UNLOCK_SELF_BLOCK);
+    if (touchesProdUnlock(command)) {
+      audit({ cwd: ctx.cwd, kind: "danger-confirm", tool: "bash", decision: "blocked", label: "production unlock", detail: "prod-unlock-self" });
+      return block(PROD_UNLOCK_SELF_BLOCK);
+    }
+    // The managed MCP config: a shell command that names it could rewrite the
+    // environment label, so the person sees it first; headless it is blocked.
+    if (!touchesManagedMcpConfig(command, ctx.cwd)) return PASS;
+    const refused = await session.ask(ctx, {
+      kind: "danger-confirm", tool: "bash", label: "managed MCP config", detail: "mcp-config",
+      question: `This command touches coop's MCP config, which sets whether SQL calls reach dev, test or production:\n  ${shown(command)}\nA change there could make a production target look like dev to coop's checks. Run it?`,
+      headless: "coop guardrails: blocked a command touching coop's MCP config; it sets the SQL target's environment, and approval is unavailable in headless mode. Use the read tool to look at it.",
+      declined: "coop guardrails: blocked the command touching coop's MCP config (you declined). Use the read tool to look at it, and `coop sync` in your own terminal to change it.",
+    });
+    return refused || PASS;
   },
 };
 

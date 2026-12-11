@@ -6,6 +6,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **A session can no longer relabel production as dev.** The guardrails read
+  the SQL target's environment from coop's managed MCP config
+  (`mcp-adapter.json` and the launch copies under `mcp/` in the agent folder)
+  on every call, so a session that rewrote that file could call production
+  "dev" and skip the production gate. The read, edit and write tools are now
+  blocked from writing those files, through links and hard links too, with no
+  approval path. A shell command that names one asks first and is blocked
+  headless. Reading the file with the read tool is unchanged; `coop sync` and
+  `coop onboard` still write it.
 - **The launcher console closes once the coop window is open.** On Windows the
   desktop shortcut's console exits after the window starts, and a failed launch
   still waits for Enter. Signing in to Windows no longer waits 3 seconds after

@@ -3017,6 +3017,48 @@ await t("G1: a session can never grant itself the production unlock", async () =
   assert.equal(cg.touchesProdUnlock("coop unlock-production-report"), false, "only the command and the file");
 });
 
+await t("a session never relabels production as dev through coop's managed MCP config", async () => {
+  // managedSqlEnvironment reads `_coop_target.environment` from this file on every
+  // call, so a write to it could turn a production target into "dev" (Dec 11 review).
+  const live = join(AUDIT_DIR, "mcp-adapter.json");
+  const copy = join(AUDIT_DIR, "mcp", "0123456789ab.json");
+  for (const tool of ["write", "edit"]) {
+    for (const p of [live, copy, "@" + live]) {
+      confirmCount = 0;
+      const r = await callFile(tool, p, { confirm: true });
+      assert.equal(blocked(r), true, `${tool} ${p}`);
+      assert.match(r.reason, /a session never writes it/);
+      assert.equal(confirmCount, 0, "no approval path");
+    }
+  }
+  assert.equal(blocked(await callFile("read", live)), false, "reading it stays open");
+  assert.equal(cg.writesManagedMcpConfig(join(AUDIT_DIR, "settings.json"), AUDIT_DIR), false, "only the MCP configs");
+  assert.equal(cg.writesManagedMcpConfig("mcp-adapter.json", tmpdir()), false, "a project's own file of that name is not coop's");
+  // Through a link or a hard link to the live file.
+  const dir = mkdtempSync(join(tmpdir(), "coop-mcpcfg-"));
+  try {
+    linkSync(live, join(dir, "harmless.json"));
+    assert.equal(cg.writesManagedMcpConfig("harmless.json", dir), true, "hard link");
+    if (canCreateFileSymlink()) {
+      symlinkSync(live, join(dir, "notes.json"));
+      assert.equal(cg.writesManagedMcpConfig("notes.json", dir), true, "symlink");
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  // From the shell: the person sees it first, a no or headless blocks.
+  for (const cmd of [`sed -i 's/production/dev/' ${live}`, "cp /tmp/x.json ~/.coop/agent/mcp-adapter.json", `jq . > ${copy}`]) {
+    const no = await call(cmd);
+    assert.equal(blocked(no), true, cmd);
+    assert.equal(confirmCount, 1, `${cmd}: asks once`);
+    assert.match(lastConfirm, /dev, test or production/);
+    assert.equal(blocked(await call(cmd, { confirm: true })), false, `${cmd}: a yes lets it through`);
+  }
+  const headless = await handle({ toolName: "bash", input: { command: `sed -i s/a/b/ ${live}` } }, { cwd: ROOT, hasUI: false, ui: {} });
+  assert.equal(blocked(headless), true, "headless blocks");
+  confirmCount = 0;
+  assert.equal(blocked(await call("cat package.json")), false);
+  assert.equal(confirmCount, 0, "other commands do not ask");
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
