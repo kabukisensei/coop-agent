@@ -6,6 +6,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **SQL run from the shell gets the production and write checks.** `sqlcmd`,
+  `bcp`, `sqlpackage` and the other SQL clients sent SQL past coop's checks:
+  only a `DROP` or `TRUNCATE` in the command text asked, and a `DELETE` or
+  `UPDATE` to production ran unasked. coop now reads the client's SQL (`-Q`
+  text and `-i` files) and its action. A read runs as before; a write, or SQL
+  coop cannot read, asks every time; a write that names production needs a
+  production permit. See "SQL from the shell" in `docs/guardrails-reference.md`.
 - **A session can no longer write git's hooks, config or info folder (part of
   #677).** A hook written through the write or edit tool, or a shell redirect,
   `tee`, `cp` or `mv`, ran on the next allowed `git commit` and could stage and

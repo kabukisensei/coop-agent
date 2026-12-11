@@ -3221,6 +3221,57 @@ await t("G1: a session can never grant itself the production unlock", async () =
   assert.equal(cg.touchesProdUnlock("coop unlock-production-report"), false, "only the command and the file");
 });
 
+await t("SQL run from the shell: a read runs, a write or unreadable SQL asks, production needs a permit", async () => {
+  // Dec 11 review: `sqlcmd -Q "DELETE …"` skipped the production and delete gates of the MCP path.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlshell-"));
+  writeFileSync(join(dir, "read.sql"), "SELECT 1\nGO\n-- DELETE FROM dbo.T\nSELECT 2\nGO\n");
+  writeFileSync(join(dir, "write.sql"), "SELECT 1\nGO\nDELETE FROM dbo.T\nGO\n");
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  try {
+    for (const cmd of [
+      'sqlcmd -S dev-sql -d Sales -Q "SELECT TOP (5) * FROM dbo.T"',
+      "sqlcmd -S dev-sql -i read.sql",
+      'bcp "SELECT a FROM dbo.T" queryout out.csv -S dev-sql',
+      "sqlpackage /Action:Extract /SourceServerName:dev-sql /TargetFile:a.dacpac",
+      'sqlcmd -S prod-sql -Q "SELECT 1"',
+      "grep -rn sqlcmd docs",
+    ]) {
+      assert.equal(blocked(await run(cmd, false)), false, cmd);
+      assert.equal(confirmCount, 0, `${cmd}: a read does not ask`);
+    }
+    for (const cmd of [
+      'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"',
+      'sqlcmd -Q"UPDATE dbo.T SET a = 1"',
+      "sqlcmd -S dev-sql -i read.sql,write.sql",
+      "sqlcmd -S dev-sql -i missing.sql",
+      "sqlcmd -S dev-sql",
+      'sqlcmd -Q "$SQL"',
+      "bcp dbo.T in rows.csv -S dev-sql",
+      "sqlpackage /Action:Publish /SourceFile:a.dacpac /TargetServerName:dev-sql",
+      'docker exec db /opt/mssql-tools18/bin/sqlcmd -Q "SELECT 1"',
+      `pwsh -c "Invoke-Sqlcmd -Query 'DELETE FROM t'"`,
+    ]) {
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      assert.match(lastConfirm, /^SQL from the shell/);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes runs it`);
+    }
+    // DROP from a SQL client asks once, as SQL, not again as a destructive command.
+    await run('sqlcmd -S dev-sql -Q "DROP TABLE dbo.T"', true);
+    assert.equal(confirmCount, 1);
+    // A write that names production is a production write: no unlock, no approval path.
+    for (const cmd of ['sqlcmd -S prod-sql -Q "DELETE FROM dbo.T"', "sqlpackage /Action:Publish /SourceFile:a.dacpac /TargetServerName:sales-production.database.windows.net"]) {
+      const r = await run(cmd, true);
+      assert.equal(blocked(r), true, cmd);
+      assert.match(r.reason, /Production writes are blocked/);
+      assert.equal(confirmCount, 0, `${cmd}: no yes/no`);
+    }
+    const headless = await handle({ toolName: "bash", input: { command: 'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"' } }, { cwd: dir, hasUI: false, ui: {} });
+    assert.equal(blocked(headless), true, "headless blocks");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
@@ -4335,7 +4386,7 @@ await t("the rules run in their declared order: native tools each own a rule, th
   assert.deepEqual([...cg.RULE_ORDER], [
     "codemode", "mcp-script", "powershell", "files", "sql-source", "live-metadata", "mcp",
     "shell-command", "prod-unlock-shell", "secret-file-shell", "environment-dump", "azure-sign-in",
-    "git-commit", "sqlsc-shell", "destructive-command", "fabric-write-shell", "fabric-cicd-shell", "desktop-reload",
+    "git-commit", "sqlsc-shell", "sql-shell", "destructive-command", "fabric-write-shell", "fabric-cicd-shell", "desktop-reload",
   ]);
   // A cleared shell rule hands the command to the next: a destructive command that also touches a
   // secret asks twice, in that order, and a no at either point blocks.
