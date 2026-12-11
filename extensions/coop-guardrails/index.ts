@@ -3014,8 +3014,170 @@ function dangerLabel(cmd: string): string | null {
     const force = /f/i.test(shortFlags) || /--force\b/i.test(longFlags);
     if (recursive && force) return "rm -rf";
   }
-  if (/\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i.test(cmd)) return "destructive SQL (DROP/TRUNCATE)";
+  // A SQL client's own SQL is judged by the sql-shell rule, which asks once.
+  if (/\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i.test(cmd) && !shellSqlCalls(cmd).length) return "destructive SQL (DROP/TRUNCATE)";
   return null;
+}
+
+/** Shell words with quotes resolved: `-Q"DELETE FROM t"` is one word, `-Q DELETE`
+ *  two. `dynamic` marks a word whose text the shell would still expand (an
+ *  unquoted or double-quoted `$` or a backtick), so its SQL cannot be read. */
+export function shellWords(segment: string): { text: string; dynamic: boolean }[] {
+  const out: { text: string; dynamic: boolean }[] = [];
+  let text = "", dynamic = false, inWord = false;
+  const s = segment;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (/\s/.test(ch)) { if (inWord) out.push({ text, dynamic }); text = ""; dynamic = false; inWord = false; continue; }
+    inWord = true;
+    if (ch === "\\" && i + 1 < s.length) { text += s[++i]; continue; }
+    if (ch === "$" && s[i + 1] === "'") {
+      // ANSI-C quoting: the common escapes only.
+      i += 2;
+      for (; i < s.length && s[i] !== "'"; i++) {
+        if (s[i] === "\\" && i + 1 < s.length) {
+          const e = s[++i];
+          text += e === "n" ? "\n" : e === "t" ? "\t" : e === "r" ? "\r" : e;
+        } else text += s[i];
+      }
+      continue;
+    }
+    if (ch === "'") { const end = s.indexOf("'", i + 1); if (end < 0) { text += s.slice(i + 1); dynamic = true; break; } text += s.slice(i + 1, end); i = end; continue; }
+    if (ch === '"') {
+      for (i++; i < s.length && s[i] !== '"'; i++) {
+        if (s[i] === "\\" && /["\\$`]/.test(s[i + 1] || "")) text += s[++i];
+        else { if (s[i] === "$" || s[i] === "`") dynamic = true; text += s[i]; }
+      }
+      if (i >= s.length) dynamic = true;
+      continue;
+    }
+    if (ch === "$" || ch === "`") dynamic = true;
+    text += ch;
+  }
+  if (inWord) out.push({ text, dynamic });
+  return out;
+}
+
+/** SQL command-line clients a shell can run. Each sends SQL to a server with
+ *  none of the MCP checks: the production gate, the read-only default. */
+const SQL_CLIENTS = new Set(["sqlcmd", "osql", "isql", "mssql-cli", "bcp", "sqlpackage"]);
+const SQL_FILE_CAP = 1024 * 1024;
+const SQL_RUNNERS = new Set(["docker", "podman", "kubectl", "xargs", "ssh", "wsl", "bash", "sh", "zsh", "pwsh", "powershell", "cmd", "parallel", "watch"]);
+const SQL_CLIENT_WORD = /(^|[\s/\\'"])(sqlcmd|osql|isql|mssql-cli|bcp|sqlpackage)(\.exe)?(?=$|[\s'"])/i;
+
+/** One SQL client call from the shell: the client, what it does to the database
+ *  ("read", "mutation", or "ambiguous" when coop cannot read the SQL), and the
+ *  servers it names. */
+export type ShellSqlCall = { client: string; operation: SqlOperation; servers: string[] };
+
+function worstSqlOperation(ops: SqlOperation[]): SqlOperation {
+  if (!ops.length) return "ambiguous";
+  if (ops.includes("mutation")) return "mutation";
+  if (ops.includes("ambiguous")) return "ambiguous";
+  return "read";
+}
+
+function readSqlFile(path: string, cwd: string): string | null {
+  try {
+    const full = resolve(cwd || ".", expandHomePath(path));
+    const st = statSync(full);
+    if (!st.isFile() || st.size > SQL_FILE_CAP) return null;
+    return readFileSync(full, "utf8");
+  } catch { return null; }
+}
+
+/** The SQL a sqlcmd-style client runs (-Q/-q text, -i files), or null when it
+ *  reads standard input or a word the shell still expands. */
+function sqlcmdCall(client: string, words: { text: string; dynamic: boolean }[], cwd: string): ShellSqlCall {
+  const sql: SqlOperation[] = [];
+  const servers: string[] = [];
+  let sawSource = false;
+  const valueAt = (i: number, flag: string): { value: string; dynamic: boolean; next: number } | null => {
+    const w = words[i];
+    if (w.text.length > flag.length && !w.text.startsWith("--")) return { value: w.text.slice(flag.length), dynamic: w.dynamic, next: i };
+    if (w.text.startsWith("--") && w.text.includes("=")) return { value: w.text.slice(w.text.indexOf("=") + 1), dynamic: w.dynamic, next: i };
+    const v = words[i + 1];
+    return v ? { value: v.text, dynamic: v.dynamic, next: i + 1 } : null;
+  };
+  for (let i = 1; i < words.length; i++) {
+    const t = words[i].text;
+    const flag = /^(--query|--input-file|--server)(=|$)/.test(t) ? t.split("=")[0] : /^-[QqiS]/.test(t) ? t.slice(0, 2) : "";
+    if (!flag) continue;
+    const got = valueAt(i, flag);
+    if (!got) { sql.push("ambiguous"); continue; }
+    i = got.next;
+    if (flag === "-S" || flag === "--server") { servers.push(got.value); continue; }
+    sawSource = true;
+    if (got.dynamic) { sql.push("ambiguous"); continue; }
+    if (flag === "-Q" || flag === "-q" || flag === "--query") {
+      sql.push(/\$\(/.test(got.value) ? "ambiguous" : classifySqlOperation(got.value));
+      continue;
+    }
+    for (const file of got.value.split(",").map((f) => f.trim()).filter(Boolean)) {
+      const text = readSqlFile(file, cwd);
+      // A script file usually holds several batches split by GO: judge each one.
+      sql.push(text === null ? "ambiguous" : worstSqlOperation(text.split(/^\s*GO\s*(?:\d+\s*)?$/im).filter((b) => sqlWithoutComments(b).trim()).map((b) => (/\$\(/.test(b) ? "ambiguous" : classifySqlOperation(b)))));
+    }
+  }
+  // `sqlcmd -?` and `--version` only print help.
+  if (!sawSource && words.slice(1).some((w) => w.text === "-?" || w.text === "--version" || w.text === "--help")) return { client, operation: "read", servers };
+  return { client, operation: sawSource ? worstSqlOperation(sql) : "ambiguous", servers };
+}
+
+function bcpCall(words: { text: string; dynamic: boolean }[]): ShellSqlCall {
+  const servers: string[] = [];
+  for (let i = 1; i < words.length; i++) {
+    if (/^-S/.test(words[i].text)) servers.push(words[i].text.length > 2 ? words[i].text.slice(2) : words[i + 1]?.text || "");
+  }
+  const direction = (words[2]?.text || "").toLowerCase();
+  let operation: SqlOperation = "ambiguous";
+  if (direction === "in") operation = "mutation";
+  else if (direction === "out" || direction === "format") operation = "read";
+  else if (direction === "queryout") operation = words[1]?.dynamic ? "ambiguous" : classifySqlOperation(words[1]?.text || "");
+  return { client: "bcp", operation, servers };
+}
+
+function sqlpackageCall(words: { text: string; dynamic: boolean }[]): ShellSqlCall {
+  const servers: string[] = [];
+  let action = "";
+  for (const { text } of words.slice(1)) {
+    const m = /^[/-]([A-Za-z]+):(.*)$/.exec(text);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    if (key === "action" || key === "a") action = m[2].toLowerCase();
+    if (["targetservername", "tsn", "sourceservername", "ssn", "targetconnectionstring", "tcs", "sourceconnectionstring", "scs"].includes(key)) servers.push(m[2]);
+  }
+  const reads = new Set(["extract", "export", "script", "deployreport", "driftreport"]);
+  const operation: SqlOperation = action === "publish" || action === "import" ? "mutation" : reads.has(action) ? "read" : "ambiguous";
+  return { client: "sqlpackage", operation, servers };
+}
+
+/** Every SQL client call in a shell command (#review Dec 11: `sqlcmd -Q "DELETE …"`
+ *  skipped the production and delete gates that the MCP path has). A client
+ *  that is not at the command position (`docker exec db sqlcmd …`, `xargs
+ *  sqlcmd`) and PowerShell's Invoke-Sqlcmd (from pwsh or powershell) are counted
+ *  with SQL coop cannot read. */
+export function shellSqlCalls(cmd: string, cwd = ""): ShellSqlCall[] {
+  const calls: ShellSqlCall[] = [];
+  for (const { segment } of splitShellSegments(cmd || "")) {
+    const word = resolveCommandWord(segment);
+    if (!word) continue;
+    const words = shellWords(segment.slice(word.charOffset));
+    const name = word.name.replace(/\.exe$/, "");
+    if (SQL_CLIENTS.has(name)) {
+      if (name === "bcp") calls.push(bcpCall(words));
+      else if (name === "sqlpackage") calls.push(sqlpackageCall(words));
+      else calls.push(sqlcmdCall(name, words, cwd));
+      continue;
+    }
+    // A client another program runs for it (a container, a remote shell, a
+    // nested shell): coop cannot judge its SQL. Prose (`grep sqlcmd README`) is not.
+    if (!SQL_RUNNERS.has(name)) continue;
+    if ((name === "pwsh" || name === "powershell") && /\binvoke-sqlcmd\b/i.test(segment)) { calls.push({ client: "Invoke-Sqlcmd", operation: "ambiguous", servers: [] }); continue; }
+    const nested = words.slice(1).map((w) => SQL_CLIENT_WORD.exec(w.text)).find(Boolean);
+    if (nested) calls.push({ client: nested[2].toLowerCase(), operation: "ambiguous", servers: [] });
+  }
+  return calls;
 }
 
 /** coop-sql-source-control from the shell (SQ12). `sqlsc commit` and `sqlsc
@@ -4611,6 +4773,30 @@ const sqlscShellRule: Rule = {
   },
 };
 
+// SQL run from the shell (sqlcmd, bcp, sqlpackage, ...): a read runs; a write,
+// or SQL coop cannot read, asks; one that names production needs a person's
+// permit, the same as a production write through MCP. Fail closed headlessly.
+const sqlClientShellRule: Rule = {
+  id: "sql-shell",
+  applies: isShell,
+  check: async ({ ctx, command }, session) => {
+    const calls = shellSqlCalls(command, ctx.cwd).filter((c) => c.operation !== "read");
+    if (!calls.length) return PASS;
+    const label = `${calls[0].client} ${calls.some((c) => c.operation === "mutation") ? "write" : "(SQL coop cannot read)"}`;
+    const servers = calls.flatMap((c) => c.servers);
+    if (PRODUCTION_WORD.test(command) || servers.some((s) => PRODUCTION_WORD.test(s)) || namesContractProduction([...commandValues(command), ...servers], session.governance(ctx).productionNames)) {
+      return (await session.permitProductionWrite(ctx, "danger-confirm", "bash", `${label}: ${shown(command)}`)) || PASS;
+    }
+    const refused = await session.ask(ctx, {
+      kind: "danger-confirm", tool: "bash", label, detail: label,
+      question: `SQL from the shell (${label}):\n  ${shown(command)}${servers.length ? `\n  Server: ${servers.join(", ").slice(0, 200)}` : ""}\ncoop's SQL checks cover the MCP SQL tools; this client sends SQL straight to the server. Run it?`,
+      headless: `coop guardrails: blocked ${label}; approval is unavailable in headless mode. Use the MCP SQL tools, which coop's checks cover.`,
+      declined: `coop guardrails: blocked ${label} (you declined). Use the MCP SQL tools for reads, and a reviewed script for changes.`,
+    });
+    return refused || PASS;
+  },
+};
+
 // Destructive command: explicit approval; fail closed without UI.
 const destructiveRule: Rule = {
   id: "destructive-command",
@@ -4744,6 +4930,7 @@ export const RULES: readonly Rule[] = Object.freeze([
   azureSignInRule,
   gitCommitRule,
   sqlscShellRule,
+  sqlClientShellRule,
   destructiveRule,
   fabricWriteRule,
   fabricCicdRule,

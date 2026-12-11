@@ -6,6 +6,13 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **SQL run from the shell gets the production and write checks.** `sqlcmd`,
+  `bcp`, `sqlpackage` and the other SQL clients sent SQL past coop's checks:
+  only a `DROP` or `TRUNCATE` in the command text asked, and a `DELETE` or
+  `UPDATE` to production ran unasked. coop now reads the client's SQL (`-Q`
+  text and `-i` files) and its action. A read runs as before; a write, or SQL
+  coop cannot read, asks every time; a write that names production needs a
+  production permit. See "SQL from the shell" in `docs/guardrails-reference.md`.
 - **The launcher console closes once the coop window is open.** On Windows the
   desktop shortcut's console exits after the window starts, and a failed launch
   still waits for Enter. Signing in to Windows no longer waits 3 seconds after
