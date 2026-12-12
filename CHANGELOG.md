@@ -52,6 +52,49 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   Linux, `coop desktop` starts the window in its own session and returns to the
   prompt, so closing the terminal does not close the window. The terminal agent
   and Open in terminal stay in the foreground.
+- The never-commit-source gate no longer trusts a fixed list of staging verbs.
+  Any git command before a commit, other than a pure read with no
+  command-running or config-changing option, can change the index.
+  `git update-index`, `git apply --cached`, `git reset <ref> -- <path>`,
+  `git read-tree`, `for-each-repo`, `difftool`, and the same class of verb
+  can no longer stage source and commit it in one shell call. `fetch`,
+  `ls-remote`, `push` and `archive` are reads only without `--upload-pack`,
+  `--receive-pack` or `--exec`. `git apply --check` does not apply when
+  `--apply` is also present. A global `-c`, `--config-env` or `--exec-path`
+  is not a read, and `git config` is a read only with a `--get` / `--list`
+  action. When a verb may change the index and the work tree already shows
+  source, the commit is blocked because the index may change; the reason
+  does not name a file the commit might not include. When the resulting
+  index cannot be listed, the commit asks and is blocked headlessly.
+  `git checkout -b`/`-B <name>` and `git switch -c`/`-C <name>` with no
+  pathspec and no start-point do not touch the index.
+- A merge `git pull` (including a bare `git pull`, `--no-rebase`, and a pull
+  whose last flag is a merge: `--ff-only --no-ff`, `--rebase --no-rebase`)
+  asks before it runs, because the incoming commits are not fetched yet.
+  Git uses the last `--ff` / `--no-ff` / `--ff-only` and the last
+  `--rebase` / `--no-rebase` / `-r`. Staged source on that pull is still
+  blocked. `git pull --rebase` and `git pull --ff-only` are not gated when
+  that is the last flag of its family and the command does not also pass
+  `-c` or `--upload-pack`.
+- A `-c` on a commit, a `git config` write, and an unknown subcommand (it
+  may be an alias defined earlier in the same command) ask, and are blocked
+  headlessly. Staged source on that command is still blocked.
+- A program-running git option is recognised at any abbreviation, with `=`
+  or as a separate argument. Any prefix of `--upload-pack`, `--receive-pack`,
+  `--exec` or `--exec-path` is that option (`--u`, `--upl`, `--ex`, `--e`),
+  including a spelling another verb uses for something else: `git status --u`
+  is `--untracked-files` and is still not a read, while `--un` and
+  `--untracked-files` still are. The same any-prefix rule covers `--ext-diff`,
+  `--textconv` (not the exact option `--text`), `--extcmd`,
+  `--open-files-in-pager` (`--o`, `--op`) and `--config-env` (`--conf`,
+  `--config`). An ambiguous prefix is not a read. `git fetch --t` (`--tags`)
+  and `git branch --t` (`--track`) stay reads. `git config` actions already
+  match any prefix, and a prefix of a write is not a read.
+- The commit gate follows the directory the commit will actually run in.
+  `popd` undoes the matching `pushd`. A `cd` inside a `(...)` group that
+  closes before the commit, a background `cd ... &`, and a `cd` in another
+  pipeline stage do not move the commit. When that directory cannot be
+  determined, the commit asks and is blocked headlessly.
 - **A stale first dependent no longer hides every column lineage.** `sql_impact` treated any "invalid object" error on the first dependent as `sys.dm_sql_referenced_entities` being missing, so a view over a dropped table (SQL Server Msg 208) marked column lineage unavailable for every dependent. That error now marks only the dependent that failed as `columns: "not readable"`. The column section is unavailable only when the error names `sys.dm_sql_referenced_entities` itself.
 
 ## [0.47.0] — 2026-12-08

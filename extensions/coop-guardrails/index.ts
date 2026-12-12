@@ -649,9 +649,10 @@ function isEscapedAt(text: string, index: number): boolean {
 }
 
 /** Split a shell command on unquoted shell separators, including LF/CRLF.
- *  Quote/escape-aware: separators inside quotes or escaped with backslash do not split. */
-function splitShellSegments(cmd: string): { segment: string; start: number }[] {
-  const segs: { segment: string; start: number }[] = [];
+ *  Quote/escape-aware: separators inside quotes or escaped with backslash do not split.
+ *  `separator` is what ended the segment (`&&`, `|`, a lone `&`, …) or "" on the last. */
+function splitShellSegments(cmd: string): { segment: string; start: number; separator: string }[] {
+  const segs: { segment: string; start: number; separator: string }[] = [];
   let current = "";
   let start = 0;
   let inDquote = false, inSquote = false;
@@ -664,7 +665,7 @@ function splitShellSegments(cmd: string): { segment: string; start: number }[] {
       const one = ch;
       const sep = two === "&&" || two === "||" || two === "\r\n" ? two : one === ";" || one === "|" || one === "&" || one === "\n" || one === "\r" ? one : null;
       if (sep) {
-        segs.push({ segment: current, start });
+        segs.push({ segment: current, start, separator: sep });
         current = "";
         i += sep.length - 1;
         start = i + 1;
@@ -673,7 +674,7 @@ function splitShellSegments(cmd: string): { segment: string; start: number }[] {
     }
     current += ch;
   }
-  segs.push({ segment: current, start });
+  segs.push({ segment: current, start, separator: "" });
   return segs;
 }
 
@@ -691,6 +692,11 @@ export type ParsedGitCommand = {
   unverifiable?: string;
   /** `-c alias.<name>=…` redefines a subcommand for this invocation (#3). */
   aliasOverride?: boolean;
+  /** Any global `-c` or `--config-env`. It can set hooks, aliases, `pull.rebase`,
+   *  `pull.ff`, or a filesystem monitor, so the invocation is not a pure read. */
+  configInjected?: boolean;
+  /** `--exec-path` points git at other programs. */
+  execPath?: boolean;
 };
 
 // git-commit options that consume a SEPARATE following token (so that token is the
@@ -896,7 +902,12 @@ function parseGitSegment(segment: string, segmentStart: number): ParsedGitComman
   let cwdOverride: string | undefined;
   let unverifiable: string | undefined;
   let aliasOverride = false;
-  const noteConfig = (value: string) => { if (/^alias\./i.test(value.trim())) aliasOverride = true; };
+  let configInjected = false;
+  let execPath = false;
+  const noteConfig = (value: string) => {
+    configInjected = true;
+    if (/^alias\./i.test(value.trim())) aliasOverride = true;
+  };
   while (i < toks.length) {
     const t = toks[i];
     if (t.startsWith("-")) {
@@ -904,19 +915,34 @@ function parseGitSegment(segment: string, segmentStart: number): ParsedGitComman
       const opt = eq >= 0 ? t.slice(0, eq) : t;
       // `--git-dir` / `--work-tree` (any abbreviation) point the command at a
       // repository the commit check cannot resolve from the text (#2).
-      const longOpt = normalizeGitLongOption(opt, ["git-dir", "work-tree"]);
+      const longOpt = opt.startsWith("--") ? normalizeGitLongOption(opt, ["git-dir", "work-tree"]) : opt;
       if (longOpt === "--git-dir" || longOpt === "--work-tree") unverifiable = `${longOpt} names another repository`;
-      const key = longOpt === "--git-dir" || longOpt === "--work-tree" ? longOpt : opt;
-      if (GIT_GLOBAL_VALUE_OPTS.has(key)) {
+      let key = longOpt === "--git-dir" || longOpt === "--work-tree" ? longOpt : opt;
+      if (opt.startsWith("--")) {
+        const longName = opt.slice(2).toLowerCase();
+        // `--exec-path` is optional-argument and is not a subcommand `--exec`
+        // (that one is matched on the command's own arguments). Git's top-level
+        // parser accepts the full spelling only; every prefix is still this
+        // option here, with or without `=`, so `--e` / `--ex` cannot point git
+        // at another program unnoticed. `--config-env` is the same: `--c` and
+        // `--config` are not reads.
+        if (longName.length > 0 && "exec-path".startsWith(longName)) {
+          execPath = true;
+          key = "--exec-path";
+        } else if (longName.length > 0 && "config-env".startsWith(longName)) {
+          key = "--config-env";
+        }
+      }
+      if (GIT_GLOBAL_VALUE_OPTS.has(key) || key === "--config-env") {
         if (eq >= 0) {
           if (opt === "-C") cwdOverride = t.slice(eq + 1);
-          if (opt === "-c" || opt === "--config-env") noteConfig(t.slice(eq + 1));
+          if (opt === "-c" || key === "--config-env") noteConfig(t.slice(eq + 1));
           i++;
           continue;
         }
         if (i + 1 < toks.length) {
           if (opt === "-C") cwdOverride = toks[i + 1];
-          if (opt === "-c" || opt === "--config-env") noteConfig(toks[i + 1]);
+          if (opt === "-c" || key === "--config-env") noteConfig(toks[i + 1]);
           i += 2;
           continue;
         }
@@ -933,7 +959,12 @@ function parseGitSegment(segment: string, segmentStart: number): ParsedGitComman
   if (cwdOverride !== undefined && SHELL_EXPANDS_OPERAND.test(cwdOverride)) unverifiable = unverifiable || "-C names a directory the shell expands";
 
   const subcommand = toks[i]?.toLowerCase();
-  const extra = { ...(unverifiable ? { unverifiable } : {}), ...(aliasOverride ? { aliasOverride } : {}) };
+  const extra = {
+    ...(unverifiable ? { unverifiable } : {}),
+    ...(aliasOverride ? { aliasOverride } : {}),
+    ...(configInjected ? { configInjected: true } : {}),
+    ...(execPath ? { execPath: true } : {}),
+  };
   if (!subcommand) return { segment, segmentStart, cwdOverride, args: [], pathspecs: [], ...extra };
   i++;
 
@@ -1137,9 +1168,293 @@ export function explicitCommitPathspecs(cmd: string, parsed: ParsedGitCommand | 
   return parsed.pathspecs;
 }
 
-/** The staging Git segments (add / stage / rm / mv) before a commit in the same command. */
+/** Git verbs that do not change the index or HEAD *by themselves*. A verb stays
+ *  here only when it is a pure read of the repository (or it writes something
+ *  other than the index, HEAD's tree, or the config that a later commit runs
+ *  under) AND the invocation carries no command-executing or config-changing
+ *  option. The option check is `gitIndexEffect`: any global `-c` /
+ *  `--config-env`, `--exec-path`, or a command option below makes the
+ *  invocation index-changing even when the verb is listed.
+ *
+ *  Not listed, on purpose:
+ *  - `for-each-repo` runs an arbitrary git command (`--config=<key>`).
+ *  - `difftool` runs a program (`-x` / `--extcmd` / `--tool`).
+ *  - `config` is special-cased: a `--get` / `--list` read is neutral, a write
+ *    is not (it can set `alias.*` or `core.hooksPath` for a later command).
+ *  - `mailinfo` and `mailsplit` write files the caller names.
+ *  - any verb not in `KNOWN_GIT_SUBCOMMANDS` (it may be an alias).
+ *
+ *  Why each remaining verb is safe when it has no exec or config option:
+ *  - Reads of objects or refs, stdout only: `annotate`, `blame`, `cat-file`,
+ *    `check-attr`, `check-ignore`, `check-mailmap`, `check-ref-format`,
+ *    `column`, `count-objects`, `describe`, `diff`, `diff-files`,
+ *    `diff-index`, `diff-tree`, `fmt-merge-msg`, `for-each-ref`, `fsck`,
+ *    `get-tar-commit-id`, `grep`, `help`, `interpret-trailers`, `log`,
+ *    `ls-files`, `ls-tree`, `merge-base`, `merge-tree`, `name-rev`,
+ *    `patch-id`, `range-diff`, `reflog`, `request-pull`, `rev-list`,
+ *    `rev-parse`, `shortlog`, `show`, `show-branch`, `show-index`,
+ *    `show-ref`, `status`, `stripspace`, `var`, `verify-commit`,
+ *    `verify-pack`, `verify-tag`, `version`, `whatchanged`. `diff` / `log` /
+ *    `show` / `range-diff` stop being reads with `--ext-diff` or
+ *    `--textconv` (they run a diff driver), including any prefix of those
+ *    names except the exact benign `--text`. `grep` stops being a read with
+ *    `-O` / `--open-files-in-pager` (any prefix: `--o`, `--op`) because it
+ *    runs a pager program.
+ *  - `archive`, `fetch`, `fetch-pack`, `ls-remote`, `push`: do not update the
+ *    index. They stop being reads with any prefix of `--upload-pack`,
+ *    `--receive-pack` or `--exec` (`--u`, `--upl`, `--ex`, `--e`), written as
+ *    `--opt=value` or as a separate argument. `ls-remote` and `fetch-pack`
+ *    also take `-u` as that program (fetch's and pull's `-u` is
+ *    `--update-head-ok`; push's `-u` is `--set-upstream`; clone is not in
+ *    this list and its `-u` is upload-pack). A prefix another verb uses for
+ *    something else is still not a read (`git status --u`).
+ *  - `bundle`: reads or writes a bundle file, not the index, and takes no
+ *    caller-supplied command.
+ *  - `bugreport`, `diagnose`: write a report file, not the index, and take no
+ *    caller-supplied command.
+ *  - `credential`, `credential-cache`, `credential-store`: talk to the helper
+ *    already configured. A helper command on the command line arrives as
+ *    `-c`, which is not neutral.
+ *  - `gc`, `pack-refs`: repack objects, do not stage paths or move HEAD, and
+ *    take no caller-supplied command.
+ *  - `notes`, `tag`: write notes or tag refs, not the index or the branch
+ *    HEAD, and take no caller-supplied command.
+ *  - `remote`: edits remote URLs and remote-tracking refs, not the index and
+ *    not `alias.*` / `core.hooksPath`. Those config writes are `git config`
+ *    or `-c`.
+ *  `branch` is neutral too (it only moves refs) but is special-cased so a
+ *    branch create stays distinct from `checkout` / `switch`. */
+const INDEX_NEUTRAL_GIT = new Set([
+  "annotate", "archive", "blame", "bugreport", "bundle", "cat-file", "check-attr", "check-ignore",
+  "check-mailmap", "check-ref-format", "column", "count-objects", "credential",
+  "credential-cache", "credential-store", "describe", "diagnose", "diff", "diff-files", "diff-index",
+  "diff-tree", "fetch", "fetch-pack", "fmt-merge-msg", "for-each-ref",
+  "fsck", "gc", "get-tar-commit-id", "grep", "help", "interpret-trailers", "log", "ls-files",
+  "ls-remote", "ls-tree", "merge-base", "merge-tree", "name-rev", "notes",
+  "pack-refs", "patch-id", "push", "range-diff", "reflog", "remote", "request-pull", "rev-list",
+  "rev-parse", "shortlog", "show", "show-branch", "show-index", "show-ref", "status", "stripspace",
+  "tag", "var", "verify-commit", "verify-pack", "verify-tag", "version", "whatchanged",
+]);
+
+/** Long options that run a caller-supplied program.
+ *
+ *  Git accepts an exact long option, otherwise any unique prefix, with `=` or
+ *  as a separate argument. An ambiguous prefix is not a read either. `--no-…`
+ *  turns the option off and is not one of these.
+ *
+ *  `upload-pack`, `receive-pack`, `exec` and `exec-path` match at any length
+ *  (`--u`, `--upl`, `--ex`, `--e`). That includes a spelling another verb uses
+ *  for something else (`git status --u` is `--untracked-files`): a shared
+ *  prefix is not a read this check can trust. `--update` is not a prefix of
+ *  `--upload-pack`, and `--un` / `--untracked-files` are not either.
+ *
+ *  The other program options match any prefix git can abbreviate to them,
+ *  except an exact benign name: `--text` is not `--textconv` (diff, log, show
+ *  and grep), and `--t` is not `--tool` (`git fetch --t` is `--tags`,
+ *  `git branch --t` is `--track`). `--op` and `--o` are
+ *  `--open-files-in-pager`. */
+const GIT_EXEC_ANY_PREFIX = ["upload-pack", "receive-pack", "exec", "exec-path"];
+const GIT_EXEC_ABBREV: { opt: string; except: readonly string[] }[] = [
+  { opt: "extcmd", except: [] },
+  { opt: "ext-diff", except: [] },
+  { opt: "textconv", except: ["text", "t"] },
+  { opt: "open-files-in-pager", except: [] },
+  { opt: "tool", except: ["t"] },
+];
+
+function gitLongName(arg: string): string {
+  if (!arg.startsWith("--")) return "";
+  const eq = arg.indexOf("=");
+  return (eq >= 0 ? arg.slice(2, eq) : arg.slice(2)).toLowerCase();
+}
+
+function matchesExecLong(name: string): boolean {
+  if (!name || name.startsWith("no-")) return false;
+  if (GIT_EXEC_ANY_PREFIX.some((opt) => opt.startsWith(name))) return true;
+  return GIT_EXEC_ABBREV.some(({ opt, except }) => !except.includes(name) && opt.startsWith(name));
+}
+
+/** `-u` is `--upload-pack` for `ls-remote` (older git) and `fetch-pack`. It is
+ *  not that option for `fetch` / `pull` (`--update-head-ok`) or `push`
+ *  (`--set-upstream`). `clone`'s `-u` is upload-pack, and clone is not a known read. */
+function shortUploadPack(sub: string, arg: string): boolean {
+  if (sub !== "ls-remote" && sub !== "fetch-pack") return false;
+  return arg === "-u" || /^-u./.test(arg);
+}
+
+/** True when this invocation's own options run a program (`--upload-pack`,
+ *  `--receive-pack`, `--exec`, difftool's `--extcmd` / `--tool`, grep's pager).
+ *  Any prefix counts (`--u=`, `--upl`, `--ex`), including the separate-argument
+ *  form: the option token itself is enough. */
+function gitArgsRunCommand(seg: ParsedGitCommand): boolean {
+  const sub = seg.subcommand || "";
+  for (const arg of seg.args) {
+    if (arg === "--") break;
+    if (shortUploadPack(sub, arg)) return true;
+    if (sub === "grep" && (arg === "-O" || /^-O./.test(arg))) return true;
+    const name = gitLongName(arg);
+    if (name && matchesExecLong(name)) return true;
+  }
+  return false;
+}
+
+function applyOptionTurnsApplyBackOn(arg: string): boolean {
+  const name = gitLongName(arg);
+  // `--apply` after `--check` / `--stat` applies the patch. `--ap` is already
+  // unique; `--a` is also `--allow-empty` / `--add`.
+  return name.length >= 2 && "apply".startsWith(name) && !name.startsWith("no-");
+}
+
+/** `--dry-run` / `--check` write nothing, except `git apply --check --apply`
+ *  (and `--apply` anywhere with `--check`), which applies the patch. A short
+ *  `-n` is not a free pass here: it is dry-run for `add` and something else
+ *  for other verbs. `add -n` is handled with the add pathspecs. */
+function dryRunLeavesIndex(seg: ParsedGitCommand): boolean {
+  const claims = seg.args.some((a) => a === "--dry-run" || a === "--check");
+  if (!claims) return false;
+  if (seg.subcommand === "apply" && seg.args.some(applyOptionTurnsApplyBackOn)) return false;
+  return true;
+}
+
+const CONFIG_READ_ACTIONS = ["get", "get-all", "get-regexp", "get-urlmatch", "get-color", "get-colorbool", "list"];
+const CONFIG_WRITE_ACTIONS = ["replace-all", "add", "unset", "unset-all", "rename-section", "remove-section", "edit"];
+
+/** Any prefix, no minimum length. A prefix of a write (`--un` is `--unset`)
+ *  is a write even when a read shares it. An ambiguous read-only prefix
+ *  (`--g` is `--get-color` or `--get-colorbool`) stays a read. */
+function configActionKind(name: string): "read" | "write" | "other" {
+  const reads = CONFIG_READ_ACTIONS.filter((n) => n === name || n.startsWith(name));
+  const writes = CONFIG_WRITE_ACTIONS.filter((n) => n === name || n.startsWith(name));
+  if (writes.length) return "write";
+  if (reads.length) return "read";
+  return "other";
+}
+
+/** `git config` is a read with a `--get` / `--list` action (any unambiguous
+ *  prefix, or `-l`), or the legacy one-argument get (`git config user.name`).
+ *  A write flag, or a name plus a value, changes config. An ambiguous action
+ *  prefix that hits a write flag fails closed. */
+function configInvocationIsRead(seg: ParsedGitCommand): boolean {
+  let sawRead = false;
+  let sawWrite = false;
+  const positionals: string[] = [];
+  const args = seg.args;
+  const valueModifiers = ["file", "blob", "type", "default", "comment"];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") { positionals.push(...args.slice(i + 1)); break; }
+    const name = gitLongName(a);
+    if (name) {
+      const kind = configActionKind(name);
+      if (kind === "write") sawWrite = true;
+      else if (kind === "read") sawRead = true;
+      const eq = a.indexOf("=");
+      const takesValue = eq < 0 && valueModifiers.some((v) => v === name || (v.startsWith(name) && name.length >= 3 && valueModifiers.filter((x) => x.startsWith(name)).length === 1));
+      if (takesValue && i + 1 < args.length && !args[i + 1].startsWith("-")) i++;
+      continue;
+    }
+    if (/^-[A-Za-z]+$/.test(a)) {
+      if (a.includes("e")) sawWrite = true;
+      if (a.includes("l")) sawRead = true;
+      const last = a[a.length - 1];
+      if ((last === "f" || last === "t") && i + 1 < args.length) i++;
+      continue;
+    }
+    positionals.push(a);
+  }
+  if (sawWrite) return false;
+  if (sawRead) return true;
+  return positionals.length < 2;
+}
+
+function benignBranchLong(name: string): boolean {
+  const benign = ["quiet", "track", "no-track", "progress", "no-progress", "guess", "no-guess", "overwrite-ignore", "no-overwrite-ignore", "ignore-other-worktrees", "no-ignore-other-worktrees"];
+  const hits = benign.filter((b) => b === name || (b.startsWith(name) && name.length >= 3));
+  return hits.length === 1;
+}
+
+/** `checkout -b`/`-B <name>` and `switch -c`/`-C <name>` (and `--create` /
+ *  `--force-create`) with no pathspec and no start-point. The new branch points
+ *  at the current HEAD, so the index is not rewritten. A start-point, a
+ *  pathspec, `--force`, `--merge`, or `--orphan` can change the index. */
+function createsBranchAtHead(seg: ParsedGitCommand): boolean {
+  const sub = seg.subcommand;
+  if (sub !== "checkout" && sub !== "switch") return false;
+  if (seg.pathspecs.length) return false;
+  const benignShort = sub === "checkout" ? "qtl" : "qt";
+  let create = false;
+  let branchName = "";
+  const extras: string[] = [];
+  const args = seg.args;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") continue;
+    const name = gitLongName(a);
+    if (name) {
+      const eq = a.indexOf("=");
+      if (sub === "switch" && (name === "create" || (name.length >= 3 && "create".startsWith(name) && !name.startsWith("con")))) {
+        create = true;
+        if (eq >= 0) branchName = a.slice(eq + 1);
+        else if (i + 1 < args.length && !args[i + 1].startsWith("-")) branchName = args[++i];
+        continue;
+      }
+      if (sub === "switch" && (name === "force-create" || (name.startsWith("force-") && "force-create".startsWith(name) && name.length >= 7))) {
+        create = true;
+        if (eq >= 0) branchName = a.slice(eq + 1);
+        else if (i + 1 < args.length && !args[i + 1].startsWith("-")) branchName = args[++i];
+        continue;
+      }
+      if (!benignBranchLong(name)) return false;
+      if (eq < 0 && (name === "track" || (name.length >= 3 && "track".startsWith(name))) && i + 1 < args.length && !args[i + 1].startsWith("-")) return false;
+      continue;
+    }
+    if (a.startsWith("-") && a !== "-") {
+      const letters = a.slice(1);
+      const createLetter = sub === "checkout" ? /[bB]/ : /[cC]/;
+      if (createLetter.test(letters)) {
+        const rest = letters.replace(sub === "checkout" ? /[bB]/g : /[cC]/g, "");
+        if ([...rest].some((ch) => !benignShort.includes(ch))) return false;
+        create = true;
+        if (i + 1 < args.length && !args[i + 1].startsWith("-")) branchName = args[++i];
+        continue;
+      }
+      if ([...letters].some((ch) => !benignShort.includes(ch))) return false;
+      continue;
+    }
+    extras.push(a);
+  }
+  return create && branchName !== "" && extras.length === 0;
+}
+
+/** How this invocation affects the index a later commit will see.
+ *  `none`: a pure read (or a branch create at HEAD) with no exec/config option.
+ *  `ask`: a config write, an unknown verb (it may be an alias), or a read that
+ *  carries `-c` / `--config-env` — fail closed by asking, not by naming a file.
+ *  `stage`: the verb or an option can put paths into the index (`--exec-path`,
+ *  `--upload-pack`, `for-each-repo`, `difftool`, `apply --apply`, …). */
+function gitIndexEffect(seg: ParsedGitCommand): "none" | "ask" | "stage" {
+  if (seg.execPath || gitArgsRunCommand(seg)) return "stage";
+  const sub = seg.subcommand || "";
+  let base: "none" | "ask" | "stage" = "stage";
+  if (!sub || sub === "branch" || createsBranchAtHead(seg)) base = "none";
+  else if (sub === "config") base = configInvocationIsRead(seg) ? "none" : "ask";
+  else if (INDEX_NEUTRAL_GIT.has(sub)) base = "none";
+  else if (!KNOWN_GIT_SUBCOMMANDS.has(sub)) base = "ask";
+  else if (dryRunLeavesIndex(seg)) base = "none";
+  if ((seg.configInjected || false) && base === "none") return "ask";
+  return base;
+}
+
+/** True when this git invocation cannot change the index or HEAD the later commit
+ *  will use. */
+function gitLeavesIndexUntouched(seg: ParsedGitCommand): boolean {
+  return gitIndexEffect(seg) === "none";
+}
+
+/** The Git segments before a commit in the same command that can change the
+ *  index (#669: any verb but a pure read), wherever they run (#676). */
 function stagingSegmentsBefore(cmd: string, commit: ParsedGitCommand): ParsedGitCommand[] {
-  return parseGitCommands(cmd).filter((seg) => seg.segmentStart < commit.segmentStart && ["add", "stage", "rm", "mv"].includes(seg.subcommand || ""));
+  return parseGitCommands(cmd).filter((seg) => seg.segmentStart < commit.segmentStart && gitIndexEffect(seg) !== "none");
 }
 
 /** What the index-changing Git segments BEFORE a commit in the same command put
@@ -1147,19 +1462,40 @@ function stagingSegmentsBefore(cmd: string, commit: ParsedGitCommand): ParsedGit
  *  untracked files at check time), `git rm` / `git mv` paths (named as given, since
  *  they are unchanged in the working tree when the check runs), and the whole
  *  working tree for `add -A`, `add .`, `add -u` and forms whose paths the
- *  guardrail cannot read (`-i`, `-p`, `--pathspec-from-file`). Only segments that
- *  target the commit's repository count (#282: `git add src/x && git commit` used
- *  to pass on an empty index). A dry run stages nothing. `sameRepoElsewhere` maps
- *  the segments (by segmentStart) that run in another folder of the same
- *  repository (#676) to that folder, relative to the commit's folder. */
-export function precedingStagingPlan(cmd: string, cwd: string, commit: ParsedGitCommand, sameRepoElsewhere: ReadonlyMap<number, string> = new Map()): { everything: boolean; tracked: boolean; pathspecs: string[]; literal: string[] } | null {
+ *  guardrail cannot read (`-i`, `-p`, `--pathspec-from-file`). Any other git verb
+ *  in the commit's repository (`update-index`, `apply`, `reset`, `read-tree`,
+ *  `checkout`, `stash`, …) sets `opaque`: the guardrail cannot list the index
+ *  the commit will see (#669). `mayStage` means that verb can put work-tree
+ *  files into the index, so source already visible there blocks the commit
+ *  without being named (the commit might not include that file). A config
+ *  write or an unknown verb is opaque but not `mayStage`: it asks. Only
+ *  segments that target the commit's repository count (#282). A dry run stages
+ *  nothing. `sameRepoElsewhere` maps the segments (by segmentStart) that run in
+ *  another folder of the same repository (#676) to that folder, relative to the
+ *  commit's folder. */
+export function precedingStagingPlan(cmd: string, cwd: string, commit: ParsedGitCommand, sameRepoElsewhere: ReadonlyMap<number, string> = new Map()): { everything: boolean; tracked: boolean; pathspecs: string[]; literal: string[]; opaque: boolean; mayStage: boolean } | null {
   const repoDir = gitRepoDir(cmd, cwd, commit);
-  const plan = { everything: false, tracked: false, pathspecs: [] as string[], literal: [] as string[] };
+  const plan = { everything: false, tracked: false, pathspecs: [] as string[], literal: [] as string[], opaque: false, mayStage: false };
   let found = false;
-  for (const seg of stagingSegmentsBefore(cmd, commit)) {
+  for (const seg of parseGitCommands(cmd)) {
+    if (seg.segmentStart >= commit.segmentStart) continue;
     const prefix = sameRepoElsewhere.get(seg.segmentStart);
     if (prefix === undefined && gitRepoDir(cmd, cwd, seg) !== repoDir) continue;
-    if (seg.args.some((a) => a === "-n" || a === "--dry-run" || /^-[A-Za-z]*n[A-Za-z]*$/.test(a))) continue;
+    const effect = gitIndexEffect(seg);
+    if (effect === "none") continue;
+    const sub = seg.subcommand || "";
+    const listsPaths = sub === "add" || sub === "stage" || sub === "rm" || sub === "mv";
+    if (!listsPaths || seg.configInjected || seg.execPath) {
+      // Not a known read, and not a verb whose paths this function can list
+      // on their own. Fail closed: the index the commit will see is not the
+      // one we can diff now. Do not pretend every dirty work-tree file is in
+      // the commit — the reason names that uncertainty instead.
+      found = true;
+      plan.opaque = true;
+      if (effect === "stage") plan.mayStage = true;
+      if (!listsPaths) continue;
+    }
+    if (seg.args.some((a) => a === "-n" || a === "--dry-run" || a === "--check" || /^-[A-Za-z]*n[A-Za-z]*$/.test(a))) continue;
     found = true;
     const raw = [...seg.args.filter((a) => !a.startsWith("-")), ...seg.pathspecs];
     // #676: staging run from another folder of the same repository names its
@@ -1238,43 +1574,203 @@ function firstHereDocOffset(text: string): number {
   return Infinity;
 }
 
-/** The last `cd`/`pushd` of a command prefix: its directory when the text names
- *  one, or why it cannot be resolved (#2): no operand (`cd` goes home), `-`
- *  (the previous directory), `--`, or a value the shell expands (`$REPO`, `~`,
- *  a backtick). Grouping punctuation before the word (`(cd x && …`) is skipped
- *  the way the Git walker skips it. */
+/** A shell directory frame: the cwd this shell will use, why it cannot be named,
+ *  and the `pushd` stack under it. A subshell gets its own frame so a `cd` inside
+ *  `( ... )` dies with the subshell (#670). */
+type DirFrame = { dir: string | null; unverifiable: string | null; stack: { dir: string | null; unverifiable: string | null }[] };
+
+function cloneDirFrame(frame: DirFrame): DirFrame {
+  return { dir: frame.dir, unverifiable: frame.unverifiable, stack: frame.stack.map((entry) => ({ dir: entry.dir, unverifiable: entry.unverifiable })) };
+}
+
+/** Index just after the `)` that closes the `(` at `openIndex`, respecting quotes
+ *  and nested groups. Unclosed: the end of the text. */
+function endOfParenGroup(text: string, openIndex: number): number {
+  let depth = 0;
+  let quote = "";
+  for (let i = openIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (quote === "'") { if (ch === "'") quote = ""; continue; }
+    if (quote === '"') { if (ch === '"' && !isEscapedAt(text, i)) quote = ""; continue; }
+    if (quote === "$'") { if (ch === "'" && !isEscapedAt(text, i)) quote = ""; continue; }
+    if (text.startsWith("$'", i)) { quote = "$'"; i++; continue; }
+    if (ch === "'") { quote = "'"; continue; }
+    if (ch === '"') { quote = '"'; continue; }
+    if (ch === "\\") { i++; continue; }
+    if (ch === "`") {
+      i++;
+      while (i < text.length && text[i] !== "`") { if (text[i] === "\\") i++; i++; }
+      continue;
+    }
+    if (ch === "(") depth++;
+    else if (ch === ")") { depth--; if (depth === 0) return i + 1; }
+  }
+  return text.length;
+}
+
+/** Grouping parentheses become their own tokens. Parentheses inside quotes, `$()`,
+ *  `$(())` and backticks are not grouping: a `cd` there does not move this shell,
+ *  so the whole substitution is one placeholder word the operand check rejects. */
+function maskNonGrouping(segment: string): string {
+  let out = "";
+  let i = 0;
+  while (i < segment.length) {
+    const ch = segment[i];
+    if (ch === "\\") { out += segment.slice(i, Math.min(segment.length, i + 2)); i += 2; continue; }
+    if (ch === "'") {
+      const start = i;
+      i++;
+      while (i < segment.length && segment[i] !== "'") i++;
+      if (i < segment.length) i++;
+      out += segment.slice(start, i);
+      continue;
+    }
+    if (ch === '"') {
+      const start = i;
+      i++;
+      while (i < segment.length && !(segment[i] === '"' && !isEscapedAt(segment, i))) i++;
+      if (i < segment.length) i++;
+      out += segment.slice(start, i);
+      continue;
+    }
+    if (segment.startsWith("$'", i)) {
+      const start = i;
+      i += 2;
+      while (i < segment.length && !(segment[i] === "'" && !isEscapedAt(segment, i))) i++;
+      if (i < segment.length) i++;
+      out += segment.slice(start, i);
+      continue;
+    }
+    if (segment.startsWith("$(", i)) {
+      i = endOfParenGroup(segment, i + 1);
+      out += " $__subst__ ";
+      continue;
+    }
+    if (ch === "`") {
+      i++;
+      while (i < segment.length && segment[i] !== "`") { if (segment[i] === "\\") i++; i++; }
+      if (i < segment.length) i++;
+      out += " $__subst__ ";
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /[\s;&|()]/.test(segment[i - 1]))) break;
+    if (ch === "(" || ch === ")") { out += ` ${ch} `; i++; continue; }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function popDirFrame(frames: DirFrame[]): void {
+  if (frames.length === 1) {
+    frames[0].dir = null;
+    frames[0].unverifiable = frames[0].unverifiable || "a ')' closes a subshell the guardrail did not see open";
+    return;
+  }
+  frames.pop();
+}
+
+/** Apply one `cd` / `pushd` / `popd` to the current frame. `pushd` saves the
+ *  frame first, so a later `popd` returns to it even when the pushd target
+ *  itself cannot be named. A `popd` on an empty stack cannot be named (#670). */
+function applyDirVerb(frame: DirFrame, word: "cd" | "pushd" | "popd", operand: string | undefined, hereDoc: boolean): void {
+  if (hereDoc) {
+    frame.dir = null;
+    frame.unverifiable = `${word} follows a here-document, whose lines the guardrail cannot tell from commands`;
+    return;
+  }
+  if (word === "popd") {
+    if (operand !== undefined) {
+      frame.dir = null;
+      frame.unverifiable = `popd ${operand} resolves a directory the guardrail cannot read`;
+      return;
+    }
+    // Pop even after an unverifiable `pushd`: `pushd "$X" && popd` returns to the
+    // directory saved before that pushd when the chain actually runs.
+    const prev = frame.stack.pop();
+    if (!prev) {
+      frame.dir = null;
+      frame.unverifiable = frame.unverifiable || "popd on an empty directory stack resolves a directory the guardrail cannot read";
+      return;
+    }
+    frame.dir = prev.dir;
+    frame.unverifiable = prev.unverifiable;
+    return;
+  }
+  if (word === "pushd") frame.stack.push({ dir: frame.dir, unverifiable: frame.unverifiable });
+  // `pushd +N` / `pushd -N` rotates the directory stack instead of naming a directory.
+  if (operand === undefined || operand === "-" || operand === "--" || operand.startsWith("-") || (word === "pushd" && operand.startsWith("+"))) {
+    frame.dir = null;
+    frame.unverifiable = `${word} ${operand === undefined ? "with no directory" : operand} resolves a directory the guardrail cannot read`;
+    return;
+  }
+  if (SHELL_EXPANDS_OPERAND.test(operand)) {
+    frame.dir = null;
+    frame.unverifiable = `${word} names a directory the shell expands`;
+    return;
+  }
+  if (isAbsoluteOrWinAbsolute(operand)) {
+    frame.dir = operand;
+    frame.unverifiable = null;
+    return;
+  }
+  if (frame.unverifiable) return;
+  // Keep a relative chain relative until gitRepoDir supplies the caller's cwd.
+  frame.dir = frame.dir === null ? operand : isAbsoluteOrWinAbsolute(frame.dir) ? resolveDir(operand, frame.dir) : join(frame.dir, operand);
+}
+
+/** The directory a command at the end of `before` runs in: the last `cd` /
+ *  `pushd` that is still in effect, or why it cannot be named (#2, #670).
+ *  `popd` returns to the matching `pushd`. A `cd` inside a `( ... )` group that
+ *  closes before the command has no effect. A `cd` in a background segment
+ *  (`cd dir &`) or in a pipeline stage does not move the shell the next command
+ *  uses. A bare `cd`, `cd -`, `cd --`, a value the shell expands, a `popd` on an
+ *  empty stack, or a `)` the guardrail did not see open is unverifiable: the
+ *  commit check asks instead of guessing a repository. */
 export function leadingCd(before: string): { dir: string | null; unverifiable: string | null } {
-  let dir: string | null = null;
-  let unverifiable: string | null = null;
+  const frames: DirFrame[] = [{ dir: null, unverifiable: null, stack: [] }];
   const hereDoc = firstHereDocOffset(before);
+  let prevSep = "";
   // One command per line too (`echo hi\ncd /other\ngit commit`): the same
   // quote-aware splitter that finds the git segment, so a separator or a line
   // break inside quotes is text.
-  for (const { segment: seg, start } of splitShellSegments(before)) {
-    const toks = tokenizeArgs(seg.trim());
-    while (toks.length && /^[({]+$/.test(toks[0])) toks.shift(); // `{ cd x && …; }`
-    const word = (toks[0] || "").replace(/^[({]+/, "");
-    if (word !== "cd" && word !== "pushd") continue;
-    const operand = toks[1];
-    if (hereDoc < start + seg.length) {
-      // The lines of a here-document are its text: a `cd` among them may never run.
-      dir = null;
-      unverifiable = `${word} follows a here-document, whose lines the guardrail cannot tell from commands`;
-    } else if (operand === undefined || operand === "-" || operand === "--" || operand.startsWith("-")) {
-      dir = null;
-      unverifiable = `${word} ${operand === undefined ? "with no directory" : operand} resolves a directory the guardrail cannot read`;
-    } else if (SHELL_EXPANDS_OPERAND.test(operand)) {
-      dir = null;
-      unverifiable = `${word} names a directory the shell expands`;
-    } else if (isAbsoluteOrWinAbsolute(operand)) {
-      dir = operand;
-      unverifiable = null;
-    } else if (!unverifiable) {
-      // Keep a relative chain relative until gitRepoDir supplies the caller's cwd.
-      dir = dir === null ? operand : isAbsoluteOrWinAbsolute(dir) ? resolveDir(operand, dir) : join(dir, operand);
+  for (const { segment, start, separator } of splitShellSegments(before)) {
+    // `|` runs each stage in its own subshell, starting from the directory at
+    // the beginning of the pipeline. A lone `&` backgrounds the segment: its
+    // `cd` does not survive into the next command. `&&`, `||`, `;` and newlines do.
+    const isolated = separator === "&" || separator === "|" || prevSep === "|";
+    const toks = tokenizeArgs(maskNonGrouping(segment));
+    const here = hereDoc < start + segment.length;
+    let i = 0;
+    while (i < toks.length) {
+      const tok = toks[i];
+      if (tok === "(") { frames.push(cloneDirFrame(frames[frames.length - 1])); i++; continue; }
+      if (tok === ")") { popDirFrame(frames); i++; continue; }
+      if (tok === "{") { i++; continue; }
+      let word = tok;
+      while (word.startsWith("(") || word.startsWith("{")) {
+        if (word.startsWith("(")) frames.push(cloneDirFrame(frames[frames.length - 1]));
+        word = word.slice(1);
+      }
+      const trailingOnWord = (word.match(/\)+$/) || [""])[0].length;
+      word = word.replace(/\)+$/, "");
+      i++;
+      if ((word === "cd" || word === "pushd" || word === "popd") && !isolated) {
+        let operand: string | undefined;
+        if (i < toks.length && toks[i] !== ")" && toks[i] !== "}" && toks[i] !== "(") { operand = toks[i]; i++; }
+        applyDirVerb(frames[frames.length - 1], word, operand, here);
+      }
+      for (let n = 0; n < trailingOnWord; n++) popDirFrame(frames);
+      while (i < toks.length) {
+        if (toks[i] === ")") popDirFrame(frames);
+        i++;
+      }
+      break;
     }
+    prevSep = separator;
   }
-  return { dir, unverifiable };
+  const top = frames[frames.length - 1];
+  return { dir: top.unverifiable ? null : top.dir, unverifiable: top.unverifiable };
 }
 
 function isAbsoluteOrWinAbsolute(dir: string): boolean {
@@ -1374,10 +1870,11 @@ export function commitTargetUnverifiable(cmd: string, parsed: ParsedGitCommand):
   if (/\bGIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)=/.test(cmd)) return "a GIT_DIR / GIT_WORK_TREE-style variable points git elsewhere";
   const exec = gitExecVariable(cmd);
   if (exec) return `${exec} runs a program the guardrail cannot see, and it can change what this commit includes`;
-  // An earlier git command whose repository the text does not name (#676:
+  // An earlier git command that may change the index (not a pure read, #669)
+  // and whose repository the text does not name (#676:
   // `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add src/x && git commit`)
   // may change this commit's index.
-  const earlier = parseGitCommands(cmd).find((g) => g.segmentStart < parsed.segmentStart && g.unverifiable);
+  const earlier = parseGitCommands(cmd).find((g) => g.segmentStart < parsed.segmentStart && g.unverifiable && gitIndexEffect(g) !== "none");
   if (earlier) return `an earlier git command: ${earlier.unverifiable}`;
   // An absolute -C wins over any cd; a relative one resolves against the cd target.
   if (parsed.cwdOverride && isAbsoluteOrWinAbsolute(parsed.cwdOverride)) return null;
@@ -1401,11 +1898,66 @@ export function commitStagesAll(cmd: string, parsed: ParsedGitCommand | null = p
  *  time. Paths are repository-relative (`--full-name`) and the policy is keyed on
  *  the repository's top level, so `cd src && git add .` is judged against the
  *  same root as the staged diff (#6). */
-export type CommitCheck = { offending: string[]; unverifiable: string | null; nothing: boolean; asking?: string[] };
+export type CommitCheck = { offending: string[]; unverifiable: string | null; nothing: boolean; asking?: string[]; indexMayChange?: boolean };
 
 /** Git verbs that create a commit on the current branch (or, with `--no-commit`
- *  / `--squash`, stage its content), so the source-commit gate reads them all. */
-export const COMMIT_LIKE_SUBCOMMANDS = new Set(["commit", "am", "cherry-pick", "merge", "revert", "commit-tree"]);
+ *  / `--squash`, stage its content), so the source-commit gate reads them all.
+ *  `pull` is here because a merge pull creates a commit the way `git merge`
+ *  does. `--rebase` and `--ff-only` are filtered out in `pullSkipsCommitGate`:
+ *  they do not create that merge commit (#669). */
+export const COMMIT_LIKE_SUBCOMMANDS = new Set(["commit", "am", "cherry-pick", "merge", "revert", "commit-tree", "pull"]);
+
+/** Git honours the LAST `--ff` / `--no-ff` / `--ff-only` and the LAST
+ *  `--rebase` / `--no-rebase` / `-r`. `--rebase=false` is a merge. A short
+ *  prefix of `rebase` counts (`--reb`); `--re` is also `--recurse-submodules`
+ *  and does not. `--no-r` is ambiguous and does not. */
+function pullModes(git: ParsedGitCommand): { rebase: "yes" | "no" | null; ff: "ff" | "no-ff" | "ff-only" | null } {
+  let rebase: "yes" | "no" | null = null;
+  let ff: "ff" | "no-ff" | "ff-only" | null = null;
+  for (const arg of git.args) {
+    if (arg === "--") break;
+    // Letter clusters only. `-r=false` is not a rebase value (git rejects it).
+    if (/^-[A-Za-z]*r[A-Za-z]*$/.test(arg)) { rebase = "yes"; continue; }
+    const name = gitLongName(arg);
+    if (!name) continue;
+    if (name === "no-rebase" || (name.startsWith("no-reb") && "no-rebase".startsWith(name))) { rebase = "no"; continue; }
+    if (!name.startsWith("no-") && name.length >= 3 && "rebase".startsWith(name) && !"recurse-submodules".startsWith(name)) {
+      const eq = arg.indexOf("=");
+      if (eq < 0) { rebase = "yes"; continue; }
+      const value = arg.slice(eq + 1).toLowerCase();
+      rebase = value === "false" || value === "no" || value === "0" ? "no" : "yes";
+      continue;
+    }
+    if (name === "no-ff") { ff = "no-ff"; continue; }
+    if (name.startsWith("ff-") && "ff-only".startsWith(name)) { ff = "ff-only"; continue; }
+    if (name === "ff") ff = "ff";
+  }
+  return { rebase, ff };
+}
+
+/** `--rebase` and `--ff-only` pulls are not merge commits when that is the LAST
+ *  flag of its family. The source-commit gate does not read them (#669). A
+ *  later `--no-ff` or `--no-rebase` is a merge. A bare `git pull` can still
+ *  merge. `-c` / `--config-env` can set `pull.rebase` or `pull.ff`, and
+ *  `--upload-pack` runs a program, so those pulls stay gated. */
+export function pullSkipsCommitGate(git: ParsedGitCommand): boolean {
+  if (git.subcommand !== "pull") return false;
+  if (git.configInjected || git.execPath || gitArgsRunCommand(git)) return false;
+  const mode = pullModes(git);
+  if (mode.rebase === "yes") return true;
+  return mode.ff === "ff-only";
+}
+
+/** A `git commit` and the other commit-creating verbs, plus an unknown
+ *  subcommand (it may be an alias defined earlier in the same command, which
+ *  the alias lookup cannot see yet). Rebase and fast-forward-only pulls are
+ *  not commits. */
+function commitCommandIsGated(git: ParsedGitCommand): boolean {
+  const sub = git.subcommand || "";
+  if (!sub || pullSkipsCommitGate(git)) return false;
+  if (COMMIT_LIKE_SUBCOMMANDS.has(sub)) return true;
+  return !KNOWN_GIT_SUBCOMMANDS.has(sub);
+}
 
 export type CommitLikePlan = { kind: "none" } | { kind: "unverifiable"; why: string } | { kind: "refs"; refs: string[] };
 
@@ -1418,6 +1970,16 @@ export type CommitLikePlan = { kind: "none" } | { kind: "unverifiable"; why: str
  *  create no commit. */
 export function commitLikePlan(git: ParsedGitCommand): CommitLikePlan {
   const sub = git.subcommand || "";
+  // The remote commits are not in the repository when this check runs (pull
+  // fetches them as it goes), so their paths cannot be listed. Ask. `--rebase`
+  // and `--ff-only` create no merge commit and are not gated.
+  if (sub === "pull") {
+    if (pullSkipsCommitGate(git)) return { kind: "none" };
+    return { kind: "unverifiable", why: "git pull brings in commits that are not fetched yet, so the guardrail cannot list their paths" };
+  }
+  if (sub && !KNOWN_GIT_SUBCOMMANDS.has(sub)) {
+    return { kind: "unverifiable", why: `git ${sub} may be an alias for a commit, so the guardrail cannot list what it would include` };
+  }
   if (sub === "am" || sub === "commit-tree") return { kind: "unverifiable", why: `git ${sub} brings in paths the guardrail cannot list` };
   const merge = sub === "merge";
   const valueShort = merge ? ["m", "F", "s", "X"] : ["m", "X"];
@@ -1500,7 +2062,13 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
   if (parsed.subcommand !== "commit") {
     refPlan = commitLikePlan(parsed);
     if (refPlan.kind === "none") return { offending: [], unverifiable: null, nothing: true };
-    if (refPlan.kind === "unverifiable") return { offending: [], unverifiable: refPlan.why, nothing: true };
+    // A merge pull still has an index to read (staged source is a hard block).
+    // The incoming commits themselves stay unverifiable and ask once that index
+    // shows nothing outside the allow list (#669). Other unlistable verbs ask
+    // immediately, as they did before.
+    // Unknown verbs fall through so a preceding `git add <source>` still
+    // hard-blocks. A known unlistable verb (am, commit-tree) asks immediately.
+    if (refPlan.kind === "unverifiable" && parsed.subcommand !== "pull" && KNOWN_GIT_SUBCOMMANDS.has(parsed.subcommand || "")) return { offending: [], unverifiable: refPlan.why, nothing: true };
   }
   const staged = await diff(["diff", "--cached", "--name-only"]);
   if (staged === null) return { offending: [], unverifiable: "git could not read the repository this commit targets", nothing: true };
@@ -1578,7 +2146,27 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
     }
     for (const f of staging.literal) if (!files.includes(f)) files.push(f);
   }
-  if (!files.length) return { offending: [], unverifiable: null, nothing: true };
+  // An opaque earlier verb, or a merge pull, can put paths into the commit that
+  // the listings above do not show. Source those listings DO show is still a hard
+  // block (returned below). A verb that can stage (`mayStage`) blocks when the
+  // work tree already shows source, but the reason does not name that file:
+  // the commit might not include it. When the listing shows no source the
+  // commit asks.
+  let worktree: string[] | null = null;
+  if (staging?.mayStage) {
+    const tracked = await diff(["diff", "--name-only", "HEAD"]);
+    const untracked = await diff(["ls-files", "--others", "--exclude-standard", "--full-name"]);
+    worktree = tracked === null || untracked === null ? null : [...tracked, ...untracked];
+  }
+  const injectedWhy = parsed.execPath
+    ? "--exec-path can run a different git program, so the guardrail cannot list what the commit would include"
+    : parsed.configInjected
+      ? "a -c or --config-env on this command can change hooks or aliases, so the guardrail cannot list what the commit would include"
+      : null;
+  const unlistable = staging?.opaque
+    ? "an earlier git command changes the index in a way the guardrail cannot list"
+    : refPlan?.kind === "unverifiable" ? refPlan.why : injectedWhy;
+  if (!files.length && !staging?.mayStage) return { offending: [], unverifiable: unlistable, nothing: true };
   // Key the policy on the repository root git reports, not the folder the
   // command happens to run in (#6). A git that cannot name it cannot be trusted.
   const top = await diff(["rev-parse", "--show-toplevel"]);
@@ -1595,7 +2183,16 @@ async function offendingCommitPaths(pi: ExtensionAPI, cwd: string, cmd: string, 
   const { allowed, denied } = commitPolicy(policyDir, governance);
   // Client instructions ask instead of passing (CW1); one a deny glob names stays blocked.
   const asking = files.filter((f) => isClientRulesPath(f) && !denied.some((g) => matchGlob(f, g)));
-  return { offending: files.filter((f) => !asking.includes(f) && !isAllowedCommitPath(f, allowed, denied)), unverifiable: null, nothing: false, asking };
+  const offending = files.filter((f) => !asking.includes(f) && !isAllowedCommitPath(f, allowed, denied));
+  // A mayStage verb plus source already in the work tree: block, and do not
+  // name that file. The listings above are what the commit is known to include.
+  const indexMayChange = staging?.mayStage ? worktree === null || worktree.some((f) => !isAllowedCommitPath(f, allowed, denied)) : false;
+  if (offending.length) return { offending, unverifiable: null, nothing: false, asking };
+  if (indexMayChange) return { offending: [], unverifiable: null, nothing: false, asking, indexMayChange: true };
+  // Known source blocks with no prompt. Otherwise an opaque index, a config
+  // injection, or a merge pull still asks, even when the only paths we could
+  // list are allowed.
+  return { offending, unverifiable: unlistable, nothing: files.length === 0, asking };
 }
 
 // Fabric's MCP has no server-enforced read-only flag, and this hook can't see
@@ -4793,9 +5390,11 @@ const azureSignInRule: Rule = {
 // the session directory so sibling repositories inherit their configured policies.
 // Hard-blocked first: --amend (rewrites history) and pathspec-file forms (commits
 // paths the guardrail deliberately does not read), with no approval path. Other
-// commit-creating verbs (merge, cherry-pick, revert, am, commit-tree) take the
-// same gate: their paths come from the named commits when git can list them,
-// otherwise the verb asks like an unverifiable commit.
+// commit-creating verbs (merge, cherry-pick, revert, am, commit-tree, and a
+// merge pull) take the same gate: their paths come from the named commits when
+// git can list them, otherwise the verb asks like an unverifiable commit.
+// `git pull --rebase` and `git pull --ff-only` are not merge commits when that
+// is the last flag of its family. A later `--no-ff` or `--no-rebase` is a merge.
 const gitCommitRule: Rule = {
   id: "git-commit",
   applies: isShell,
@@ -4811,7 +5410,7 @@ const gitCommitRule: Rule = {
     const rulesWrite = await clientRulesShellCheck(ctx, command, session);
     if (rulesWrite) return rulesWrite;
     const governance = session.governance(ctx);
-    for (const git of parseGitCommands(command).filter((g) => COMMIT_LIKE_SUBCOMMANDS.has(g.subcommand || ""))) {
+    for (const git of parseGitCommands(command).filter(commitCommandIsGated)) {
       const hard = commitHardBlockReason(git);
       if (hard) {
         // Inside this loop every entry is a commit; explain WHICH hard block fired.
@@ -4821,12 +5420,16 @@ const gitCommitRule: Rule = {
         audit({ cwd: ctx.cwd, kind: "commit-block", tool: "bash", decision: "blocked", label: hard, detail: hard });
         return block(`coop guardrails: ${hard} is never permitted — ${why}. Let a human run it.`);
       }
-      const { offending, unverifiable, nothing, asking = [] } = await offendingCommitPaths(session.pi, ctx.cwd, command, git, governance);
+      const { offending, unverifiable, nothing, asking = [], indexMayChange = false } = await offendingCommitPaths(session.pi, ctx.cwd, command, git, governance);
       if (offending.length) {
         const list = offending.slice(0, 8).join(", ");
         const more = offending.length > 8 ? ` (+${offending.length - 8} more)` : "";
         audit({ cwd: ctx.cwd, kind: "commit-block", tool: "bash", decision: "blocked", label: `git ${git.subcommand}`, detail: list });
         return block(`coop guardrails: never commit source. These paths aren't docs/logs/site: ${list}${more}. Unstage them and let a human commit source.`);
+      }
+      if (indexMayChange) {
+        audit({ cwd: ctx.cwd, kind: "commit-block", tool: "bash", decision: "blocked", label: `git ${git.subcommand}`, detail: "index may change" });
+        return block("coop guardrails: blocked this commit because the index may change, so the guardrail cannot tell which files it would include. Let a human commit.");
       }
       // The client's instructions (CW1): they steer coop for the whole team, so
       // committing them is a person's yes, every time (no session grant).
