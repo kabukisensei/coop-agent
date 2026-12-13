@@ -15,6 +15,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   approval path. A shell command that names one asks first and is blocked
   headless. Reading the file with the read tool is unchanged; `coop sync` and
   `coop onboard` still write it.
+- Searching for `DROP` or `TRUNCATE` with a read-only command (`grep`, `rg`, `git log -S`, and pipes of reads) no longer asks as if it were a destructive command. A command that can run SQL, writes a file, or hides a command in `$(…)`, backticks or a subshell still asks.
 - **A session can no longer write git's hooks, config or info folder (part of
   #677).** A hook written through the write or edit tool, or a shell redirect,
   `tee`, `cp` or `mv`, ran on the next allowed `git commit` and could stage and

@@ -787,6 +787,25 @@ await t("rm classification is segment-scoped (round-2 #11)", async () => {
   assert.equal(blocked(await call('rm "notes.txt" && grep -rf x .', { confirm: false })), false);
   assert.equal(blocked(await call('echo "rm -rf"', { confirm: false })), false);
 });
+await t("DROP/TRUNCATE text asks only when the command can run it", async () => {
+  // Searching for the words runs nothing: no prompt.
+  for (const cmd of [
+    'grep -rn "DROP TABLE" sql/',
+    "rg -n 'TRUNCATE TABLE' .",
+    'git log -S "DROP TABLE dbo.T" --oneline',
+    'grep -c "DROP VIEW" a.sql | wc -l',
+  ]) assert.equal(blocked(await call(cmd, { confirm: false })), false, cmd);
+  // Anything that can run it, write it or hide a command still asks.
+  for (const cmd of [
+    'sqlcmd -Q "DROP TABLE dbo.T"',
+    'echo "DROP TABLE dbo.T" | sqlcmd',
+    'echo "DROP TABLE dbo.T" > drop.sql',
+    'grep x "$(sqlcmd -Q \'DROP TABLE dbo.T\')"',
+    'grep x `sqlcmd -Q "DROP TABLE dbo.T"`',
+    '(sqlcmd -Q "DROP TABLE dbo.T")',
+    'grep -n "DROP TABLE" a.sql && sqlcmd -i a.sql',
+  ]) assert.equal(blocked(await call(cmd, { confirm: false })), true, cmd);
+});
 await t("blocks declined git clean with separate force token / --force", async () => {
   assert.equal(blocked(await call("git clean -d -f", { confirm: false })), true);
   assert.equal(blocked(await call("git clean --force", { confirm: false })), true);
