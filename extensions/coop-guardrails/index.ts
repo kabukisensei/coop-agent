@@ -2267,6 +2267,11 @@ function extractSqlText(input: any): string {
 
 export type SqlOperation = "read" | "mutation" | "ambiguous";
 
+/** A line that ends a batch for sqlcmd: GO alone, or GO and a count (`GO 5`)
+ *  on the same line. Tested on text whose comments are blanked, a `GO -- note`
+ *  line is one too. The one pattern for the read test and for a script file. */
+const SQL_GO_LINE = /^\s*GO[^\S\r\n]*(?:\d+[^\S\r\n]*)?$/im;
+
 /** Classify one SQL statement without treating quoted/comment text as executable SQL.
  * Only SELECT/CTE reads are recognized. EXEC, write verbs, SELECT/COPY INTO, and
  * multi-statement batches stay on the separate per-call gate; malformed or unfamiliar
@@ -2300,7 +2305,7 @@ export function classifySqlOperation(sql: string): SqlOperation {
   if (state === "line") state = "normal";
   if (state !== "normal") return "ambiguous";
   if (SQL_MUTATION_VERB.test(masked) || SQL_MUTATING_INTO.test(masked)) return "mutation";
-  if (/^\s*GO\s*$/im.test(masked)) return "ambiguous";
+  if (SQL_GO_LINE.test(masked)) return "ambiguous";
   const withoutTrailingTerminator = masked.trim().replace(/;\s*$/, "");
   if (withoutTrailingTerminator.includes(";")) return "mutation";
   if (!/^\s*(?:SELECT|WITH)\b/i.test(withoutTrailingTerminator)) return "ambiguous";
@@ -3570,7 +3575,7 @@ function sqlFileOperation(file: string, cwd: string): SqlOperation {
   if (!file || file.includes(",")) return "ambiguous";
   const text = readSqlFile(file, cwd);
   if (text === null) return "ambiguous";
-  return worstSqlOperation(text.split(/^\s*GO\s*(?:\d+\s*)?$/im).filter((b) => sqlWithoutComments(b).trim()).map(shellSqlOperation));
+  return worstSqlOperation(text.split(SQL_GO_LINE).filter((b) => sqlWithoutComments(b).trim()).map(shellSqlOperation));
 }
 
 /** The flags a call may carry and still be read (Microsoft's sqlcmd reference):

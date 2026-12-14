@@ -4265,6 +4265,73 @@ await t("SQL from the shell: a second batch after GO is judged too (pinned)", as
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+await t("SQL from the shell: GO with a count ends a batch too", async () => {
+  // Third review: sqlcmd's batch separator takes a count (`GO 5`). The read test
+  // knew only a bare GO, so a write in the batch after `GO 1` ran with no
+  // question, on production too.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlgocount-"));
+  writeFileSync(join(dir, "go1.sql"), "SELECT 1\nGO 1 -- run once\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-lower.sql"), "SELECT 1\ngo 2 -- twice\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-block.sql"), "SELECT 1\nGO 3 /* three times */\ndbo.PurgeAll\n");
+  writeFileSync(join(dir, "go-plain.sql"), "SELECT 1\nGO 1\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-read.sql"), "SELECT 1\nGO 2\nSELECT 2\n");
+  writeFileSync(join(dir, "go-read-lower.sql"), "SELECT 1\r\ngo 3\r\nSELECT 2\r\ngo\r\n");
+  writeFileSync(join(dir, "go-read-comment.sql"), "SELECT 1\nGO 2 -- twice\nSELECT 2\n");
+  writeFileSync(join(dir, "go-bare-comment.sql"), "SELECT 1\nGO -- next\nSELECT 2\n");
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  const op = (command) => cg.shellSqlCalls(command, dir).map((c) => c.operation).join(",");
+  const GO_COUNT_BATCHES = [
+    String.raw`-Q $'SELECT 1\nGO 1\nsp_executesql N\'DELETE FROM dbo.T\''`,
+    String.raw`-Q $'SELECT 1\nGO 5\nsp_executesql N\'DELETE FROM dbo.T\''`,
+    String.raw`-Q $'SELECT 1\ngo 2\nsp_executesql N\'DELETE FROM dbo.T\''`,
+    String.raw`-Q $'SELECT 1\nGO   3 \nsp_executesql N\'DELETE FROM dbo.T\''`,
+    "-i go1.sql",
+    // More of the same kind: lower case and a block comment in a file, a real
+    // line break inside double quotes, a comment after the count in -Q text.
+    "-i go-lower.sql",
+    "-i go-block.sql",
+    "-i go-plain.sql",
+    `-Q "SELECT 1\nGO 1\nsp_executesql N'DELETE FROM dbo.T'"`,
+    '-Q "SELECT 1\ngo 12\ndbo.PurgeAll"',
+    String.raw`-Q $'SELECT 1\nGO 2 -- twice\ndbo.PurgeAll'`,
+  ];
+  try {
+    for (const source of GO_COUNT_BATCHES) {
+      const dev = `sqlcmd -S dev-sql ${source}`;
+      assert.notEqual(op(dev), "read", `${dev}: not a read`);
+      assert.equal(blocked(await run(dev, false)), true, `${dev}: a no blocks`);
+      assert.equal(confirmCount, 1, `${dev}: asks exactly once`);
+      assert.match(lastConfirm, /^SQL from the shell/, dev);
+      assert.equal(blocked(await run(dev, true)), false, `${dev}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${dev}: a yes is asked exactly once`);
+      const headless = await handle({ toolName: "bash", input: { command: dev } }, { cwd: dir, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${dev}: headless blocks`);
+      const prod = `sqlcmd -S prod-sql ${source}`;
+      const r = await run(prod, true);
+      assert.equal(blocked(r), true, `${prod}: production is blocked`);
+      assert.match(r.reason, /Production writes are blocked/, prod);
+      assert.equal(confirmCount, 0, `${prod}: no yes/no`);
+    }
+    // A file whose every batch is a read keeps running, with a count or without.
+    for (const cmd of ["sqlcmd -S dev-sql -i go-read.sql", "sqlcmd -S prod-sql -i go-read.sql", "sqlcmd -S dev-sql -i go-read-lower.sql", 'sqlcmd -S dev-sql -Q "SELECT go, going FROM dbo.Trips"']) {
+      assert.equal(op(cmd), "read", cmd);
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+    }
+    // A comment after the count is not split on, with a count as without one:
+    // the file asks even when both batches are reads.
+    assert.equal(op("sqlcmd -S dev-sql -i go-read-comment.sql"), op("sqlcmd -S dev-sql -i go-bare-comment.sql"), "GO 2 -- note reads as GO -- note does");
+    assert.equal(op("sqlcmd -S dev-sql -i go-read-comment.sql"), "ambiguous");
+    // The read test the MCP route shares knows the count as well.
+    for (const sql of ["SELECT 1\nGO 1\nsp_executesql N'DELETE FROM dbo.T'", "SELECT 1\ngo 5\ndbo.PurgeAll", "SELECT 1\nGO   3 \ndbo.PurgeAll"]) {
+      assert.equal(cg.classifySqlOperation(sql), "ambiguous", sql);
+      assert.equal(cg.plainDevRead(sql), false, sql);
+    }
+    assert.equal(cg.classifySqlOperation("SELECT go, 1 AS going FROM dbo.Trips"), "read", "a column named go is not a batch separator");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
