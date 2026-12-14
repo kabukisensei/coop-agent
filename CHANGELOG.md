@@ -6,6 +6,17 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **The Python tools move to their new versions after an update that brings a
+  newer pipx.** After the window package updated to 0.47.0, coop-data-doc,
+  coop-schema-compare and coop-sql-source-control stayed on their old
+  versions, and every retry failed the same way: the package's newer pipx
+  refuses to reinstall a tool over an environment an older pipx made. coop
+  now installs such a tool fresh: it first checks that the new version can be
+  installed, then removes the tool and installs it again. If that install
+  fails, coop tries to put the old version back and says whether the tool
+  still runs. A tool that cannot move now says why: the message carries the
+  line of pipx's output that explains the failure, where it used to show
+  pipx's last line ("Installing to existing venv").
 - **A project file indented as a whole reads like one at column zero.** When
   every line of `.coop/project.yml`, root keys included, is shifted by the
   same spaces, the Python reader (`lib/_yaml.py`) now keeps the
