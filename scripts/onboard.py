@@ -849,6 +849,15 @@ def cmd_platform(args: argparse.Namespace) -> int:
 
 
 def refresh_mcp() -> None:
+    # Run from a coop session (bin/coop.ps1 sets this), the managed MCP config
+    # stays as it is: it says which environment every SQL call reaches, and a
+    # session can edit the .coop/project.yml it is generated from.
+    if os.environ.get("COOP_KEEP_MCP_CONFIG") == "1":
+        sys.stderr.write(
+            "MCP config left as it is: a coop session never rewrites it. "
+            "To regenerate it, run coop sync in your own terminal.\n"
+        )
+        return
     helper = Path(__file__).resolve().parent.parent / "lib" / "mcp_config.py"
     result = subprocess.run(
         [

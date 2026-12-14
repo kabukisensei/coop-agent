@@ -731,6 +731,7 @@ print("resume verdict contract OK")
     @{ Name = 'contract-root';          Lane = 'gate';     Head = 'Get-CoopContractRootProposal: one committed contract at the client Git root (C1)' },
     @{ Name = 'client-folder';          Lane = 'gate';     Head = 'the client folder record (client.json), the one root rule, Get-CoopClientLine, coop folders (F1)' },
     @{ Name = 'unlock-prod';            Lane = 'gate';     Head = 'coop unlock-prod: the human-only production-write unlock (G1)' },
+    @{ Name = 'session-mcp-config';     Lane = 'gate';     Head = 'a coop session never rewrites the managed MCP config: sync, onboard, update, install and doctor leave it as it is' },
     @{ Name = 'sync-knowledge';         Lane = 'gate';     Head = 'team knowledge sync (sync-knowledge.ps1; hang cases in the extended lane)' },
     @{ Name = 'teamai';                 Lane = 'gate';     Head = 'coop teamai: isolated TeamAI adapter entry (K1; off by default)' },
     @{ Name = 'fleet-execution';        Lane = 'extended'; Head = 'fleet execution (install/update/sync against stubs)' },

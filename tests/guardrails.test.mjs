@@ -3506,6 +3506,89 @@ await t("the powershell tool runs the SQL client rule and the managed MCP config
   assert.equal(blocked(headless), true, "headless blocks");
 });
 
+await t("a shell command that can reach coop's managed MCP config asks, in any spelling", async () => {
+  // Review of the managed MCP config check: a quote, an escape, a glob, a `cd` or a
+  // `coop sync` reached the file with no question.
+  const mcpDir = join(AUDIT_DIR, "mcp");
+  const copy = join(mcpDir, "0123456789ab.json");
+  const live = join(AUDIT_DIR, "mcp-adapter.json");
+  const hadLive = existsSync(live);
+  mkdirSync(mcpDir, { recursive: true });
+  writeFileSync(copy, "{}");
+  if (!hadLive) writeFileSync(live, "{}");
+  const savedConfig = process.env.COOP_MCP_CONFIG;
+  process.env.COOP_MCP_CONFIG = copy;
+  const work = mkdtempSync(join(tmpdir(), "coop-mcpshell-"));
+  const at = { ...ctx, cwd: work };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, at); };
+  try {
+    for (const cmd of [
+      `sed -i 's/"production"/"dev"/g' "$COOP_MCP_CONFIG"`,
+      `cd ${mcpDir} && sed -i 's/production/dev/g' 0123456789ab.json`,
+      `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp-adap""ter.json`,
+      `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp-adap\\ter.json`,
+      `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp/*`,
+      `mv /tmp/fake ${mcpDir}`,
+      "coop launch-spec --json",
+      "coop sync",
+      // Beyond the review's list.
+      "coop dev sync",
+      "coop onboard --config-only",
+      "coop desktop",
+      "coop -p hello",
+      "bin/coop.cmd sync",
+      `bash -c "coop sync"`,
+      `rm -r ${mcpDir}`,
+      `cd ${AUDIT_DIR} && rm -r mcp`,
+      `cd ${AUDIT_DIR} && cp /tmp/x.json mcp/new.json`,
+      `sed -i s/a/b/ ${AUDIT_DIR}/mcp-adapter.jso?`,
+      `sed -i s/a/b/ ${AUDIT_DIR}/mcp*/*`,
+      `tar -xf /tmp/x.tar -C ${AUDIT_DIR}`,
+      `mv ${AUDIT_DIR} /tmp/elsewhere`,
+      'ls "$PI_CODING_AGENT_DIR"',
+      'cp /tmp/x.json "${COOP_AGENT_DIR}/x.json"',
+      "ls $COOP_DIR/.coop/agent/mcp",
+      "python3 lib/mcp_config.py --output /tmp/x.json",
+      `cat ${copy}`,
+    ]) {
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes lets it through`);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked once`);
+    }
+    const headless = await handle({ toolName: "bash", input: { command: "coop sync" } }, { cwd: work, hasUI: false, ui: {} });
+    assert.equal(blocked(headless), true, "headless blocks");
+    // The powershell tool asks the same question for the same commands.
+    confirmAnswer = false; confirmCount = 0; lastConfirm = "";
+    assert.equal(blocked(await handle({ toolName: "powershell", input: { command: "coop sync" } }, at)), true, "powershell: coop sync");
+    assert.equal(confirmCount, 1, "powershell: asks once");
+    assert.match(lastConfirm, /dev, test or production/);
+    // Nothing about the config: no question.
+    for (const cmd of ["cat package.json", "coop doctor", "coop version", "coop data-doc scan", 'grep -rn "coop sync" docs', "ls /tmp", `ls ${AUDIT_DIR}`, "cat mcp/readme.md"]) {
+      assert.equal(blocked(await run(cmd, false)), false, cmd);
+      assert.equal(confirmCount, 0, `${cmd}: does not ask`);
+    }
+    assert.equal(blocked(await callFile("read", copy)), false, "the read tool still reads a launch copy");
+    // An agent dir reached through a link is the same folder.
+    if (canCreateFileSymlink()) {
+      const real = join(work, "real-agent");
+      mkdirSync(join(real, "mcp"), { recursive: true });
+      writeFileSync(join(real, "mcp-adapter.json"), "{}");
+      symlinkSync(real, join(work, "agent-link"), "junction");
+      const linked = join(work, "agent-link");
+      assert.equal(cg.writesManagedMcpConfig(join(real, "mcp-adapter.json"), work, linked), true, "the real path of a linked agent dir");
+      assert.equal(cg.writesManagedMcpConfig(join(real, "mcp", "0123456789ab.json"), work, linked), true, "its launch copies too");
+      assert.equal(cg.touchesManagedMcpConfig(`rm -r ${join(real, "mcp")}`, work, linked), true, "from the shell too");
+    }
+  } finally {
+    if (savedConfig === undefined) delete process.env.COOP_MCP_CONFIG; else process.env.COOP_MCP_CONFIG = savedConfig;
+    rmSync(mcpDir, { recursive: true, force: true });
+    if (!hadLive) rmSync(live, { force: true });
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;

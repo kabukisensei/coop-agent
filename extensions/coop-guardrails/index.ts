@@ -4361,8 +4361,9 @@ export function writesProdUnlock(p: string, cwd: string): boolean {
  *  rewrote one could relabel production as dev and skip the production gate. */
 function isManagedMcpConfigPath(p: string, agentDir: string, platform: string = process.platform): boolean {
   const norm = (s: string) => { const r = resolve(s); return platform === "win32" ? r.toLowerCase() : r; };
-  if (norm(p) === norm(join(agentDir, "mcp-adapter.json"))) return true;
-  return /\.json$/i.test(p) && norm(dirname(p)) === norm(join(agentDir, "mcp"));
+  // The agent dir as named and with its links followed: a linked agent dir is the same folder.
+  return [...new Set([agentDir, nearestRealPath(agentDir)])].some((dir) =>
+    norm(p) === norm(join(dir, "mcp-adapter.json")) || (/\.json$/i.test(p) && norm(dirname(p)) === norm(join(dir, "mcp"))));
 }
 
 /** True when a write to `p` would land on a managed MCP config: by its path, any
@@ -4385,15 +4386,88 @@ export function writesManagedMcpConfig(p: string, cwd: string, agentDir: string 
   return false;
 }
 
-/** A shell command that names a managed MCP config, by file name or by a path
- *  (or link) that resolves to one. Reading it is fine with the read tool; from
- *  the shell the command could just as well rewrite it, so it asks. */
+/** What names the managed MCP config in any shell text: the shared file, a launch
+ *  copy (`<12 hex>.json`), the variables that say where the agent dir and the
+ *  launch copy are, a COOP_DIR-based agent path, and the generator itself. */
+const MANAGED_MCP_NAMED = /mcp-adapter\.json|(?<![0-9A-Za-z_-])[0-9a-f]{12}\.json|COOP_MCP_CONFIG|PI_CODING_AGENT_DIR|COOP_AGENT_DIR|COOP_DIR[^\s;|&]*agent|mcp_config\.py/i;
+/** coop commands that write the config again from `.coop/project.yml`, which a session can edit. */
+const COOP_WRITES_MCP_CONFIG = /(?<![A-Za-z0-9_.-])coop(?:\.(?:cmd|ps1|exe|bat))?\s+(?:(?:dev\s+)?(?:sync|launch-spec)|onboard|desktop)(?![A-Za-z0-9_-])/i;
+/** coop subcommands that are no launch and leave the config as it is (bin/coop.ps1). */
+const COOP_KEEPS_MCP_CONFIG = new Set(["--no-launch", "doctor", "update", "install", "web", "profile", "teamai", "context-budget", "unlock-prod", "init", "project", "folders", "startup", "cleanup", "settings", "new-skill", "new-prompt", "release", "data-doc", "catalog", "schema", "support", "feedback", "fabric", "fab", "add", "remove", "uninstall", "list", "config", "pi", "version", "--version", "-V", "help", "--help", "-h"]);
+
+/** A shell command that can reach a managed MCP config. Fail closed: it names
+ *  the file, a launch copy, the agent dir's variables or the generator in any
+ *  spelling (quotes and backslash escapes dropped first); a word resolves to the
+ *  file, the agent's `mcp` folder or anything in it (after a literal `cd`, along
+ *  links, or as a glob that can match them); a command that does more than read
+ *  names the agent folder itself; or it runs coop in a way that writes the
+ *  config again (`coop sync`, `coop launch-spec`, `coop onboard`, `coop desktop`,
+ *  a nested launch). Reading it is fine with the read tool; from the shell the
+ *  command could just as well rewrite it, so it asks. */
 export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: string = coopAgentDir()): boolean {
-  if (/mcp-adapter\.json/i.test(cmd) || /(^|[\/\\])mcp[\/\\][0-9a-f]{12}\.json/i.test(cmd)) return true;
-  for (let t of tokenizeArgs(cmd)) {
-    t = t.replace(/^\d*[<>&]+/, "");
-    if (!t || !(/[\/\\]/.test(t) || /\.json$/i.test(t))) continue;
-    if (writesManagedMcpConfig(t, cwd, agentDir)) return true;
+  const unquoted = (cmd || "").replace(/\\\r?\n/g, "").replace(/['"`^]/g, "");
+  const texts = [cmd || "", unquoted, unquoted.replace(/\\/g, "")];
+  if (texts.some((text) => MANAGED_MCP_NAMED.test(text))) return true;
+  if (!commandOnlyReads(cmd) && texts.some((text) => COOP_WRITES_MCP_CONFIG.test(text))) return true;
+  const win = process.platform === "win32";
+  const key = (p: string) => { const k = p.replace(/\\/g, "/").replace(/\/+$/, ""); return win ? k.toLowerCase() : k; };
+  const agents = [...new Set([key(resolve(agentDir)), key(nearestRealPath(agentDir))])];
+  const profile = key(nearestRealPath(coopProfileDir()));
+  const inMcp = (k: string) => agents.some((a) => k === `${a}/mcp` || k.startsWith(`${a}/mcp/`) || k === `${a}/mcp-adapter.json`);
+  // The agent folder, or a folder above it inside the profile folder (~/.coop).
+  const holdsMcp = (k: string) => agents.some((a) => k === a || (a.startsWith(`${k}/`) && (k === profile || k.startsWith(`${profile}/`))));
+  const home = coopHomeDir();
+  const expand = (t: string) => t.replace(/^~(?=$|[\\/])/, home).replace(/\$\{(?:HOME|USERPROFILE)\}|\$env:(?:HOME|USERPROFILE)\b|%(?:HOME|USERPROFILE)%|\$(?:HOME|USERPROFILE)\b/gi, home);
+  // Could one glob part match this name? `*` skips a dot name, as in bash.
+  const globCould = (part: string, name: string) => {
+    if (part.includes("{")) return true;
+    if (name.startsWith(".") && !part.startsWith(".")) return false;
+    const rx = part.replace(/[.+^$()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".").replace(/\[!/g, "[^");
+    try { return new RegExp(`^${rx}$`, win ? "i" : "").test(name); } catch { return true; }
+  };
+  let dir = nearestRealPath(resolve(cwd || "."));
+  for (const { segment } of splitShellSegments(cmd || "")) {
+    const word = resolveCommandWord(segment);
+    const toks = shellWords(segment.trim()).map((w) => w.word.replace(/^[({]+/, ""));
+    // coop at the command position: a launch (no subcommand, or words for Pi) writes the config.
+    if (word && !word.unparsable) {
+      const run = shellWords(segment.slice(word.charOffset)).map((w) => w.word);
+      if (cliName(run[0] || "") === "coop" && (!COOP_KEEPS_MCP_CONFIG.has(run[1] || "") && run[1] !== "dev")) return true;
+    }
+    const first = programName(toks[0] || "");
+    const moves = first === "cd" || first === "pushd";
+    const reads = moves || segmentOnlyReads(segment);
+    for (const [at, tok] of toks.entries()) {
+      const bare = tok.replace(/^\d*[<>&|]+/, "");
+      for (const raw of new Set([bare, bare.replace(/\\(.)/g, "$1"), bare.slice(bare.indexOf("=") + 1)])) {
+        const v = expand(raw);
+        if (!v || /[$`]/.test(v)) continue;
+        const wild = v.search(/[*?[{]/);
+        if (wild >= 0) {
+          const cut = Math.max(v.lastIndexOf("/", wild), v.lastIndexOf("\\", wild));
+          const part = v.slice(cut + 1).split(/[\\/]/)[0];
+          let head: string;
+          try { head = key(nearestRealPath(resolveDir(cut >= 0 ? v.slice(0, cut + 1) : ".", dir))); } catch { continue; }
+          if (inMcp(head)) return true;
+          for (const a of agents) {
+            if (head === a && (globCould(part, "mcp") || globCould(part, "mcp-adapter.json"))) return true;
+            if (a.startsWith(`${head}/`) && globCould(part, a.slice(head.length + 1).split("/")[0])) return true;
+          }
+          continue;
+        }
+        let full: string;
+        try { full = resolveDir(v, dir); } catch { continue; }
+        const named = (k: string) => inMcp(k) || (!reads && at > 0 && holdsMcp(k));
+        if (named(key(full))) return true;
+        if (!(/[\/\\]/.test(v) || /\.json$/i.test(v))) continue;
+        try { if (named(key(nearestRealPath(full)))) return true; } catch { /* not a path */ }
+        if (writesManagedMcpConfig(v, dir, agentDir)) return true;
+      }
+    }
+    if (moves && toks[1] && !toks[1].startsWith("-")) {
+      const to = expand(toks[1]);
+      if (!/[$`]/.test(to)) { try { dir = nearestRealPath(resolveDir(to, dir)); } catch { /* keep the folder */ } }
+    }
   }
   return false;
 }
