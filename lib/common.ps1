@@ -5373,9 +5373,13 @@ function Invoke-CoopPipxBootstrap {
   return (Coop-UnitResult $false "pipx was installed but does not answer (`"$py`" -m pipx --version) — see https://pipx.pypa.io")
 }
 # Run pipx quietly; the exit code (1 when no pipx answers). A failure's reason
-# (pipx's or pip's ERROR line, else its last line) is kept in
+# (pipx's or pip's ERROR line, else the first line that explains a failure, else
+# the last line) is kept in
 # $script:CoopPipxLastFailure for the unit's message: "could not install X" alone
-# sent the dev VM (2026-10-20) looking for the cause by hand. The whole output
+# sent the dev VM (2026-10-20) looking for the cause by hand. pipx's last line is
+# often not the reason: its refusal to install over an older environment ends
+# with the informational "Installing to existing venv '<tool>'", which is all
+# the tools follow showed (the dev VM, 2026-12). The whole output
 # of a failed call stays in $script:CoopPipxLastOutput ('' after a call that
 # worked) for the one caller that has to tell one refusal from another
 # (Test-CoopPipxRefusedForce).
@@ -5384,7 +5388,18 @@ $script:CoopPipxLastOutput = ''
 function Coop-PipxFailureTail([string]$Out) {
   $reason = Coop-PipErrorTail $Out
   if (-not $reason) {
-    foreach ($line in ($Out -split "`r?`n")) { if ($line.Trim()) { $reason = $line.Trim() } }
+    $last = ''
+    foreach ($line in ($Out -split "`r?`n")) {
+      $text = $line.Trim()
+      if (-not $text) { continue }
+      $last = $text
+      # Not the two trailer lines Windows PowerShell 5.1 adds when it wraps a
+      # native command's first stderr line in an error record ("+ CategoryInfo",
+      # "+ FullyQualifiedErrorId : NativeCommandError"): they say "Error" about
+      # every such line, whatever pipx wrote.
+      if (-not $reason -and $text -notmatch '^\+ (CategoryInfo|FullyQualifiedErrorId)\b' -and $text -match '(?i)error|failed|cannot|could not|no matching|requires|refus|this record|not found|denied') { $reason = $text }
+    }
+    if (-not $reason) { $reason = $last }
     if ($reason.Length -gt 160) { $reason = $reason.Substring(0, 157) + '...' }
   }
   return $reason
