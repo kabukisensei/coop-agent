@@ -5375,8 +5375,12 @@ function Invoke-CoopPipxBootstrap {
 # Run pipx quietly; the exit code (1 when no pipx answers). A failure's reason
 # (pipx's or pip's ERROR line, else its last line) is kept in
 # $script:CoopPipxLastFailure for the unit's message: "could not install X" alone
-# sent the dev VM (2026-10-20) looking for the cause by hand.
+# sent the dev VM (2026-10-20) looking for the cause by hand. The whole output
+# of a failed call stays in $script:CoopPipxLastOutput ('' after a call that
+# worked) for the one caller that has to tell one refusal from another
+# (Test-CoopPipxRefusedForce).
 $script:CoopPipxLastFailure = ''
+$script:CoopPipxLastOutput = ''
 function Coop-PipxFailureTail([string]$Out) {
   $reason = Coop-PipErrorTail $Out
   if (-not $reason) {
@@ -5387,7 +5391,7 @@ function Coop-PipxFailureTail([string]$Out) {
 }
 function Invoke-CoopPipx([string[]]$PipxArgs) {
   $inv = @(Get-CoopPipxInvocation)
-  if ($inv.Count -eq 0) { $script:CoopPipxLastFailure = 'no pipx answers'; return 1 }
+  if ($inv.Count -eq 0) { $script:CoopPipxLastFailure = 'no pipx answers'; $script:CoopPipxLastOutput = ''; return 1 }
   $exe = $inv[0]
   $rest = @($inv | Select-Object -Skip 1) + @($PipxArgs)
   $wheelEnv = Use-CoopBundledWheels $PipxArgs
@@ -5395,7 +5399,19 @@ function Invoke-CoopPipx([string[]]$PipxArgs) {
   try { $out = [string](& $exe @rest 2>&1 | Out-String); $rc = $LASTEXITCODE }
   finally { Restore-CoopBundledWheels $wheelEnv }
   $script:CoopPipxLastFailure = if ($rc -ne 0) { Coop-PipxFailureTail $out } else { '' }
+  $script:CoopPipxLastOutput = if ($rc -ne 0) { $out } else { '' }
   return $rc
+}
+# Did the last Invoke-CoopPipx fail because pipx will not install over the
+# environment that is there? pipx 1.19 refuses `install --force` over an
+# environment an older pipx made: its record (pipx_metadata.json) has no
+# preinstall history ("<tool>: this record has no preinstall history. Set
+# preinstall_packages ..."), exit 1, nothing changed. The window package's 0.47.0
+# brought that pipx, and every tool an earlier coop had installed stayed behind
+# (the dev VM, 2026-12). The whole output is read, not the one line kept for the
+# message: pipx wraps its text, so the word can sit on any line.
+function Test-CoopPipxRefusedForce {
+  return ([string]$script:CoopPipxLastOutput -match '(?i)preinstall')
 }
 # ": <reason>" for a unit message after a failed Invoke-CoopPipx, '' when none.
 function Get-CoopPipxFailureSuffix {
@@ -5500,7 +5516,11 @@ function Get-CoopSourcedWheel($Source, [string]$Pin) {
 # ($Python, the Fabric CLI), so an unsupported venv is repaired. A tool whose
 # environment was built on another interpreter than coop's (#430) is removed and
 # installed again on coop's Python before any of that (version alone proves
-# nothing). Postcondition: outside --edge the installed version must equal the
+# nothing). When pipx refuses the `install --force` over an environment an older
+# pipx made (Test-CoopPipxRefusedForce), the tool is removed and installed fresh
+# instead, its replacement proven first (Invoke-PipxFreshInstall below); every
+# other failed install leaves the tool as it is and reports pipx's reason.
+# Postcondition: outside --edge the installed version must equal the
 # pin afterwards, so an old launcher left on PATH never reads as a converged tool.
 # Libraries a tool needs inside its own pipx environment beyond what it declares:
 # coop-data-doc reads a live dev database (`snapshot`, /setup-docs) with pyodbc,
@@ -5593,6 +5613,38 @@ function Invoke-CoopPipxConvergeTool {
     $a += $spec
     return $a
   }
+  # The way round pipx's refusal (Test-CoopPipxRefusedForce): a plain install
+  # into no environment works where `install --force` over the old one does
+  # not. The same safe order as the wrong-Python move below (#441), its steps
+  # repeated here because that branch's calls and messages name coop's Python:
+  # a probe install under a suffix (its own environment, nothing of the real one
+  # touched) proves the spec can be had right now, the probe goes, then the tool
+  # is removed and installed fresh. When that last install fails the version
+  # the tool had is installed again, and the message says whether the tool
+  # still runs. '' when the tool is installed, else what to add to the unit's
+  # failure message.
+  function Invoke-PipxFreshInstall {
+    $fresh = @(New-PipxInstallArgs $false)
+    $probe = "${Package}_coopnext"
+    $null = Invoke-CoopPipx @('uninstall', $probe)   # a probe a cut-short run left behind; absent is fine
+    $probeRc = Invoke-CoopPipx (@('install', '--suffix', '_coopnext') + @($fresh | Select-Object -Skip 1))
+    $suffix = Get-CoopPipxFailureSuffix
+    $null = Invoke-CoopPipx @('uninstall', $probe)
+    if ($probeRc -ne 0) { return "a fresh install could not be prepared either, so $Package stays as it is$suffix" }
+    if ((Invoke-CoopPipx @('uninstall', $Package)) -ne 0) { return "$Package could not be removed to install it fresh$(Get-CoopPipxFailureSuffix)" }
+    if ((Invoke-CoopPipx $fresh) -eq 0) { return '' }
+    # The probe passed moments ago, so this is rare; put back the version the
+    # tool had rather than leave none.
+    $suffix = Get-CoopPipxFailureSuffix
+    $restored = $false
+    if ($installed) {
+      $back = @($fresh)
+      $back[$back.Count - 1] = "${Package}==${installed}"
+      $restored = ((Invoke-CoopPipx $back) -eq 0)
+    }
+    $tail = if ($restored) { "; $Package $installed was installed again, so it still runs (coop update tries again)" } else { "; $Package is not installed now (coop update installs it again)" }
+    return "the fresh install failed$suffix$tail"
+  }
   $outcome = ''
   if ($wrongPython) {
     # `pipx install --force` keeps the environment's interpreter (the dev VM,
@@ -5630,7 +5682,12 @@ function Invoke-CoopPipxConvergeTool {
     $now = Get-CoopPipxToolVersion $Package
     $outcome = "$Package $(if ($now) { $now } elseif ($installed) { $installed } else { $spec }) reinstalled on coop's Python $expectedPython (it was on $was)"
   } elseif ($Force) {
-    if ((Invoke-CoopPipx (New-PipxInstallArgs $true)) -ne 0) { return (Coop-UnitResult $false "failed to reinstall $Package ($spec)$(Get-CoopPipxFailureSuffix)") }
+    if ((Invoke-CoopPipx (New-PipxInstallArgs $true)) -ne 0) {
+      $failed = "failed to reinstall $Package ($spec)$(Get-CoopPipxFailureSuffix)"
+      if (-not (Test-CoopPipxRefusedForce)) { return (Coop-UnitResult $false $failed) }
+      $why = Invoke-PipxFreshInstall
+      if ($why) { return (Coop-UnitResult $false "$failed; $why") }
+    }
     $outcome = "$Package reinstalled ($spec)"
   } elseif ($installed) {
     if ($Edge) {
@@ -5644,8 +5701,10 @@ function Invoke-CoopPipxConvergeTool {
     if (-not $Pin) { return (Coop-UnitResult $true "$Package present ($installed) — no manifest pin") }
     if ($installed -eq $Pin -and -not $FetchPython) { return (Coop-UnitResult $true "$Package $installed matches manifest") }
     if ((Invoke-CoopPipx (New-PipxInstallArgs $true)) -ne 0) {
-      if ($installed -eq $Pin) { return (Coop-UnitResult $false "failed to rebuild $Package with standalone Python $Python$(Get-CoopPipxFailureSuffix)") }
-      return (Coop-UnitResult $false "failed to converge $Package to $Pin$(Get-CoopPipxFailureSuffix)")
+      $failed = if ($installed -eq $Pin) { "failed to rebuild $Package with standalone Python $Python$(Get-CoopPipxFailureSuffix)" } else { "failed to converge $Package to $Pin$(Get-CoopPipxFailureSuffix)" }
+      if (-not (Test-CoopPipxRefusedForce)) { return (Coop-UnitResult $false $failed) }
+      $why = Invoke-PipxFreshInstall
+      if ($why) { return (Coop-UnitResult $false "$failed; $why") }
     }
     $outcome = if ($installed -eq $Pin) { "$Package $Pin rebuilt with Python $Python" } else { "$Package converged $installed -> $Pin" }
   } else {
