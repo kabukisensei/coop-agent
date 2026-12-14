@@ -18,10 +18,17 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   "dev" and skip the production gate. The edit and write tools are now
   blocked from writing those files, through links and hard links too, with no
   approval path. A shell or PowerShell command that can reach one asks first
-  and is blocked headless: it names the file, a launch copy, the agent folder's
-  `mcp` folder or the variables that say where they are (in any quoting, as a
-  glob, or after a `cd` into the folder), or it runs `coop sync`,
-  `coop launch-spec`, `coop onboard`, `coop desktop` or a nested coop launch.
+  and is blocked headless. It names the file, a launch copy, the agent folder's
+  `mcp` folder or the variables that say where they are: in any quoting, after
+  a `cd` into the folder, inside the string a nested shell or a script runs, or
+  as a glob or brace that the shell expands and that is deep enough to reach
+  them. Or it runs something that writes the file again: `coop sync`,
+  `coop onboard`, `coop desktop`, `coop launch-spec` or a coop launch (`coop`,
+  `coop -p …`, and `coop dev` in front of any of these) wherever it sits in the
+  line, or `sync.ps1`, `onboard.py` and coop's update, install and doctor
+  scripts run directly. Ordinary searches and listings (`grep '/*' src/`,
+  `ls /*`, `git show HEAD@{1}`), `coop doctor`, `coop version` and reading
+  those scripts run with no question.
   Reading the file with the read tool is unchanged. `coop sync` and
   `coop onboard` still write it from your own terminal; run from a coop
   session they do the rest of their work and leave the MCP config as it is,
@@ -43,10 +50,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   flags, its SQL (`-Q` text or one `-i` file) and its action. One simple call
   that coop reads in full and finds a read runs as before. A write asks every
   time, and so does SQL coop cannot read: a client run inside a pipeline, a
-  substitution or a nested shell, behind a redirect or `sudo`, or with flags
-  coop does not parse (`-q`, `-c`, a second file after `-i`). A write, or SQL
-  coop cannot read, that names production needs a production permit, from the
-  PowerShell tool too. See "SQL from the shell" in
+  substitution or a nested shell (with its name quoted or escaped as well, as
+  in `bash -c 's\qlcmd …'`), behind a redirect or `sudo`, or with flags coop
+  does not parse (`-q`, `-c`, a second file after `-i`). A write, or SQL coop
+  cannot read, that names production needs a production permit, from the
+  PowerShell tool too, where a doubled quote inside a string is read as
+  PowerShell reads it. See "SQL from the shell" in
   `docs/guardrails-reference.md`.
 - **A repointed live source is read again at the next refresh.** After a live
   source in `coop-data-doc.yml` is pointed at another server or database, the
