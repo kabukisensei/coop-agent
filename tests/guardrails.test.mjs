@@ -3932,6 +3932,17 @@ await t("the managed MCP config check reads a glob or a brace only where the she
     assert.equal(reach("rm -r ~/.coop/agent/{extensions,sessions}"), false, "a brace that names other folders");
     assert.equal(reach("rm -r ~/.coop/agent/{mcp,sessions}"), true, "a brace that names mcp");
     assert.equal(reach("rm -r ~/.coop/agent/{a..z}cp"), true, "a range is read as any name");
+    // PowerShell: the command expands a wildcard itself, quoted or not, and * matches a dot folder.
+    const ps = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd, agent, true);
+    assert.equal(ps("Remove-Item '~/.coop/agent/mc*' -Recurse"), true, "a quoted wildcard is still a wildcard");
+    assert.equal(ps('Set-Content -Path "~\\.coop\\agent\\mcp-adapter.jso?" -Value x'), true, "and so is a quoted ?");
+    assert.equal(ps("Remove-Item ~\\*\\agent\\mcp -Recurse"), true, "* matches .coop");
+    assert.equal(reach("rm -r ~/*/agent/mcp"), false, "in bash * does not match .coop");
+    assert.equal(ps("Select-String '/*' src"), false, "a wildcard one part deep reaches nothing");
+    assert.equal(ps("Get-ChildItem *.md", home), false, "nor does a search of the home folder");
+    assert.equal(blocked(await runIn(work)("Remove-Item '~/.coop/agent/mc*' -Recurse", false, "powershell")), true, "the powershell tool asks");
+    assert.equal(confirmCount, 1, "once");
+    assert.match(lastConfirm, /dev, test or production/);
   });
 });
 
@@ -3994,6 +4005,16 @@ await t("a coop launch, the scripts behind coop sync and a cd into the agent fol
       'bash -c "pwsh scripts/sync.ps1"',
       "cat scripts/onboard.py | python3 -",
       "cp scripts/onboard.py /tmp/x.py",
+      "cat scripts/sync.ps1 > /tmp/copy.ps1",
+      // coop's scripts that run sync.ps1 themselves, and the functions that write the config.
+      "pwsh -NoProfile -File scripts/update.ps1",
+      "pwsh scripts/doctor.ps1 --fix",
+      "pwsh -File ../coop-agent/scripts/install.ps1",
+      'pwsh -c ". lib/common.ps1; Update-CoopManagedMcpConfig -OutputPath out.json"',
+      `python3 -c "import sys; sys.path.insert(0, 'scripts'); import onboard; onboard.refresh_mcp()"`,
+      // A NAME=value before coop changes which coop runs, or where.
+      "PATH=/tmp/bin:$PATH coop doctor",
+      "COOP_DIR=/tmp/other coop update",
       // A word that is a command line itself, and text something may run.
       'bash -c "sudo coop sync"',
       'bash -c "coop doctor; coop"',
@@ -4052,8 +4073,10 @@ await t("a coop launch, the scripts behind coop sync and a cd into the agent fol
       "coop version && coop doctor",
       "cd /tmp && coop doctor",
       "coop doctor > doctor.txt 2>&1",
-      "FOO=1 coop doctor",
       "./bin/coop.cmd doctor --json",
+      "grep -n Update-CoopManagedMcpConfig lib/common.ps1",
+      "git diff -- scripts/update.ps1 scripts/doctor.ps1",
+      "pwsh ./install.ps1",
       "coop data-doc scan",
       // Reading the scripts and the launcher, and prose that names them.
       "cat scripts/onboard.py",

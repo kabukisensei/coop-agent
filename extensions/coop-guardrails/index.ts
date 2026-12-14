@@ -4508,9 +4508,12 @@ const MANAGED_MCP_NAMED = /mcp-adapter\.json|(?<![0-9A-Za-z_-])[0-9a-f]{12}\.jso
  *  it, with or without its Windows suffix. Not a folder on the way somewhere
  *  (`coop/src`), another file (`coop.md`) or a longer name (`.coop`, `coop-agent`). */
 const COOP_PROGRAM = /(?<![A-Za-z0-9_.-])coop(?:\.(?:cmd|ps1|exe|bat))?(?![A-Za-z0-9_.:\\/-])/i;
-/** The two scripts that write the config when run directly: `coop sync` and
- *  `coop onboard` run them, and only the launcher keeps a session from rewriting it. */
-const MCP_CONFIG_SCRIPT = /(?<![A-Za-z0-9_-])(?:sync\.ps1|onboard\.py)(?![A-Za-z0-9_-])/i;
+/** What writes the config when run directly, past the launcher that keeps a
+ *  session from rewriting it: the two scripts behind `coop sync` and `coop
+ *  onboard`, coop's own scripts that run the first of them (`scripts/update.ps1`,
+ *  `scripts/install.ps1`, `scripts/doctor.ps1`), and the two functions that do
+ *  the writing. */
+const MCP_CONFIG_SCRIPT = /(?<![A-Za-z0-9_-])(?:sync\.ps1|onboard\.py|scripts[\\/]+(?:update|install|doctor)\.ps1|Update-CoopManagedMcpConfig|refresh_mcp)(?![A-Za-z0-9_-])/i;
 /** coop subcommands that are no launch and leave the config as it is (the
  *  dispatch table at the end of bin/coop.ps1). Every other first word, and no
  *  word at all, starts Pi, and a launch writes the config again from
@@ -4520,10 +4523,12 @@ const COOP_KEEPS_MCP_CONFIG = new Set(["--no-launch", "doctor", "update", "insta
 
 /** Is this simple command coop itself with a subcommand that leaves the config
  *  as it is? `coop dev <x>` is `<x>`, as bin/coop.ps1 unwraps it (`coop dev` alone
- *  prints the maintainer commands). A subcommand the shell still expands is not read. */
+ *  prints the maintainer commands). A subcommand the shell still expands is not
+ *  read, and neither is a call with a `NAME=value` before it (PATH, COOP_DIR …
+ *  change which coop runs, or where). */
 function coopCallKeepsMcpConfig(c: SimpleShellCommand): boolean {
   const head = c.words[0];
-  if (!head || head.dynamic || cliName(head.text) !== "coop") return false;
+  if (!head || head.dynamic || c.assigns.length || cliName(head.text) !== "coop") return false;
   let args = c.words.slice(1);
   if (args[0] && !args[0].dynamic && args[0].text === "dev") {
     if (!args[1] || (!args[1].dynamic && ["help", "--help", "-h"].includes(args[1].text))) return true;
@@ -4539,10 +4544,11 @@ function coopCallKeepsMcpConfig(c: SimpleShellCommand): boolean {
  *  wherever it sits (after `if` or `time`, behind a redirect, in `$(…)`, in the
  *  string `bash -c`, `eval` or `ssh` runs). A line that holds it runs unasked only
  *  when the strict reader reads the line in full and every command that names it
- *  is one of these: a command that only reads or only writes text to a file,
- *  holds the name as a plain argument and pipes into nothing that could run it
- *  (`cat scripts/onboard.py`, `grep -rn "coop sync" docs`, `ps aux | grep coop`,
- *  `echo "coop notes" >> notes.md`); a `gh pr` or `gh issue` command
+ *  is one of these: a command that only reads, holds the name as a plain
+ *  argument and pipes into nothing that could run it (`cat scripts/onboard.py`,
+ *  `grep -rn "coop sync" docs`, `ps aux | grep coop`), for the word coop also one
+ *  that only writes text to a file (`echo "coop notes" >> notes.md`); a `gh pr`
+ *  or `gh issue` command
  *  (its title and body go to GitHub); a `cd`; or, for coop, the launcher itself
  *  at the command position with a subcommand that keeps the config (`coop
  *  doctor`, `coop dev version`), also inside a word that is a command line
@@ -4564,7 +4570,7 @@ function runsMcpConfigWriter(cmd: string, powershell: boolean): boolean {
         held = true;
         // What feeds a reading command cannot run that command's own arguments
         // (`ps aux | grep coop`); what its output goes on to could (`echo coop | sh`).
-        if (shellNameIsProse(c, pipelineAt(commands, i, true), names, true)) continue;
+        if (shellNameIsProse(c, pipelineAt(commands, i, true), names, name === COOP_PROGRAM)) continue;
         const head = c.words[0];
         const program = head && !head.dynamic && !c.assigns.length ? programName(head.text) : "";
         if (program === "gh" && /^(?:pr|issue)$/.test(c.words.slice(1).find((w) => !w.text.startsWith("-"))?.text || "")) continue;
@@ -4588,7 +4594,6 @@ function runsMcpConfigWriter(cmd: string, powershell: boolean): boolean {
 /** Stand-ins for the characters of a shell word that the shell takes as they
  *  stand (see shellWordLiterals). */
 const SHELL_LITERAL_CHARS = "*?[]{},";
-const shellLiteral = (ch: string) => (SHELL_LITERAL_CHARS.includes(ch) ? String.fromCharCode(0xe000 + SHELL_LITERAL_CHARS.indexOf(ch)) : ch);
 const withoutShellLiterals = (text: string) => text.replace(/[\uE000-\uE006]/g, (c) => SHELL_LITERAL_CHARS[c.charCodeAt(0) - 0xe000]);
 
 /** One shell word (as shellWords splits it) with its quotes removed, where each
@@ -4597,9 +4602,12 @@ const withoutShellLiterals = (text: string) => text.replace(/[\uE000-\uE006]/g, 
  *  backslash, which is dropped. Without `escapes` a backslash is a plain
  *  character, as in a Windows path. A `${NAME}` is kept as written. So only a
  *  character the shell expands still reads as a glob or a brace
- *  (firstShellExpansion); withoutShellLiterals gives the plain text back. */
-function shellWordLiterals(raw: string, escapes: boolean): string {
+ *  (firstShellExpansion); withoutShellLiterals gives the plain text back.
+ *  `quotedGlobs` (PowerShell) leaves a quoted `*`, `?`, `[` and `]` as they are:
+ *  there the command expands a wildcard itself, quoted or not. */
+function shellWordLiterals(raw: string, escapes: boolean, quotedGlobs = false): string {
   let out = "", quote = "";
+  const shellLiteral = (ch: string) => (quotedGlobs && "*?[]".includes(ch) ? ch : SHELL_LITERAL_CHARS.includes(ch) ? String.fromCharCode(0xe000 + SHELL_LITERAL_CHARS.indexOf(ch)) : ch);
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
     if (ch === "$" && raw[i + 1] === "{" && quote !== "'") {
@@ -4658,13 +4666,15 @@ function braceAlternatives(pattern: string, budget = { left: 64 }): string[] | n
 }
 
 /** Could one part of a glob (the text between two path separators, read by
- *  shellWordLiterals) match this file or folder name? `*` and `?` skip a dot
- *  name unless the pattern starts with a dot, as in bash. */
-function globPartCouldMatch(part: string, name: string, ignoreCase: boolean): boolean {
+ *  shellWordLiterals) match this file or folder name? In bash `*` and `?` skip a
+ *  dot name unless the pattern starts with a dot; with `dots` (PowerShell) they
+ *  match one. */
+type GlobRules = { ignoreCase: boolean; dots: boolean };
+function globPartCouldMatch(part: string, name: string, rules: GlobRules): boolean {
   const patterns = braceAlternatives(part);
   if (!patterns) return true;
   return patterns.some((pattern) => {
-    if (name.startsWith(".") && !pattern.startsWith(".")) return false;
+    if (!rules.dots && name.startsWith(".") && !pattern.startsWith(".")) return false;
     let rx = "";
     for (let i = 0; i < pattern.length; i++) {
       const ch = pattern[i];
@@ -4674,7 +4684,7 @@ function globPartCouldMatch(part: string, name: string, ignoreCase: boolean): bo
       else if (close > 0) { rx += `[${withoutShellLiterals(pattern.slice(i + 1, close)).replace(/^!/, "^").replace(/[\\\]]/g, "\\$&")}]`; i = close; }
       else rx += withoutShellLiterals(ch).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     }
-    try { return new RegExp(`^${rx}$`, ignoreCase ? "i" : "").test(name); } catch { return true; }
+    try { return new RegExp(`^${rx}$`, rules.ignoreCase ? "i" : "").test(name); } catch { return true; }
   });
 }
 
@@ -4682,19 +4692,19 @@ function globPartCouldMatch(part: string, name: string, ignoreCase: boolean): bo
  *  folder names from that same folder down), or with `below` to anything under
  *  it? A glob stands for paths of exactly as many parts as it has, so `/*`
  *  reaches nothing four folders down; a `**` part stands for no folder or any
- *  number of them, dot names left out. */
-function globCouldReach(parts: string[], target: string[], below: boolean, ignoreCase: boolean): boolean {
+ *  number of them, dot names left out unless `rules.dots`. */
+function globCouldReach(parts: string[], target: string[], below: boolean, rules: GlobRules): boolean {
   const from = (p: number, t: number): boolean => {
     if (t === target.length) return below || p === parts.length;
     if (p === parts.length) return false;
     if (parts[p].includes("**")) {
       for (let skip = t; skip <= target.length; skip++) {
         if (from(p + 1, skip)) return true;
-        if (skip < target.length && target[skip].startsWith(".")) break;
+        if (skip < target.length && target[skip].startsWith(".") && !rules.dots) break;
       }
       return false;
     }
-    return globPartCouldMatch(parts[p], target[t], ignoreCase) && from(p + 1, t + 1);
+    return globPartCouldMatch(parts[p], target[t], rules) && from(p + 1, t + 1);
   };
   return from(0, 0);
 }
@@ -4735,15 +4745,16 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
   // Could a glob below the folder `head` expand to the config, or (for a command
   // that does more than read) to the agent folder or a folder above it inside the
   // profile folder? The same paths a plain word is checked against, below.
+  const globRules: GlobRules = { ignoreCase: win, dots: powershell };
   const globReaches = (head: string, parts: string[], alsoFolders: boolean): boolean => {
     if (inMcp(head)) return true;
     for (const a of agents) {
       if (head !== a && !a.startsWith(`${head}/`)) continue;
       const down = head === a ? [] : a.slice(head.length + 1).split("/");
-      if (globCouldReach(parts, [...down, "mcp"], true, win) || globCouldReach(parts, [...down, "mcp-adapter.json"], false, win)) return true;
+      if (globCouldReach(parts, [...down, "mcp"], true, globRules) || globCouldReach(parts, [...down, "mcp-adapter.json"], false, globRules)) return true;
       if (!alsoFolders) continue;
       for (let n = 1; n <= down.length; n++) {
-        if (holdsMcp(`${head}/${down.slice(0, n).join("/")}`) && globCouldReach(parts, down.slice(0, n), false, win)) return true;
+        if (holdsMcp(`${head}/${down.slice(0, n).join("/")}`) && globCouldReach(parts, down.slice(0, n), false, globRules)) return true;
       }
     }
     return false;
@@ -4766,7 +4777,7 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
         const views = new Set<string>();
         for (const escapes of [false, true]) {
           // Without the `(` and `)` of a subshell glued to it: `(cd x && rm -r mcp)`.
-          const bare = shellWordLiterals(raw, escapes).replace(/^\(+/, "").replace(/^\d*[<>&|]+/, "");
+          const bare = shellWordLiterals(raw, escapes, powershell).replace(/^\(+/, "").replace(/^\d*[<>&|]+/, "");
           for (const whole of [bare, bare.replace(/\)+$/, "")]) views.add(whole).add(whole.slice(whole.indexOf("=") + 1));
         }
         for (const view of views) {
