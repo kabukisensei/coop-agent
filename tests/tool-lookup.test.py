@@ -103,6 +103,20 @@ assert "COOP_FABRIC_MCP_TOKEN" not in seen, "the launch token stays with coop"
 assert seen[ct.TOKEN_ENV] == "sql-token"
 checks += 2
 
+# version() runs the package too, and keeps the launch token from it the same way:
+# the fake tool prints whether the variable reached it.
+with tempfile.TemporaryDirectory() as tmp:
+    if os.name == "nt":
+        fake = Path(tmp) / "fake-tool.cmd"
+        fake.write_text("@echo off\r\nif defined COOP_FABRIC_MCP_TOKEN (echo token-set) else (echo token-unset)\r\n", encoding="utf-8")
+    else:
+        fake = Path(tmp) / "fake-tool"
+        fake.write_text('#!/bin/sh\nif [ -n "${COOP_FABRIC_MCP_TOKEN:-}" ]; then echo token-set; else echo token-unset; fi\n', encoding="utf-8")
+        fake.chmod(fake.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    with mock.patch.dict(os.environ, {"COOP_FABRIC_MCP_TOKEN": "launch-token"}), mock.patch.object(ct, "find_tool", return_value=str(fake)):
+        assert ct.version() == "token-unset", "version() keeps the launch token from the package"
+checks += 1
+
 # The launchers name Windows' own programs by full path.
 cmd = (ROOT / "bin" / "coop.cmd").read_text(encoding="utf-8")
 lines = [line.strip() for line in cmd.splitlines() if line.strip() and not line.strip().lower().startswith("rem")]
