@@ -3143,8 +3143,10 @@ function restoreDiscardsWorktree(args: string[]): boolean {
   return !staged || worktree;
 }
 
+const DROP_TRUNCATE_TEXT = /\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i;
+
 /** Label a destructive bash command, or null. Conservative — only clearly risky ops. */
-function dangerLabel(cmd: string): string | null {
+function dangerLabel(cmd: string, sqlApproved = false): string | null {
   for (const git of parseGitCommands(cmd)) {
     const args = git.args;
     const operands = args.filter((a) => !a.startsWith("-"));
@@ -3204,8 +3206,10 @@ function dangerLabel(cmd: string): string | null {
   // holds a substitution. Every other pipeline is searched, a read included when
   // its output feeds another program (`echo "DROP …" | psql`): a read by `sqlcmd`
   // must not hide a DROP that `psql`, a redirect or a `$(…)` carries on the same line.
-  const dropText = /\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i;
-  if (dropText.test(cmd) && !commandOnlyReads(cmd)) {
+  // A line the sql-shell rule already asked about (it names the DROP/TRUNCATE
+  // text in its question) is not asked about a second time.
+  const dropText = DROP_TRUNCATE_TEXT;
+  if (!sqlApproved && dropText.test(cmd) && !commandOnlyReads(cmd)) {
     const outsideSqlClients = shellPipelines(cmd).filter((pipeline) => !judgedBySqlClientRule(pipeline)).flat().join("\n");
     if (dropText.test(outsideSqlClients)) return "destructive SQL (DROP/TRUNCATE)";
   }
@@ -3239,56 +3243,209 @@ function judgedBySqlClientRule(pipeline: string[]): boolean {
   return clientCalls > 0;
 }
 
-/** Shell words with quotes resolved: `-Q"DELETE FROM t"` is one word, `-Q DELETE`
- *  two. `dynamic` marks a word whose text the shell would still expand (an
- *  unquoted or double-quoted `$` or a backtick), so its SQL cannot be read. */
-export function sqlShellWords(segment: string): { text: string; dynamic: boolean }[] {
-  const out: { text: string; dynamic: boolean }[] = [];
-  let text = "", dynamic = false, inWord = false;
-  const s = segment;
+/** A shell word with its quotes resolved. `dynamic` marks a word whose final
+ *  text the shell still decides: a variable, a glob, a brace or `~user`
+ *  expansion, or an escape this reader does not decode. */
+export type ShellWord = { text: string; dynamic: boolean };
+
+/** One simple command of a shell line: its words, the `NAME=value` words before
+ *  them, its redirects, and whether a `|` joins it to the command before it. */
+type SimpleShellCommand = { words: ShellWord[]; assigns: ShellWord[]; redirects: { op: string; target: ShellWord }[]; piped: boolean };
+
+const SHELL_RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac", "function", "select", "time", "coproc", "!", "[[", "]]", "{", "}"]);
+const ANSI_C_ESCAPES: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+
+/** A shell command read the way bash reads it, or null when it holds anything
+ *  this reader does not read in full: a `$(…)`, a backtick, a `<(…)` or `>(…)`,
+ *  a here-document or here-string, a subshell or group, a reserved word (`if`,
+ *  `time`, `!` …), a `${…}` beyond a plain name, a quote that never closes, or a
+ *  comment that names a SQL client. Backslash-newline joins lines in and out of
+ *  double quotes, `$'…'` is decoded, and `separators` counts every `;`, `&&`,
+ *  `||`, `&`, `|` and line break. PowerShell keeps `\` as a plain character. */
+function readShellStrictly(cmd: string, powershell = false): { commands: SimpleShellCommand[]; separators: number } | null {
+  const s = cmd;
+  const commands: SimpleShellCommand[] = [];
+  let cur: SimpleShellCommand = { words: [], assigns: [], redirects: [], piped: false };
+  let separators = 0;
+  let text = "", dynamic = false, inWord = false, quoted = false, glob = false, brace = false, assign = false;
+  let pendingRedirect = "";
+  const resetWord = () => { text = ""; dynamic = false; inWord = false; quoted = false; glob = false; brace = false; assign = false; };
+  const endWord = (): boolean => {
+    if (!inWord) return true;
+    // `-?` and `/?` (a client's help flag) and a lone `[` or `{}` stay as written.
+    const word: ShellWord = { text, dynamic: dynamic || (glob && !["-?", "/?", "["].includes(text)) || (brace && !["{", "}", "{}"].includes(text)) };
+    const plain = !quoted && !word.dynamic;
+    const isAssign = assign;
+    resetWord();
+    if (pendingRedirect) { cur.redirects.push({ op: pendingRedirect, target: word }); pendingRedirect = ""; return true; }
+    if (isAssign && !cur.words.length) { cur.assigns.push(word); return true; }
+    if (!cur.words.length && plain && SHELL_RESERVED.has(word.text)) return false;
+    cur.words.push(word);
+    return true;
+  };
+  const endCommand = (piped: boolean): boolean => {
+    if (!endWord() || pendingRedirect) return false;
+    if (cur.words.length || cur.assigns.length || cur.redirects.length) commands.push(cur);
+    cur = { words: [], assigns: [], redirects: [], piped };
+    separators++;
+    return true;
+  };
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
-    if (/\s/.test(ch)) { if (inWord) out.push({ text, dynamic }); text = ""; dynamic = false; inWord = false; continue; }
-    inWord = true;
-    if (ch === "\\" && i + 1 < s.length) { text += s[++i]; continue; }
-    if (ch === "$" && s[i + 1] === "'") {
-      // ANSI-C quoting: the common escapes only.
-      i += 2;
-      for (; i < s.length && s[i] !== "'"; i++) {
-        if (s[i] === "\\" && i + 1 < s.length) {
-          const e = s[++i];
-          text += e === "n" ? "\n" : e === "t" ? "\t" : e === "r" ? "\r" : e;
-        } else text += s[i];
-      }
+    const next = s[i + 1] || "";
+    if (ch === "\\" && !powershell) {
+      if (next === "\n") { i++; continue; }
+      if (next === "\r" && s[i + 2] === "\n") { i += 2; continue; }
+      if (i + 1 >= s.length) return null;
+      text += next; i++; inWord = true; quoted = true;
       continue;
     }
-    if (ch === "'") { const end = s.indexOf("'", i + 1); if (end < 0) { text += s.slice(i + 1); dynamic = true; break; } text += s.slice(i + 1, end); i = end; continue; }
-    if (ch === '"') {
-      for (i++; i < s.length && s[i] !== '"'; i++) {
-        if (s[i] === "\\" && /["\\$`]/.test(s[i + 1] || "")) text += s[++i];
-        else { if (s[i] === "$" || s[i] === "`") dynamic = true; text += s[i]; }
+    if (ch === " " || ch === "\t") { if (!endWord()) return null; continue; }
+    if (ch === "\n" || ch === "\r") { if (!endCommand(false)) return null; continue; }
+    if (ch === ";") { if (next === ";" || !endCommand(false)) return null; continue; }
+    if (ch === "&") {
+      if (next === ">") {
+        if (!endWord() || pendingRedirect) return null;
+        pendingRedirect = "&>"; i++;
+        if (s[i + 1] === ">") { pendingRedirect = "&>>"; i++; }
+        continue;
       }
-      if (i >= s.length) dynamic = true;
+      if (next === "&") i++;
+      if (!endCommand(false)) return null;
       continue;
     }
-    if (ch === "$" || ch === "`") dynamic = true;
-    text += ch;
+    if (ch === "|") {
+      let piped = true;
+      if (next === "|") { i++; piped = false; } else if (next === "&") i++;
+      if (!endCommand(piped)) return null;
+      continue;
+    }
+    if (ch === "(" || ch === ")" || ch === "`") return null;
+    if (ch === "<" || ch === ">") {
+      // `2>` and `1>&2`: digits glued before the operator are its file descriptor.
+      if (inWord && !quoted && /^\d+$/.test(text)) resetWord();
+      else if (!endWord()) return null;
+      if (pendingRedirect || (ch === "<" && next === "<") || next === "(") return null;
+      let op = ch;
+      if (ch === ">" && (next === ">" || next === "|" || next === "&")) { op += next; i++; }
+      else if (ch === "<" && (next === "&" || next === ">")) { op += next; i++; }
+      pendingRedirect = op;
+      continue;
+    }
+    if (ch === "#" && !inWord) {
+      let stop = s.indexOf("\n", i);
+      if (stop < 0) stop = s.length;
+      if (SQL_CLIENT_WORD.test(s.slice(i, stop))) return null;
+      i = stop - 1;
+      continue;
+    }
+    if (ch === "'") {
+      const close = s.indexOf("'", i + 1);
+      if (close < 0) return null;
+      text += s.slice(i + 1, close); i = close; inWord = true; quoted = true;
+      continue;
+    }
+    if (ch === "$" && next === "'") {
+      // ANSI-C quoting, decoded as bash decodes it. A NUL or a byte over 0x7F is
+      // not text this reader can be sure of, so the word is dynamic.
+      inWord = true; quoted = true;
+      let closed = false;
+      for (i += 2; i < s.length; i++) {
+        const c = s[i];
+        if (c === "'") { closed = true; break; }
+        if (c !== "\\") { text += c; continue; }
+        const e = s[++i];
+        if (e === undefined) return null;
+        if (e in ANSI_C_ESCAPES) { text += ANSI_C_ESCAPES[e]; continue; }
+        const rest = s.slice(i, i + 9);
+        let m: RegExpExecArray | null;
+        let code = -1, bytes = false;
+        if ((m = /^[0-7]{1,3}/.exec(rest))) { code = parseInt(m[0], 8); bytes = true; }
+        else if ((m = /^x[0-9A-Fa-f]{1,2}/.exec(rest))) { code = parseInt(m[0].slice(1), 16); bytes = true; }
+        else if ((m = /^u[0-9A-Fa-f]{1,4}/.exec(rest)) || (m = /^U[0-9A-Fa-f]{1,8}/.exec(rest))) code = parseInt(m[0].slice(1), 16);
+        else if (e === "c" && s[i + 1] !== undefined) { code = s.charCodeAt(i + 1) & 0x1f; i++; }
+        else { text += `\\${e}`; continue; }
+        if (m) i += m[0].length - 1;
+        if (code <= 0 || code > 0x10ffff || (bytes && code > 0x7f)) dynamic = true;
+        else text += String.fromCodePoint(code);
+      }
+      if (!closed) return null;
+      continue;
+    }
+    if (ch === '"' || (ch === "$" && next === '"')) {
+      if (ch === "$") { dynamic = true; i++; } // $"…": a translated string
+      inWord = true; quoted = true;
+      let closed = false;
+      for (i++; i < s.length; i++) {
+        const c = s[i], n = s[i + 1] || "";
+        if (c === '"') { closed = true; break; }
+        if (c === "\\" && !powershell) {
+          if (n === "\n") { i++; continue; }
+          if (n === "\r" && s[i + 2] === "\n") { i += 2; continue; }
+          if (/["\\$`]/.test(n)) { text += n; i++; continue; }
+        }
+        if (c === "`") return null;
+        if (c === "$") {
+          if (n === "(") return null;
+          if (n === "{" && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(s.slice(i))) return null;
+          dynamic = true;
+        }
+        text += c;
+      }
+      if (!closed) return null;
+      continue;
+    }
+    if (ch === "$") {
+      if (next === "(") return null;
+      if (next === "{" && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(s.slice(i))) return null;
+      dynamic = true;
+    }
+    if (ch === "*" || ch === "?" || ch === "[") glob = true;
+    if (ch === "{" || ch === "}") brace = true;
+    if (ch === "~" && !inWord && next && !/[\s/\;|&<>]/.test(next)) dynamic = true; // ~user, ~+
+    if (ch === "=" && inWord && !quoted && !dynamic && !cur.words.length && /^[A-Za-z_][A-Za-z0-9_]*\+?$/.test(text)) assign = true;
+    text += ch; inWord = true;
   }
-  if (inWord) out.push({ text, dynamic });
-  return out;
+  if (!endCommand(false)) return null;
+  return { commands, separators: separators - 1 };
+}
+
+/** The words of ONE shell command with quotes resolved (`-Q"DELETE FROM t"` is one
+ *  word, `-Q DELETE` two). A line this reader cannot read in full (see
+ *  readShellStrictly) comes back as one dynamic word. */
+export function sqlShellWords(segment: string): ShellWord[] {
+  const read = readShellStrictly(segment);
+  if (!read) return [{ text: segment, dynamic: true }];
+  return read.commands.flatMap((c) => [...c.assigns, ...c.words]);
 }
 
 /** SQL command-line clients a shell can run. Each sends SQL to a server with
  *  none of the MCP checks: the production gate, the read-only default. */
 const SQL_CLIENTS = new Set(["sqlcmd", "osql", "isql", "mssql-cli", "bcp", "sqlpackage"]);
 const SQL_FILE_CAP = 1024 * 1024;
-const SQL_RUNNERS = new Set(["docker", "podman", "kubectl", "xargs", "ssh", "wsl", "bash", "sh", "zsh", "pwsh", "powershell", "cmd", "parallel", "watch"]);
-const SQL_CLIENT_WORD = /(^|[\s/\\'"])(sqlcmd|osql|isql|mssql-cli|bcp|sqlpackage)(\.exe)?(?=$|[\s'"])/i;
+/** A client's name wherever a shell line can hold it: after a path, inside a
+ *  string a nested shell runs, glued to `(` or `;`. Also PowerShell's Invoke-Sqlcmd. */
+const SQL_CLIENT_WORD = /(?<![A-Za-z0-9_-])(sqlcmd|osql|isql|mssql-cli|bcp|sqlpackage)(\.(exe|cmd|bat|ps1))?(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_])(invoke-sqlcmd)(?![A-Za-z0-9_-])/i;
+/** A sqlcmd variable (SQLCMDINI, SQLCMDSERVER …): it changes what a call runs or reaches. */
+const SQLCMD_VARIABLE = /(?<![A-Za-z0-9_])SQLCMD[A-Z_]+/i;
+/** Programs beside the read-only ones that only look a name up or pass text on. */
+const SQL_PROSE_PROGRAMS = new Set(["which", "whereis", "where", "apropos", "whatis", "sort", "uniq", "cut", "tr", "nl", "tac", "rev", "column"]);
+/** Statements a read may not carry: the MCP read path's own list (plainDevRead)
+ *  plus what changes a server without a write verb. */
+const SQL_SHELL_NOT_READ = /\b(SHUTDOWN|BACKUP|RESTORE|WAITFOR|OPENROWSET|OPENQUERY|OPENDATASOURCE|BULK|CHECKPOINT|DBCC|KILL|RECONFIGURE|WRITETEXT|UPDATETEXT|REVERT|DUMP|LOAD)\b/i;
+const SQL_HELP_ONLY = new Set(["-?", "/?", "--help", "--version"]);
+
+/** A shell command as its words read once quotes, backslash escapes, line
+ *  continuations, PowerShell backticks and cmd carets are dropped (`s\qlcmd`,
+ *  `sql""cmd`, `pr"o"d-sql`): where a client's or a server's name is looked for. */
+function shellTextUnquoted(cmd: string): string {
+  return (cmd || "").replace(/\\\r?\n/g, "").replace(/['"\\`^]/g, "");
+}
 
 /** One SQL client call from the shell: the client, what it does to the database
- *  ("read", "mutation", or "ambiguous" when coop cannot read the SQL), and the
- *  servers it names. */
-export type ShellSqlCall = { client: string; operation: SqlOperation; servers: string[] };
+ *  ("read", "mutation", or "ambiguous" when coop cannot read the SQL), the
+ *  servers it names, and every word coop read (for the production check). */
+export type ShellSqlCall = { client: string; operation: SqlOperation; servers: string[]; words?: string[] };
 
 function worstSqlOperation(ops: SqlOperation[]): SqlOperation {
   if (!ops.length) return "ambiguous";
@@ -3306,98 +3463,262 @@ function readSqlFile(path: string, cwd: string): string | null {
   } catch { return null; }
 }
 
-/** The SQL a sqlcmd-style client runs (-Q/-q text, -i files), or null when it
- *  reads standard input or a word the shell still expands. */
-function sqlcmdCall(client: string, words: { text: string; dynamic: boolean }[], cwd: string): ShellSqlCall {
-  const sql: SqlOperation[] = [];
-  const servers: string[] = [];
-  let sawSource = false;
-  const valueAt = (i: number, flag: string): { value: string; dynamic: boolean; next: number } | null => {
-    const w = words[i];
-    if (w.text.length > flag.length && !w.text.startsWith("--")) return { value: w.text.slice(flag.length), dynamic: w.dynamic, next: i };
-    if (w.text.startsWith("--") && w.text.includes("=")) return { value: w.text.slice(w.text.indexOf("=") + 1), dynamic: w.dynamic, next: i };
-    const v = words[i + 1];
-    return v ? { value: v.text, dynamic: v.dynamic, next: i + 1 } : null;
-  };
-  for (let i = 1; i < words.length; i++) {
-    const t = words[i].text;
-    const flag = /^(--query|--input-file|--server)(=|$)/.test(t) ? t.split("=")[0] : /^-[QqiS]/.test(t) ? t.slice(0, 2) : "";
-    if (!flag) continue;
-    const got = valueAt(i, flag);
-    if (!got) { sql.push("ambiguous"); continue; }
-    i = got.next;
-    if (flag === "-S" || flag === "--server") { servers.push(got.value); continue; }
-    sawSource = true;
-    if (got.dynamic) { sql.push("ambiguous"); continue; }
-    if (flag === "-Q" || flag === "-q" || flag === "--query") {
-      sql.push(/\$\(/.test(got.value) ? "ambiguous" : classifySqlOperation(got.value));
-      continue;
-    }
-    for (const file of got.value.split(",").map((f) => f.trim()).filter(Boolean)) {
-      const text = readSqlFile(file, cwd);
-      // A script file usually holds several batches split by GO: judge each one.
-      sql.push(text === null ? "ambiguous" : worstSqlOperation(text.split(/^\s*GO\s*(?:\d+\s*)?$/im).filter((b) => sqlWithoutComments(b).trim()).map((b) => (/\$\(/.test(b) ? "ambiguous" : classifySqlOperation(b)))));
-    }
-  }
-  // `sqlcmd -?` and `--version` only print help.
-  if (!sawSource && words.slice(1).some((w) => w.text === "-?" || w.text === "--version" || w.text === "--help")) return { client, operation: "read", servers };
-  return { client, operation: sawSource ? worstSqlOperation(sql) : "ambiguous", servers };
+/** What one batch of SQL does when a shell client runs it. A read is what the MCP
+ *  read path calls a plain read (one SELECT, plainDevRead) with none of
+ *  SQL_SHELL_NOT_READ. A sqlcmd variable `$(…)`, a sqlcmd command (a line that
+ *  starts with `:` or `!!`, or ED, EXIT, QUIT, RESET) and a NUL are not read. */
+function shellSqlOperation(sql: string): SqlOperation {
+  const operation = classifySqlOperation(sql);
+  if (operation === "mutation") return "mutation";
+  if (/\$\(|\0/.test(sql) || /^[ \t]*(?::|!!|(?:ED|EXIT|QUIT|RESET)\b)/im.test(sql)) return "ambiguous";
+  if (operation !== "read" || !plainDevRead(sql, true) || SQL_SHELL_NOT_READ.test(sqlWithoutComments(sql))) return "ambiguous";
+  return "read";
 }
 
-function bcpCall(words: { text: string; dynamic: boolean }[]): ShellSqlCall {
+/** A script file, batch by batch (split on GO). One file only: a comma list is not read. */
+function sqlFileOperation(file: string, cwd: string): SqlOperation {
+  if (!file || file.includes(",")) return "ambiguous";
+  const text = readSqlFile(file, cwd);
+  if (text === null) return "ambiguous";
+  return worstSqlOperation(text.split(/^\s*GO\s*(?:\d+\s*)?$/im).filter((b) => sqlWithoutComments(b).trim()).map(shellSqlOperation));
+}
+
+/** The flags a call may carry and still be read (Microsoft's sqlcmd reference):
+ *  "" takes no value, "v" a value, "n" a number, "sql" the SQL text or file,
+ *  "vars" `name=value` pairs, and a pattern is an optional value glued to the
+ *  letter. Any other flag (`-q`, `-c`, `-z`, `-Z`, `-a`, `-f`, `-L` …) is not read. */
+const SQLCMD_FLAGS: Record<string, string | RegExp> = {
+  S: "v", d: "v", U: "v", P: "v", s: "v", o: "v", H: "v",
+  l: "n", t: "n", h: "n", w: "n", V: "n", y: "n", Y: "n", m: "n",
+  E: "", C: "", W: "", b: "", e: "", I: "", R: "", u: "", x: "", G: "", A: "", j: "",
+  X: /^1?$/, k: /^[12]?$/, r: /^[01]?$/, p: /^1?$/, N: /^[smo]?$/,
+  Q: "sql", i: "sql", v: "vars",
+};
+const SQLCMD_LONG_FLAGS: Record<string, string> = { "--server": "S", "--database-name": "d", "--query": "Q", "--input-file": "i" };
+/** osql, isql and mssql-cli: the few flags they share with sqlcmd. */
+const OTHER_SQL_CLIENT_FLAGS: Record<string, string | RegExp> = { S: "v", d: "v", U: "v", P: "v", o: "v", E: "", b: "", Q: "sql", i: "sql" };
+
+/** A sqlcmd-style call: a read only when every flag is one coop reads, the SQL
+ *  comes from exactly one `-Q` text or one `-i` file, and that SQL is a read. */
+function sqlcmdCall(client: string, words: ShellWord[], cwd: string, env: NodeJS.ProcessEnv = process.env): ShellSqlCall {
   const servers: string[] = [];
-  for (let i = 1; i < words.length; i++) {
-    if (/^-S/.test(words[i].text)) servers.push(words[i].text.length > 2 ? words[i].text.slice(2) : words[i + 1]?.text || "");
+  const sources: SqlOperation[] = [];
+  const args = words.slice(1);
+  // `sqlcmd -?` and `--version` only print help.
+  if (args.length === 1 && !args[0].dynamic && SQL_HELP_ONLY.has(args[0].text.toLowerCase())) return { client, operation: "read", servers };
+  const flags = client === "sqlcmd" ? SQLCMD_FLAGS : OTHER_SQL_CLIENT_FLAGS;
+  let unread = false;
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    if (w.dynamic) { unread = true; continue; }
+    let letter = "", glued = "", hasGlued = false;
+    const long = client === "sqlcmd" ? /^(--[a-z-]+)(?:=([\s\S]*))?$/.exec(w.text) : null;
+    if (long && SQLCMD_LONG_FLAGS[long[1]]) { letter = SQLCMD_LONG_FLAGS[long[1]]; glued = long[2] ?? ""; hasGlued = long[2] !== undefined; }
+    else if (/^-[A-Za-z]/.test(w.text)) { letter = w.text[1]; glued = w.text.slice(2); hasGlued = glued !== ""; }
+    else { unread = true; continue; } // a word that is no flag: another file, a subcommand
+    const kind = Object.prototype.hasOwnProperty.call(flags, letter) ? flags[letter] : undefined;
+    if (kind === undefined) { unread = true; continue; }
+    if (kind === "") { if (hasGlued) unread = true; continue; }
+    if (kind instanceof RegExp) { if (!kind.test(glued)) unread = true; continue; }
+    let value = glued;
+    if (!hasGlued) {
+      const following = args[i + 1];
+      // A value that starts with `-` may be the next flag to one sqlcmd and this
+      // flag's value to another; only a number (`-h -1`) is read.
+      if (!following || following.dynamic || (following.text.startsWith("-") && !(kind === "n" && /^-\d+$/.test(following.text)))) { unread = true; continue; }
+      value = following.text; i++;
+    }
+    if (kind === "n") { if (!/^-?\d+$/.test(value)) unread = true; continue; }
+    if (kind === "v") { if (letter === "S") servers.push(value); continue; }
+    if (kind === "vars") {
+      const pairs = [value];
+      while (args[i + 1] && !args[i + 1].dynamic && /^[A-Za-z_]\w*=/.test(args[i + 1].text)) pairs.push(args[++i].text);
+      if (!pairs.every((pair) => /^[A-Za-z_]\w*=[^$]*$/.test(pair))) unread = true;
+      continue;
+    }
+    sources.push(letter === "Q" ? shellSqlOperation(value) : sqlFileOperation(value, cwd));
   }
-  const direction = (words[2]?.text || "").toLowerCase();
+  // sqlcmd's own environment: a startup script runs first, and a default server
+  // is the one a call with no -S reaches.
+  if (client === "sqlcmd" && env.SQLCMDINI) unread = true;
+  if (client === "sqlcmd" && !servers.length && env.SQLCMDSERVER) servers.push(env.SQLCMDSERVER);
+  if (sources.length !== 1) unread = true; // none: standard input; several: not read
+  return { client, operation: worstSqlOperation(unread ? [...sources, "ambiguous"] : sources), servers };
+}
+
+/** bcp flags a read (`out`, `queryout`, `format`) may carry: "v" takes a value. */
+const BCP_FLAGS: Record<string, string> = {
+  S: "v", d: "v", U: "v", P: "v", t: "v", r: "v", F: "v", L: "v", b: "v", m: "v", e: "v", f: "v", o: "v", a: "v", C: "v", l: "v", K: "v", V: "v",
+  c: "", n: "", N: "", w: "", T: "", k: "", q: "", R: "", u: "", G: "", x: "", E: "", D: "",
+};
+
+/** `bcp <table|query> <in|out|queryout|format> <file> [flags]`: `in` writes; the
+ *  rest read when every word is plain and every flag is one coop reads. */
+function bcpCall(words: ShellWord[]): ShellSqlCall {
+  const servers: string[] = [];
+  const args = words.slice(1);
+  if (args.length === 1 && !args[0].dynamic && (SQL_HELP_ONLY.has(args[0].text.toLowerCase()) || args[0].text === "-v")) return { client: "bcp", operation: "read", servers };
+  let unread = args.length < 3 || args.some((w) => w.dynamic) || args.slice(0, 3).some((w) => w.text.startsWith("-"));
+  for (let i = 3; i < args.length; i++) {
+    const t = args[i].text;
+    const kind = /^-[A-Za-z]/.test(t) && Object.prototype.hasOwnProperty.call(BCP_FLAGS, t[1]) ? BCP_FLAGS[t[1]] : undefined;
+    if (kind === undefined) { unread = true; continue; }
+    const glued = t.slice(2);
+    if (kind === "") { if (glued) unread = true; continue; }
+    let value = glued;
+    if (!glued) {
+      const following = args[i + 1];
+      if (!following || following.text.startsWith("-")) { unread = true; continue; }
+      value = following.text; i++;
+    }
+    if (t[1] === "S") servers.push(value);
+  }
+  const direction = (args[1]?.text || "").toLowerCase();
   let operation: SqlOperation = "ambiguous";
-  if (direction === "in") operation = "mutation";
-  else if (direction === "out" || direction === "format") operation = "read";
-  else if (direction === "queryout") operation = words[1]?.dynamic ? "ambiguous" : classifySqlOperation(words[1]?.text || "");
+  if (direction === "in" && !args[1].dynamic) operation = "mutation";
+  else if (!unread && (direction === "out" || direction === "format")) operation = "read";
+  else if (!unread && direction === "queryout") operation = shellSqlOperation(args[0].text);
   return { client: "bcp", operation, servers };
 }
 
-function sqlpackageCall(words: { text: string; dynamic: boolean }[]): ShellSqlCall {
-  const servers: string[] = [];
-  let action = "";
-  for (const { text } of words.slice(1)) {
-    const m = /^[/-]([A-Za-z]+):(.*)$/.exec(text);
-    if (!m) continue;
-    const key = m[1].toLowerCase();
-    if (key === "action" || key === "a") action = m[2].toLowerCase();
-    if (["targetservername", "tsn", "sourceservername", "ssn", "targetconnectionstring", "tcs", "sourceconnectionstring", "scs"].includes(key)) servers.push(m[2]);
-  }
-  const reads = new Set(["extract", "export", "script", "deployreport", "driftreport"]);
-  const operation: SqlOperation = action === "publish" || action === "import" ? "mutation" : reads.has(action) ? "read" : "ambiguous";
-  return { client: "sqlpackage", operation, servers };
+/** sqlpackage parameters a read action may carry (long and short names, lower case). */
+const SQLPACKAGE_PARAMS = new Set(("action a accesstoken at azurecloudconfig acc azurekeyvaultauthmethod akv clientid cid deployreportpath drp deployscriptpath dsp " +
+  "diagnostics d diagnosticsfile df diagnosticslevel dl diagnosticspackagefile dpf maxparallelism mp modelfilepath mfp outputpath op overwritefiles of profile pr properties p quiet q " +
+  "referencepaths rp secret secr sourceconnectionstring scs sourcedatabasename sdn sourceencryptconnection sec sourcefile sf sourcehostnameincertificate shnic sourcepassword sp " +
+  "sourceservername ssn sourcetimeout st sourcetrustservercertificate stsc sourceuser su targetconnectionstring tcs targetdatabasename tdn targetencryptconnection tec targetfile tf " +
+  "targethostnameincertificate thnic targetpassword tp targetservername tsn targettimeout tt targettrustservercertificate ttsc targetuser tu tenantid tid threadmaxstacksize tmss " +
+  "universalauthentication ua variables v").split(" "));
+const SQLPACKAGE_SERVER_PARAMS = new Set(["targetservername", "tsn", "sourceservername", "ssn", "targetconnectionstring", "tcs", "sourceconnectionstring", "scs"]);
+const SQLPACKAGE_READS = new Set(["extract", "export", "script", "deployreport", "driftreport"]);
+
+/** The servers and databases a connection string or a publish profile names. */
+function connectionTargets(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/(?:Data Source|Server|Address|Addr|Network Address|Initial Catalog|Database)\s*=\s*([^;"'<>\r\n]+)/gi)) out.push(m[1].trim());
+  for (const m of text.matchAll(/<(?:Target|Source)?(?:ServerName|DatabaseName|ConnectionString)>([^<]*)</gi)) out.push(m[1].trim());
+  return out.filter(Boolean);
 }
 
-/** Every SQL client call in a shell command (#review Dec 11: `sqlcmd -Q "DELETE …"`
- *  skipped the production and delete gates that the MCP path has). A client
- *  that is not at the command position (`docker exec db sqlcmd …`, `xargs
- *  sqlcmd`) and PowerShell's Invoke-Sqlcmd (from pwsh or powershell) are counted
- *  with SQL coop cannot read. */
-export function shellSqlCalls(cmd: string, cwd = ""): ShellSqlCall[] {
-  const calls: ShellSqlCall[] = [];
-  for (const { segment } of splitShellSegments(cmd || "")) {
-    const word = resolveCommandWord(segment);
-    if (!word) continue;
-    const words = sqlShellWords(segment.slice(word.charOffset));
-    const name = word.name.replace(/\.exe$/, "");
-    if (SQL_CLIENTS.has(name)) {
-      if (name === "bcp") calls.push(bcpCall(words));
-      else if (name === "sqlpackage") calls.push(sqlpackageCall(words));
-      else calls.push(sqlcmdCall(name, words, cwd));
-      continue;
+/** `sqlpackage /Action:<x> …`: Publish and Import write; Extract, Export, Script,
+ *  DeployReport and DriftReport read when every parameter is one coop knows. A
+ *  publish profile (`/Profile:`, `/pr:`) and a response file (`@file`) are read,
+ *  up to the same size cap, for the action and the servers they name. */
+function sqlpackageCall(words: ShellWord[], cwd: string): ShellSqlCall {
+  const servers: string[] = [];
+  const actions: string[] = [];
+  const texts: string[] = [];
+  const args = words.slice(1);
+  if (args.length === 1 && !args[0].dynamic && /^(?:[/-]\?|[/-]help|--help|[/-]version|--version)$/i.test(args[0].text)) return { client: "sqlpackage", operation: "read", servers };
+  let unread = !args.length || args.some((w) => w.dynamic);
+  const take = (text: string, nested: boolean): void => {
+    if (text.startsWith("@")) {
+      const body = nested ? null : readSqlFile(text.slice(1), cwd);
+      if (body === null) { unread = true; return; }
+      texts.push(body);
+      for (const tok of tokenizeArgs(body)) take(tok, true);
+      return;
     }
-    // A client another program runs for it (a container, a remote shell, a
-    // nested shell): coop cannot judge its SQL. Prose (`grep sqlcmd README`) is not.
-    if (!SQL_RUNNERS.has(name)) continue;
-    if ((name === "pwsh" || name === "powershell") && /\binvoke-sqlcmd\b/i.test(segment)) { calls.push({ client: "Invoke-Sqlcmd", operation: "ambiguous", servers: [] }); continue; }
-    const nested = words.slice(1).map((w) => SQL_CLIENT_WORD.exec(w.text)).find(Boolean);
-    if (nested) calls.push({ client: nested[2].toLowerCase(), operation: "ambiguous", servers: [] });
+    const m = /^[/-]([A-Za-z]+)(?::([\s\S]*))?$/.exec(text);
+    if (!m || !SQLPACKAGE_PARAMS.has(m[1].toLowerCase())) { unread = true; return; }
+    const key = m[1].toLowerCase();
+    const value = m[2] ?? "";
+    if (key === "action" || key === "a") actions.push(value.toLowerCase());
+    if (SQLPACKAGE_SERVER_PARAMS.has(key)) servers.push(value, ...connectionTargets(value));
+    if (key === "profile" || key === "pr") {
+      const body = readSqlFile(value, cwd);
+      if (body === null) unread = true;
+      else { texts.push(body); servers.push(...connectionTargets(body)); }
+    }
+  };
+  for (const w of args) take(w.text, false);
+  const writes = actions.some((a) => a === "publish" || a === "import");
+  const operation: SqlOperation = writes ? "mutation" : !unread && actions.length === 1 && SQLPACKAGE_READS.has(actions[0]) ? "read" : "ambiguous";
+  return { client: "sqlpackage", operation, servers, words: texts };
+}
+
+const namesSqlClient = (word: ShellWord) => SQL_CLIENT_WORD.test(word.text);
+
+/** Does this simple command only read, with nothing that could run its text?
+ *  A read-only program (READ_ONLY_PROGRAMS), a git verb that keeps the work tree
+ *  with no option before it, a name lookup or a plain text filter, with no
+ *  `NAME=value` before it and no redirect but input, `/dev/null` or `2>&1`. */
+function simpleCommandOnlyReads(c: SimpleShellCommand): boolean {
+  const head = c.words[0];
+  if (!head || head.dynamic || c.assigns.length) return false;
+  if (c.redirects.some((r) => !(r.op === "<" || (r.target.text === "/dev/null" && !r.target.dynamic) || (/^[<>]&$/.test(r.op) && /^(\d+|-)$/.test(r.target.text))))) return false;
+  const name = programName(head.text);
+  const args = c.words.slice(1).map((w) => w.text);
+  if (name === "git") return GIT_KEEPS_WORKTREE.has(args[0] || "");
+  if (name === "command") return args[0] === "-v" || args[0] === "-V";
+  if (name === "rg") return !args.some((a) => /^--(?:pre|hostname-bin)(?:=|$)/.test(a)); // rg runs these
+  if (name === "man") return !args.some((a) => a.startsWith("-")); // -P and -H run a program
+  if (name === "sort") return !args.some((a) => /^-[A-Za-z]*o|^--output|^--compress-program/.test(a));
+  if (name === "uniq") return args.every((a) => a.startsWith("-")); // a second file name is written
+  return READ_ONLY_PROGRAMS.has(name) || SQL_PROSE_PROGRAMS.has(name);
+}
+
+/** Is a client's name here only prose? It is a plain argument (not the command
+ *  word, not an option or its glued value, not a redirect target or a variable)
+ *  of a command that only reads, in a pipeline where every command only reads
+ *  (`grep -rn sqlcmd docs | sort`, `man sqlcmd`, `which bcp`). */
+function sqlClientNameIsProse(c: SimpleShellCommand, pipeline: SimpleShellCommand[]): boolean {
+  if (!pipeline.every(simpleCommandOnlyReads)) return false;
+  if (c.redirects.some((r) => namesSqlClient(r.target))) return false;
+  return c.words.every((w, i) => !namesSqlClient(w) || (i > 0 && !/^[-+]/.test(w.text)));
+}
+
+/** Every SQL client call in a shell command (Dec 11 review: `sqlcmd -Q "DELETE …"`
+ *  skipped the production and delete gates that the MCP path has). An allowlist:
+ *  a call is a "read" only when the whole command is ONE simple command whose
+ *  command word is a known client (no pipe, `;`, `&&`, redirect, variable before
+ *  it, or word the shell still expands), every flag is one coop reads, and the SQL
+ *  is a read. Any other line that names a client (in a pipeline, a substitution,
+ *  a nested shell's string, after `sudo` or `xargs`, PowerShell's Invoke-Sqlcmd)
+ *  is one call with SQL coop cannot read. A client's name as a plain argument of a
+ *  read-only command (`grep -rn sqlcmd docs`, `man sqlcmd`) is no call at all. */
+export function shellSqlCalls(cmd: string, cwd = "", powershell = false): ShellSqlCall[] {
+  const line = (cmd || "").trim();
+  const flat = shellTextUnquoted(line);
+  const read = readShellStrictly(line, powershell);
+  const words = read ? read.commands.flatMap((c) => [...c.assigns, ...c.words, ...c.redirects.map((r) => r.target)]).map((w) => w.text) : [];
+  const named = SQL_CLIENT_WORD.exec(flat) || words.map((w) => SQL_CLIENT_WORD.exec(w)).find(Boolean);
+  if (!named) return [];
+  const client = named[4] ? "Invoke-Sqlcmd" : named[1].toLowerCase();
+  const unread: ShellSqlCall = { client, operation: "ambiguous", servers: [], words };
+  if (!read) return [unread];
+  const only = read.commands.length === 1 && read.separators === 0 ? read.commands[0] : null;
+  const head = only?.words[0];
+  if (only && head && !head.dynamic && SQL_CLIENTS.has(cliName(head.text))) {
+    const name = cliName(head.text);
+    if (only.assigns.length || only.redirects.length || SQLCMD_VARIABLE.test(flat)) return [{ ...unread, client: name }];
+    const call = name === "bcp" ? bcpCall(only.words) : name === "sqlpackage" ? sqlpackageCall(only.words, cwd) : sqlcmdCall(name, only.words, cwd);
+    return [{ ...call, words: [...words, ...(call.words || [])] }];
   }
-  return calls;
+  const pipelineOf = (at: number): SimpleShellCommand[] => {
+    let from = at, to = at;
+    while (from > 0 && read.commands[from].piped) from--;
+    while (to + 1 < read.commands.length && read.commands[to + 1].piped) to++;
+    return read.commands.slice(from, to + 1);
+  };
+  const prose = read.commands.every((c, i) => {
+    if (![...c.assigns, ...c.words, ...c.redirects.map((r) => r.target)].some(namesSqlClient)) return true;
+    return !c.assigns.some(namesSqlClient) && sqlClientNameIsProse(c, pipelineOf(i));
+  });
+  return prose ? [] : [unread];
+}
+
+/** What the sql-shell rule asks about, or null when the command runs no SQL
+ *  client call that needs a person: the label, the servers named, and whether
+ *  the call names production (the word, or a name the project file labels prod)
+ *  in the command as written, with its quotes resolved, or in a file it reads. */
+function sqlClientRisk(command: string, cwd: string, productionNames: string[], powershell = false): { label: string; servers: string[]; production: boolean } | null {
+  const calls = shellSqlCalls(command, cwd, powershell).filter((c) => c.operation !== "read");
+  if (!calls.length) return null;
+  const label = `${calls[0].client} ${calls.some((c) => c.operation === "mutation") ? "write" : "(SQL coop cannot read)"}`;
+  const servers = calls.flatMap((c) => c.servers);
+  const seen = [command, shellTextUnquoted(command), ...servers, ...calls.flatMap((c) => c.words || [])];
+  const production = seen.some((text) => PRODUCTION_WORD.test(text)) || namesContractProduction([...commandValues(command), ...seen], productionNames);
+  return { label, servers, production };
 }
 
 /** coop-sql-source-control from the shell (SQ12). `sqlsc commit` and `sqlsc
@@ -4392,7 +4713,7 @@ const block = (reason: string): Decision => ({ action: "block", reason });
 
 /** One tool call under check. `command` is the shell command, alias-expanded by
  *  the shell-command rule for every shell rule after it. */
-type Call = { event: any; ctx: ExtensionContext; tool: string; command: string };
+type Call = { event: any; ctx: ExtensionContext; tool: string; command: string; /** The sql-shell rule asked about this command and a person said yes. */ sqlApproved?: boolean };
 
 /** A rule: which calls it looks at, and its decision. */
 type Rule = { id: string; applies: (call: Call) => boolean; check: (call: Call, session: Session) => Decision | Promise<Decision> };
@@ -5181,27 +5502,33 @@ const sqlscShellRule: Rule = {
   },
 };
 
-// SQL run from the shell (sqlcmd, bcp, sqlpackage, ...): a read runs; a write,
-// or SQL coop cannot read, asks; one that names production needs a person's
-// permit, the same as a production write through MCP. Fail closed headlessly.
+// SQL run from the shell (sqlcmd, bcp, sqlpackage, ...): one simple call coop
+// reads in full and finds a read runs; a write, and any other line that names a
+// SQL client, asks; one that names production needs a person's permit, the same
+// as a production write through MCP. Fail closed headlessly.
 const sqlClientShellRule: Rule = {
   id: "sql-shell",
   applies: isShell,
-  check: async ({ ctx, command }, session) => {
-    const calls = shellSqlCalls(command, ctx.cwd).filter((c) => c.operation !== "read");
-    if (!calls.length) return PASS;
-    const label = `${calls[0].client} ${calls.some((c) => c.operation === "mutation") ? "write" : "(SQL coop cannot read)"}`;
-    const servers = calls.flatMap((c) => c.servers);
-    if (PRODUCTION_WORD.test(command) || servers.some((s) => PRODUCTION_WORD.test(s)) || namesContractProduction([...commandValues(command), ...servers], session.governance(ctx).productionNames)) {
-      return (await session.permitProductionWrite(ctx, "danger-confirm", "bash", `${label}: ${shown(command)}`)) || PASS;
+  check: async (call, session) => {
+    const { ctx, command } = call;
+    const risk = sqlClientRisk(command, ctx.cwd, session.governance(ctx).productionNames);
+    if (!risk) return PASS;
+    const { label, servers } = risk;
+    if (risk.production) {
+      const refused = await session.permitProductionWrite(ctx, "danger-confirm", "bash", `${label}: ${shown(command)}`);
+      if (refused) return refused;
+      call.sqlApproved = true;
+      return PASS;
     }
     const refused = await session.ask(ctx, {
       kind: "danger-confirm", tool: "bash", label, detail: label,
-      question: `SQL from the shell (${label}):\n  ${shown(command)}${servers.length ? `\n  Server: ${servers.join(", ").slice(0, 200)}` : ""}\ncoop's SQL checks cover the MCP SQL tools; this client sends SQL straight to the server. Run it?`,
+      question: `SQL from the shell (${label}):\n  ${shown(command)}${servers.length ? `\n  Server: ${servers.join(", ").slice(0, 200)}` : ""}${DROP_TRUNCATE_TEXT.test(command) ? "\n  The command holds DROP or TRUNCATE text." : ""}\ncoop's SQL checks cover the MCP SQL tools; this client sends SQL straight to the server. Run it?`,
       headless: `coop guardrails: blocked ${label}; approval is unavailable in headless mode. Use the MCP SQL tools, which coop's checks cover.`,
       declined: `coop guardrails: blocked ${label} (you declined). Use the MCP SQL tools for reads, and a reviewed script for changes.`,
     });
-    return refused || PASS;
+    if (refused) return refused;
+    call.sqlApproved = true;
+    return PASS;
   },
 };
 
@@ -5209,8 +5536,8 @@ const sqlClientShellRule: Rule = {
 const destructiveRule: Rule = {
   id: "destructive-command",
   applies: isShell,
-  check: async ({ ctx, command }, session) => {
-    const danger = dangerLabel(command);
+  check: async ({ ctx, command, sqlApproved }, session) => {
+    const danger = dangerLabel(command, sqlApproved);
     if (!danger) return PASS;
     const refused = await session.ask(ctx, {
       kind: "danger-confirm", tool: "bash", label: danger, detail: danger,

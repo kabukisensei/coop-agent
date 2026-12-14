@@ -3367,6 +3367,115 @@ await t("SQL run from the shell: a read runs, a write or unreadable SQL asks, pr
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+await t("SQL from the shell is an allowlist: only one simple call coop reads in full runs unasked", async () => {
+  // Review of the SQL client rule: a hand-rolled tokenizer and a list of spellings
+  // let a client call through whenever the shell read the line differently.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlallow-"));
+  mkdirSync(join(dir, "sub"));
+  writeFileSync(join(dir, "read.sql"), "SELECT 1\nGO\n");
+  writeFileSync(join(dir, "sub", "read.sql"), "SELECT 1\nGO\n");
+  writeFileSync(join(dir, "write.sql"), "DELETE FROM dbo.T\nGO\n");
+  writeFileSync(join(dir, "directive.sql"), "SELECT 1\n:r write.sql\nGO\n");
+  writeFileSync(join(dir, "shutdown.sql"), "SELECT 1\nSHUTDOWN WITH NOWAIT\nGO\n");
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  const op = (command) => cg.shellSqlCalls(command, dir).map((c) => c.operation).join(",");
+  try {
+    // The reader matches bash where it matters.
+    const words = (line) => cg.sqlShellWords(line).map((w) => (w.dynamic ? `?${w.text}` : w.text));
+    assert.deepEqual(words(String.raw`sqlcmd -Q $'SELECT 1\n\x44ELETE'`), ["sqlcmd", "-Q", "SELECT 1\nDELETE"], "$'…' is decoded (\\xHH)");
+    assert.deepEqual(words(String.raw`a $'\104E\cA\e'`), ["a", "DE\x01\x1b"], "octal, \\u, \\cX and \\e");
+    assert.deepEqual(words("sqlcmd -Q \"DE\\\nLETE\" x\\\ny"), ["sqlcmd", "-Q", "DELETE", "xy"], "backslash-newline joins, in and out of double quotes");
+    assert.deepEqual(words(String.raw`s\qlcmd "a b"'c'`), ["sqlcmd", "a bc"], "escapes and glued quotes");
+    assert.deepEqual(words('sqlcmd -Q "$SQL" *.sql -?'), ["sqlcmd", "-Q", "?$SQL", "?*.sql", "-?"], "a variable and a glob are dynamic; -? is the help flag");
+    assert.equal(cg.sqlShellWords('sqlcmd -Q "SELECT 1').every((w) => w.dynamic), true, "a quote that never closes is not read");
+    assert.equal(cg.sqlShellWords(String.raw`sqlcmd -Q $'\xc3\xa9'`).some((w) => w.dynamic), true, "a byte over 0x7F is not decoded");
+    // A read: one simple command, every flag known, one SQL source, a plain read.
+    for (const cmd of [
+      'sqlcmd -S dev-sql -d Sales -Q "SELECT TOP (5) * FROM dbo.T"',
+      "sqlcmd -S dev-sql -i read.sql",
+      'sqlcmd -E -S dev-sql -d Sales -W -h -1 -Q "SELECT name FROM sys.tables"',
+      "sqlcmd -?",
+      "bcp dbo.T out out.csv -S dev-sql",
+      'bcp "SELECT a FROM dbo.T" queryout out.csv -S dev-sql',
+      "sqlpackage /Action:Extract /SourceServerName:dev-sql /TargetFile:a.dacpac",
+    ]) assert.equal(op(cmd), "read", cmd);
+    // Not read: a flag outside the allowlist, a value coop does not parse, more
+    // than one SQL source, a sqlcmd command or variable, a statement a read may not carry.
+    for (const cmd of [
+      'sqlcmd -S dev-sql -q "SELECT 1"',
+      "sqlcmd -S dev-sql -c END -i read.sql",
+      'sqlcmd -S dev-sql -Z newpw -Q "SELECT 1"',
+      'sqlcmd -S dev-sql -a 512 -Q "SELECT 1"',
+      'sqlcmd -S dev-sql --bogus -Q "SELECT 1"',
+      'sqlcmd -S dev-sql -EW -Q "SELECT 1"',
+      'sqlcmd -S dev-sql -H "-QSELECT 1" -i read.sql',
+      "sqlcmd -S dev-sql -i read.sql write.sql",
+      "sqlcmd -S dev-sql -i read.sql, write.sql",
+      "sqlcmd -S dev-sql -i read.sql -i sub/read.sql",
+      'sqlcmd -S dev-sql -i read.sql -Q "SELECT 1"',
+      "sqlcmd -S dev-sql -i directive.sql",
+      "sqlcmd -S dev-sql -i shutdown.sql",
+      'sqlcmd -S dev-sql -Q "SELECT 1\n:!! rm x"',
+      'sqlcmd -S dev-sql -Q "SELECT 1\n!! rm x"',
+      'sqlcmd -S dev-sql -Q "SELECT $(col) FROM dbo.T"',
+      'sqlcmd -S dev-sql -Q "SELECT 1\nCHECKPOINT"',
+      'sqlcmd -S dev-sql -Q "SELECT 1 FROM OPENROWSET(BULK \'x\', SINGLE_CLOB) AS f"',
+      'sqlcmd -S dev-sql -Q "SELECT 1" -v SQLCMDSERVER=other',
+      'sqlcmd -S dev-sql -Q "SELECT 1" extra',
+      "bcp dbo.T out out.csv -S dev-sql --bogus",
+      "bcp dbo.T out $FILE -S dev-sql",
+      "sqlpackage /Action:Extract /SourceServerName:dev-sql /TargetFile:a.dacpac /Bogus:1",
+      "sqlpackage /Action:Extract /Action:Script /SourceServerName:dev-sql",
+      "sqlpackage /Action:Extract @missing.rsp",
+    ]) assert.equal(op(cmd), "ambiguous", cmd);
+    for (const cmd of ['sqlcmd -S dev-sql -Q "SELECT 1\nDE\\\nLETE FROM dbo.T"', "bcp dbo.T in rows.csv -S dev-sql", "sqlcmd -S dev-sql -i write.sql"]) assert.equal(op(cmd), "mutation", cmd);
+    // Any other line that names a client is one call coop cannot read.
+    for (const cmd of [
+      'sudo sqlcmd -S dev-sql -Q "SELECT 1"',
+      'sqlcmd -S dev-sql -Q "SELECT 1" | head -5',
+      'sqlcmd -S dev-sql -Q "SELECT 1" > out.txt',
+      'FOO=1 sqlcmd -S dev-sql -Q "SELECT 1"',
+      "cd sub && sqlcmd -S dev-sql -i read.sql",
+      `bash -c "sqlcmd -S dev-sql -Q 'SELECT 1'"`,
+      "echo $(sqlcmd -?)",
+      "( sqlcmd -? )",
+      "if sqlcmd -?; then :; fi",
+      "sqlcmd -? # then sqlcmd again",
+    ]) assert.equal(op(cmd), "ambiguous", cmd);
+    // A client's name as a plain argument of a command that only reads is prose.
+    for (const cmd of ["grep -rn sqlcmd docs", "man sqlcmd", "which sqlcmd", "echo sqlcmd", "command -v bcp", "grep -rn sqlcmd docs 2>/dev/null | sort | head -3", "cat docs/sqlpackage.md"]) assert.equal(op(cmd), "", cmd);
+    // ... but not where the command could run it, or its output feeds a program.
+    for (const cmd of ["echo sqlcmd -S dev-sql | sh", "echo sqlcmd > run.sh", "rg --pre sqlcmd x docs", "git -c core.pager=sqlcmd log", "PAGER=sqlcmd man ls", "man -P sqlcmd ls", "grep --include=sqlcmd x docs"]) assert.equal(op(cmd), "ambiguous", cmd);
+    // sqlcmd's own environment: a startup script, and the default server.
+    process.env.SQLCMDINI = join(dir, "write.sql");
+    try { assert.equal(op('sqlcmd -S dev-sql -Q "SELECT 1"'), "ambiguous", "SQLCMDINI is set"); } finally { delete process.env.SQLCMDINI; }
+    process.env.SQLCMDSERVER = "prod-sql";
+    try {
+      const r = await run('sqlcmd -Q "DELETE FROM dbo.T"', true);
+      assert.equal(blocked(r), true, "SQLCMDSERVER names production");
+      assert.match(r.reason, /Production writes are blocked/);
+      assert.equal(confirmCount, 0);
+    } finally { delete process.env.SQLCMDSERVER; }
+    // Production named through split quotes or an escape is still production.
+    for (const cmd of ['sqlcmd -S pr""od-sql -Q "DELETE FROM dbo.T"', String.raw`sqlcmd -S $'\x70rod-sql' -Q "DELETE FROM dbo.T"`]) {
+      const r = await run(cmd, true);
+      assert.equal(blocked(r), true, cmd);
+      assert.match(r.reason, /Production writes are blocked/, cmd);
+      assert.equal(confirmCount, 0, `${cmd}: no yes/no`);
+    }
+    // One question for the whole line, DROP/TRUNCATE text included, and it says so.
+    for (const cmd of ['sqlcmd -S dev-sql -Q "SELECT 1"; psql -c "DROP TABLE dbo.T"', 'sqlcmd -S dev-sql -Q "SELECT 1" $(psql -c "DROP TABLE dbo.T")']) {
+      assert.equal(blocked(await run(cmd, true)), false, cmd);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked once`);
+      assert.match(lastConfirm, /^SQL from the shell[\s\S]*holds DROP or TRUNCATE text/, cmd);
+    }
+    // A read whose string only mentions DROP TABLE runs with no question.
+    assert.equal(blocked(await run(`sqlcmd -S dev-sql -Q "SELECT 'DROP TABLE x' AS note"`, false)), false);
+    assert.equal(confirmCount, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
