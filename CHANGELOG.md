@@ -6,6 +6,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **A malformed Azure tenant ID names its own fix on the desktop set-up card.**
+  When the configured tenant ID is neither a GUID nor a domain name, the card
+  now says "Check the configured Azure tenant ID." with `coop onboard
+  --config-only`, where it said Azure sign-in was missing and offered
+  `az login`.
 - **A session can no longer relabel production as dev.** The guardrails read
   the SQL target's environment from coop's managed MCP config
   (`mcp-adapter.json` and the launch copies under `mcp/` in the agent folder)
