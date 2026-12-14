@@ -3321,6 +3321,17 @@ await t("SQL run from the shell: a read runs, a write or unreadable SQL asks, pr
     // DROP from a SQL client asks once, as SQL, not again as a destructive command.
     await run('sqlcmd -S dev-sql -Q "DROP TABLE dbo.T"', true);
     assert.equal(confirmCount, 1);
+    // A read-only SQL client call does not hide DROP/TRUNCATE text that something
+    // else on the same line runs or writes: that part still asks, once.
+    for (const cmd of [
+      'sqlcmd -S dev-sql -Q "SELECT 1"; psql -c "DROP TABLE dbo.T"',
+      'sqlcmd -S dev-sql -Q "SELECT 1" && mysql -e "TRUNCATE TABLE dbo.T"',
+      'sqlcmd -S dev-sql -Q "SELECT 1"; echo "DROP TABLE dbo.T" > drop.sql',
+    ]) {
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes runs it`);
+    }
     // A write that names production is a production write: no unlock, no approval path.
     for (const cmd of ['sqlcmd -S prod-sql -Q "DELETE FROM dbo.T"', "sqlpackage /Action:Publish /SourceFile:a.dacpac /TargetServerName:sales-production.database.windows.net"]) {
       const r = await run(cmd, true);

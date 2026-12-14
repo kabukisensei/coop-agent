@@ -3198,8 +3198,16 @@ function dangerLabel(cmd: string): string | null {
   // search for the words and run nothing. A command substitution, a backtick or a
   // process substitution can run SQL out of view, so it still asks, as does any
   // segment that writes, redirects or runs a program (`echo "DROP …" | sqlcmd`).
-  // A SQL client's own SQL is judged by the sql-shell rule, which asks once.
-  if (/\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i.test(cmd) && !commandOnlyReads(cmd) && !shellSqlCalls(cmd).length) return "destructive SQL (DROP/TRUNCATE)";
+  // A SQL client's own SQL is judged by the sql-shell rule, which asks once, so only
+  // the parts of the line that are not SQL client calls are searched here: a read
+  // by `sqlcmd` must not hide a DROP that `psql` or a redirect carries on the same line.
+  const dropText = /\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i;
+  if (dropText.test(cmd) && !commandOnlyReads(cmd)) {
+    const outsideSqlClients = splitShellSegments(cmd)
+      .filter(({ segment }) => !shellSqlCalls(segment).length && !commandOnlyReads(segment))
+      .map(({ segment }) => segment).join("\n");
+    if (dropText.test(outsideSqlClients)) return "destructive SQL (DROP/TRUNCATE)";
+  }
   return null;
 }
 
