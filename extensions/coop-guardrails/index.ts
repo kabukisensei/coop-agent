@@ -4485,6 +4485,120 @@ const COOP_WRITES_MCP_CONFIG = /(?<![A-Za-z0-9_.-])coop(?:\.(?:cmd|ps1|exe|bat))
 /** coop subcommands that are no launch and leave the config as it is (bin/coop.ps1). */
 const COOP_KEEPS_MCP_CONFIG = new Set(["--no-launch", "doctor", "update", "install", "web", "profile", "teamai", "context-budget", "unlock-prod", "init", "project", "folders", "startup", "cleanup", "settings", "new-skill", "new-prompt", "release", "data-doc", "catalog", "schema", "support", "feedback", "fabric", "fab", "add", "remove", "uninstall", "list", "config", "pi", "version", "--version", "-V", "help", "--help", "-h"]);
 
+/** Stand-ins for the characters of a shell word that the shell takes as they
+ *  stand (see shellWordLiterals). */
+const SHELL_LITERAL_CHARS = "*?[]{},";
+const shellLiteral = (ch: string) => (SHELL_LITERAL_CHARS.includes(ch) ? String.fromCharCode(0xe000 + SHELL_LITERAL_CHARS.indexOf(ch)) : ch);
+const withoutShellLiterals = (text: string) => text.replace(/[\uE000-\uE006]/g, (c) => SHELL_LITERAL_CHARS[c.charCodeAt(0) - 0xe000]);
+
+/** One shell word (as shellWords splits it) with its quotes removed, where each
+ *  `*`, `?`, `[`, `]`, `{`, `}` and `,` the shell would not expand is swapped for
+ *  a stand-in: one inside '…', "…" or $'…', and with `escapes` (bash) one after a
+ *  backslash, which is dropped. Without `escapes` a backslash is a plain
+ *  character, as in a Windows path. A `${NAME}` is kept as written. So only a
+ *  character the shell expands still reads as a glob or a brace
+ *  (firstShellExpansion); withoutShellLiterals gives the plain text back. */
+function shellWordLiterals(raw: string, escapes: boolean): string {
+  let out = "", quote = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "$" && raw[i + 1] === "{" && quote !== "'") {
+      const end = raw.indexOf("}", i);
+      if (end > 0) { out += raw.slice(i, end + 1); i = end; continue; }
+    }
+    if (!quote) {
+      if (ch === "$" && raw[i + 1] === "'") {
+        const body = decodeAnsiC(raw, i + 2);
+        if (body) { out += [...body.text].map(shellLiteral).join(""); i = body.end; continue; }
+        quote = "'"; i++; continue;
+      }
+      if (ch === "'" || ch === '"') { quote = ch; continue; }
+      if (ch === "\\" && escapes && i + 1 < raw.length) { out += shellLiteral(raw[++i]); continue; }
+      out += ch;
+      continue;
+    }
+    if (ch === quote) { quote = ""; continue; }
+    if (ch === "\\" && escapes && quote === '"' && /["\\$`]/.test(raw[i + 1] || "")) { out += shellLiteral(raw[++i]); continue; }
+    out += shellLiteral(ch);
+  }
+  return out;
+}
+
+/** Where the first character the shell expands sits in a word read by
+ *  shellWordLiterals, or -1: `*`, `?`, a `[…]` set, or a brace expansion
+ *  (`{a,b}`, `{1..3}`). A lone `{`, `{}`, `{a}` and `HEAD@{1}` expand to nothing. */
+function firstShellExpansion(word: string): number {
+  for (let i = 0; i < word.length; i++) {
+    const ch = word[i];
+    if (ch === "*" || ch === "?") return i;
+    if (ch === "[" && word.indexOf("]", i + 2) > 0) return i;
+    if (ch === "{" && /^\{[^{}]*(?:(?:,|\.\.)[^{}]*\}|\{)/.test(word.slice(i))) return i;
+  }
+  return -1;
+}
+
+/** The patterns a word's brace expansions stand for (`a.{b,c}` is `a.b` and
+ *  `a.c`; a `{1..3}` range becomes `*`), or null when there are too many or a
+ *  brace this does not read: the caller then takes it that any name could match. */
+function braceAlternatives(pattern: string, budget = { left: 64 }): string[] | null {
+  const group = /\{([^{}]*)\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = group.exec(pattern))) {
+    if (!m[1].includes(",") && !m[1].includes("..")) continue;
+    const out: string[] = [];
+    for (const alternative of m[1].includes(",") ? m[1].split(",") : ["*"]) {
+      if (--budget.left < 0) return null;
+      const more = braceAlternatives(pattern.slice(0, m.index) + alternative + pattern.slice(m.index + m[0].length), budget);
+      if (!more) return null;
+      out.push(...more);
+    }
+    return out;
+  }
+  return firstShellExpansion(pattern.replace(/[*?[\]]/g, "")) >= 0 ? null : [pattern];
+}
+
+/** Could one part of a glob (the text between two path separators, read by
+ *  shellWordLiterals) match this file or folder name? `*` and `?` skip a dot
+ *  name unless the pattern starts with a dot, as in bash. */
+function globPartCouldMatch(part: string, name: string, ignoreCase: boolean): boolean {
+  const patterns = braceAlternatives(part);
+  if (!patterns) return true;
+  return patterns.some((pattern) => {
+    if (name.startsWith(".") && !pattern.startsWith(".")) return false;
+    let rx = "";
+    for (let i = 0; i < pattern.length; i++) {
+      const ch = pattern[i];
+      const close = ch === "[" ? pattern.indexOf("]", i + 2) : -1;
+      if (ch === "*") rx += ".*";
+      else if (ch === "?") rx += ".";
+      else if (close > 0) { rx += `[${withoutShellLiterals(pattern.slice(i + 1, close)).replace(/^!/, "^").replace(/[\\\]]/g, "\\$&")}]`; i = close; }
+      else rx += withoutShellLiterals(ch).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+    try { return new RegExp(`^${rx}$`, ignoreCase ? "i" : "").test(name); } catch { return true; }
+  });
+}
+
+/** Can a glob, as its parts below one folder, expand to the path `target` (the
+ *  folder names from that same folder down), or with `below` to anything under
+ *  it? A glob stands for paths of exactly as many parts as it has, so `/*`
+ *  reaches nothing four folders down; a `**` part stands for no folder or any
+ *  number of them, dot names left out. */
+function globCouldReach(parts: string[], target: string[], below: boolean, ignoreCase: boolean): boolean {
+  const from = (p: number, t: number): boolean => {
+    if (t === target.length) return below || p === parts.length;
+    if (p === parts.length) return false;
+    if (parts[p].includes("**")) {
+      for (let skip = t; skip <= target.length; skip++) {
+        if (from(p + 1, skip)) return true;
+        if (skip < target.length && target[skip].startsWith(".")) break;
+      }
+      return false;
+    }
+    return globPartCouldMatch(parts[p], target[t], ignoreCase) && from(p + 1, t + 1);
+  };
+  return from(0, 0);
+}
+
 /** A shell command that can reach a managed MCP config. Fail closed: it names
  *  the file, a launch copy, the agent dir's variables or the generator in any
  *  spelling (quotes and backslash escapes dropped first); a word resolves to the
@@ -4508,17 +4622,27 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
   const holdsMcp = (k: string) => agents.some((a) => k === a || (a.startsWith(`${k}/`) && (k === profile || k.startsWith(`${profile}/`))));
   const home = coopHomeDir();
   const expand = (t: string) => t.replace(/^~(?=$|[\\/])/, home).replace(/\$\{(?:HOME|USERPROFILE)\}|\$env:(?:HOME|USERPROFILE)\b|%(?:HOME|USERPROFILE)%|\$(?:HOME|USERPROFILE)\b/gi, home);
-  // Could one glob part match this name? `*` skips a dot name, as in bash.
-  const globCould = (part: string, name: string) => {
-    if (part.includes("{")) return true;
-    if (name.startsWith(".") && !part.startsWith(".")) return false;
-    const rx = part.replace(/[.+^$()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".").replace(/\[!/g, "[^");
-    try { return new RegExp(`^${rx}$`, win ? "i" : "").test(name); } catch { return true; }
+  // Could a glob below the folder `head` expand to the config, or (for a command
+  // that does more than read) to the agent folder or a folder above it inside the
+  // profile folder? The same paths a plain word is checked against, below.
+  const globReaches = (head: string, parts: string[], alsoFolders: boolean): boolean => {
+    if (inMcp(head)) return true;
+    for (const a of agents) {
+      if (head !== a && !a.startsWith(`${head}/`)) continue;
+      const down = head === a ? [] : a.slice(head.length + 1).split("/");
+      if (globCouldReach(parts, [...down, "mcp"], true, win) || globCouldReach(parts, [...down, "mcp-adapter.json"], false, win)) return true;
+      if (!alsoFolders) continue;
+      for (let n = 1; n <= down.length; n++) {
+        if (holdsMcp(`${head}/${down.slice(0, n).join("/")}`) && globCouldReach(parts, down.slice(0, n), false, win)) return true;
+      }
+    }
+    return false;
   };
   let dir = nearestRealPath(resolve(cwd || "."));
   for (const { segment } of splitShellSegments(cmd || "")) {
     const word = resolveCommandWord(segment);
-    const toks = shellWords(segment.trim()).map((w) => w.word.replace(/^[({]+/, ""));
+    const words = shellWords(segment.trim());
+    const toks = words.map((w) => w.word.replace(/^[({]+/, ""));
     // coop at the command position: a launch (no subcommand, or words for Pi) writes the config.
     if (word && !word.unparsable) {
       const run = shellWords(segment.slice(word.charOffset)).map((w) => w.word);
@@ -4527,31 +4651,34 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
     const first = programName(toks[0] || "");
     const moves = first === "cd" || first === "pushd";
     const reads = moves || segmentOnlyReads(segment);
-    for (const [at, tok] of toks.entries()) {
-      const bare = tok.replace(/^\d*[<>&|]+/, "");
-      for (const raw of new Set([bare, bare.replace(/\\(.)/g, "$1"), bare.slice(bare.indexOf("=") + 1)])) {
-        const v = expand(raw);
+    for (const [at, { raw }] of words.entries()) {
+      // The word as bash reads it (a backslash escapes) and as a Windows path
+      // (a backslash is a separator), whole and after a `name=`.
+      const views = new Set<string>();
+      for (const escapes of [false, true]) {
+        const bare = shellWordLiterals(raw, escapes).replace(/^\(+/, "").replace(/^\d*[<>&|]+/, "");
+        views.add(bare).add(bare.slice(bare.indexOf("=") + 1));
+      }
+      for (const view of views) {
+        const v = expand(view);
         if (!v || /[$`]/.test(v)) continue;
-        const wild = v.search(/[*?[{]/);
+        const wild = firstShellExpansion(v);
         if (wild >= 0) {
           const cut = Math.max(v.lastIndexOf("/", wild), v.lastIndexOf("\\", wild));
-          const part = v.slice(cut + 1).split(/[\\/]/)[0];
+          const parts = v.slice(cut + 1).split(/[\\/]+/).filter(Boolean);
           let head: string;
-          try { head = key(nearestRealPath(resolveDir(cut >= 0 ? v.slice(0, cut + 1) : ".", dir))); } catch { continue; }
-          if (inMcp(head)) return true;
-          for (const a of agents) {
-            if (head === a && (globCould(part, "mcp") || globCould(part, "mcp-adapter.json"))) return true;
-            if (a.startsWith(`${head}/`) && globCould(part, a.slice(head.length + 1).split("/")[0])) return true;
-          }
+          try { head = key(nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(v.slice(0, cut + 1)) : ".", dir))); } catch { continue; }
+          if (globReaches(head, parts, !reads && at > 0)) return true;
           continue;
         }
+        const plain = withoutShellLiterals(v);
         let full: string;
-        try { full = resolveDir(v, dir); } catch { continue; }
+        try { full = resolveDir(plain, dir); } catch { continue; }
         const named = (k: string) => inMcp(k) || (!reads && at > 0 && holdsMcp(k));
         if (named(key(full))) return true;
-        if (!(/[\/\\]/.test(v) || /\.json$/i.test(v))) continue;
+        if (!(/[\/\\]/.test(plain) || /\.json$/i.test(plain))) continue;
         try { if (named(key(nearestRealPath(full)))) return true; } catch { /* not a path */ }
-        if (writesManagedMcpConfig(v, dir, agentDir)) return true;
+        if (writesManagedMcpConfig(plain, dir, agentDir)) return true;
       }
     }
     if (moves && toks[1] && !toks[1].startsWith("-")) {

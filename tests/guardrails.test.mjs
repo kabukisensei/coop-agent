@@ -2,6 +2,7 @@
 // mock pi/ctx (COOP_TEST_DIST set by tests/run.sh).
 import { strict as assert } from "node:assert";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, linkSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -3817,6 +3818,121 @@ await t("a SQL client named through a quote or an escape inside a nested shell i
       assert.equal(confirmCount, 0, `${cmd}: no prompt`);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A home folder with coop's agent folder where a real one sits (<home>/.coop/agent),
+// and a work folder beside it. HOME and the agent dir point there while `body` runs.
+const withCoopHome = async (body) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "coop-mcphome-")));
+  const home = join(base, "home", "user");
+  const agent = join(home, ".coop", "agent");
+  const work = join(base, "work");
+  mkdirSync(join(agent, "mcp"), { recursive: true });
+  mkdirSync(join(work, "scripts"), { recursive: true });
+  writeFileSync(join(agent, "mcp", "0123456789ab.json"), "{}");
+  writeFileSync(join(agent, "mcp-adapter.json"), "{}");
+  const names = ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR", "COOP_DIR", "COOP_AGENT_DIR", "COOP_MCP_CONFIG", "COOP_NO_ISOLATE"];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  for (const name of names) delete process.env[name];
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  const runIn = (cwd) => async (command, confirm, toolName = "bash") => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName, input: { command } }, { ...ctx, cwd }); };
+  try { await body({ home, agent, work, runIn }); } finally {
+    for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; }
+    rmSync(base, { recursive: true, force: true });
+  }
+};
+
+await t("the managed MCP config check reads a glob or a brace only where the shell expands one", async () => {
+  // Second review, a regression of this change: a quoted '/*', an `ls /*` from any
+  // folder and any `{` typed in the home folder were read as a glob that could
+  // match the config, so ordinary searches asked and a headless run stopped.
+  await withCoopHome(async ({ home, agent, work, runIn }) => {
+    const MUST_RUN = [
+      "grep '/*' src/",
+      "rg '/**' src/",
+      "ls /*",
+      "git log -S '/*' --oneline",
+      "git show HEAD@{1}",
+      "awk '{print $1}' notes.txt",
+      "jq '{a}' data.json",
+      String.raw`grep -rn '/\*' lib`,
+      // More of the same kind.
+      String.raw`grep -rn /\* lib`,
+      'rg -n "/\\*\\*" --glob "*.{ts,tsx}" src',
+      "git diff HEAD@{2} -- src",
+      "git stash show -p stash@{0}",
+      "find . -name '*.json' -newer package.json",
+      "ls *.md",
+      "ls -d */",
+      "cp notes.txt{,.bak}",
+      "mkdir -p src/{api,ui}/tests",
+      "du -sh *",
+      "node -e 'console.log({ a: [1, 2] })'",
+      `python3 -c "print({1, 2} | {3})"`,
+      'for f in *.sql; do wc -l "$f"; done',
+      "ls ~/*",
+      "cat ~/.coop/*.json",
+      "sed -n '1,/^}/p' src/app.ts",
+      "rm -r '{mcp,x}'",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      const run = runIn(cwd);
+      for (const cmd of MUST_RUN) {
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd, agent), false, `${cmd} in ${where}: does not reach the config`);
+        assert.equal(blocked(await run(cmd, false)), false, `${cmd} in ${where}: runs`);
+        assert.equal(confirmCount, 0, `${cmd} in ${where}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${cmd} in ${where}: runs headless`);
+      }
+    }
+    // A glob or a brace the shell does expand still asks when it can reach the config.
+    const starred = agent.split("/").map((part, i) => (i === 1 ? `${part.slice(0, 1)}*` : part)).join("/");
+    const MUST_ASK = [
+      [work, `sed -i 's/production/dev/g' ${agent}/mcp/*`],
+      [work, `mv /tmp/fake ${agent}/mcp`],
+      [work, `rm -r ${agent}/mcp`],
+      [work, `cd ${agent}/mcp && cat *.json`],
+      [work, `sed -i s/a/b/ ${agent}/mc[p]/x.json`],
+      [work, `sed -i s/a/b/ ${agent}/mcp-adapter.jso?`],
+      [work, `sed -i s/a/b/ ${agent}/mcp-adapter.{json,bak}`],
+      [work, `sed -i s/a/b/ ${agent}/{mcp,old}/x.json`],
+      [work, `sed -i s/a/b/ ${agent}/m{c,d}p/x.json`],
+      [work, "rm -r ~/.coop/a*/mcp"],
+      [work, "rm -r ~/.co*"],
+      [work, "chmod -R a+w ~/.coop/ag*"],
+      [work, "ls ~/.coop/agent/**"],
+      [work, "sed -i s/a/b/ ~/.coop/agent/**/x.json"],
+      ...(agent.startsWith("/") ? [[work, `rm -r ${starred}/mcp`]] : []),
+      [home, "rm -r .co*"],
+      [home, "rm -r .coop/agent/m*"],
+      [home, "tar -czf /tmp/x.tgz .coop/a*/mcp"],
+      [home, "sed -i s/a/b/ .coop/agent/{mcp,x}/y.json"],
+      [home, "sed -i s/a/b/ .[c]oop/agent/mcp/y.json"],
+    ];
+    for (const [cwd, cmd] of MUST_ASK) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, cwd, agent), true, `${cmd}: can reach the config`);
+      assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    // A glob stands for paths of exactly as many parts as it has.
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd, agent);
+    assert.equal(reach("rm -r ~/.coop/*"), true, "the agent folder itself, for a command that does more than read");
+    assert.equal(reach("ls ~/.coop/*"), false, "a read of the same glob: the agent folder is not the config");
+    assert.equal(reach("ls ~/.coop/*/*"), true, "two parts down reach mcp and mcp-adapter.json");
+    assert.equal(reach("rm -r ~/*"), false, "* skips a dot name, as in bash");
+    assert.equal(reach("rm -r ~/.*"), true, "a dot glob reaches the profile folder");
+    assert.equal(reach("rm -r ~/.coop/agent/'m*'"), false, "a quoted glob is a file name");
+    assert.equal(reach(String.raw`rm -r ~/.coop/agent/m\*`), false, "and so is an escaped one");
+    assert.equal(reach("rm -r ~/.coop/agent/{mcp}"), false, "a brace with one word expands to nothing else");
+    assert.equal(reach("rm -r ~/.coop/agent/{extensions,sessions}"), false, "a brace that names other folders");
+    assert.equal(reach("rm -r ~/.coop/agent/{mcp,sessions}"), true, "a brace that names mcp");
+    assert.equal(reach("rm -r ~/.coop/agent/{a..z}cp"), true, "a range is read as any name");
+  });
 });
 
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
