@@ -386,6 +386,10 @@ await check("welcome: a first failed Azure check gets the same set-up item and c
     [`Azure token check failed for tenant dev.example (not an auth error): this tenant id does not exist (AADSTS90002); the configured tenant id is wrong; continuing. — ${tenantFix}`, "azure-tenant", "Check the configured Azure tenant ID.", "coop onboard --config-only"],
   ];
   for (const [notice, id, text, command] of first) assert.deepEqual(setupItem(notice), { id, text, command, detail: notice });
+  // A tenant id that is neither a GUID nor a domain name (lib/common.ps1
+  // Invoke-CoopAzPreflight) skips the sign-in: the fix is the tenant id, not az login (#664).
+  const badTenant = "Azure tenant id is not a GUID or domain name; skipping Azure sign-in. — fix fabric.tenant_id in .coop/project.yml or run: coop onboard --config-only";
+  assert.deepEqual(setupItem(badTenant), { id: "azure-tenant", text: "Check the configured Azure tenant ID.", command: "coop onboard --config-only", detail: badTenant });
   // The Warehouse sign-in notice that follows a signed-out launch is the same item: the tenant command stays.
   const items = setupItems({ loginPresent: true, notices: [first[0][0], "live SQL sign-in unavailable: Azure authentication is required; run az login"] });
   assert.deepEqual(items.map((item) => [item.id, item.command]), [["azure", login]]);

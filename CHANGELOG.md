@@ -55,6 +55,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   opens a config file to edit. Reading them is unchanged, and the title and
   body of `gh pr` / `gh issue` are prose, not paths. A `core.hooksPath` that
   already points into the work tree is not handled yet.
+- **A malformed Azure tenant ID names its own fix on the desktop set-up card.**
+  When the configured tenant ID is neither a GUID nor a domain name, the card
+  now says "Check the configured Azure tenant ID." with `coop onboard
+  --config-only`, where it said Azure sign-in was missing and offered
+  `az login`.
 - **Staging aimed at the repository from somewhere else now counts for the
   commit (#676).** `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add
   src/app.py && git commit` was read as staging in `/tmp` and skipped. An earlier
