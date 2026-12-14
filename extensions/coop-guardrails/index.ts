@@ -3714,11 +3714,12 @@ const namesSqlClient = (word: ShellWord) => namedInShellText(SQL_CLIENT_WORD, wo
 /** Does this simple command only read, with nothing that could run its text?
  *  A read-only program (READ_ONLY_PROGRAMS), a git verb that keeps the work tree
  *  with no option before it, a name lookup or a plain text filter, with no
- *  `NAME=value` before it and no redirect but input, `/dev/null` or `2>&1`. */
-function simpleCommandOnlyReads(c: SimpleShellCommand): boolean {
+ *  `NAME=value` before it and no redirect but input, `/dev/null` or `2>&1`
+ *  (`toFile` lets a redirect to a file through: text written there is not run). */
+function simpleCommandOnlyReads(c: SimpleShellCommand, toFile = false): boolean {
   const head = c.words[0];
   if (!head || head.dynamic || c.assigns.length) return false;
-  if (c.redirects.some((r) => !(r.op === "<" || (r.target.text === "/dev/null" && !r.target.dynamic) || (/^[<>]&$/.test(r.op) && /^(\d+|-)$/.test(r.target.text))))) return false;
+  if (!toFile && c.redirects.some((r) => !(r.op === "<" || (r.target.text === "/dev/null" && !r.target.dynamic) || (/^[<>]&$/.test(r.op) && /^(\d+|-)$/.test(r.target.text))))) return false;
   const name = programName(head.text);
   const args = c.words.slice(1).map((w) => w.text);
   if (name === "git") return GIT_KEEPS_WORKTREE.has(args[0] || "");
@@ -3734,8 +3735,8 @@ function simpleCommandOnlyReads(c: SimpleShellCommand): boolean {
  *  word, not an option or its glued value, not a redirect target or a variable)
  *  of a command that only reads, in a pipeline where every command only reads
  *  (`grep -rn sqlcmd docs | sort`, `man sqlcmd`, `which bcp`). */
-function sqlClientNameIsProse(c: SimpleShellCommand, pipeline: SimpleShellCommand[], names: (word: ShellWord) => boolean = namesSqlClient): boolean {
-  if (!pipeline.every(simpleCommandOnlyReads)) return false;
+function shellNameIsProse(c: SimpleShellCommand, pipeline: SimpleShellCommand[], names: (word: ShellWord) => boolean = namesSqlClient, toFile = false): boolean {
+  if (!pipeline.every((part) => simpleCommandOnlyReads(part, toFile))) return false;
   if (c.assigns.some(names) || c.redirects.some((r) => names(r.target))) return false;
   return c.words.every((w, i) => !names(w) || (i > 0 && !/^[-+]/.test(w.text)));
 }
@@ -3758,7 +3759,7 @@ function shellNameUse(commands: SimpleShellCommand[], names: (word: ShellWord) =
   for (const [i, c] of commands.entries()) {
     if (!strictWords({ commands: [c] }).some(names)) continue;
     named = true;
-    if (!sqlClientNameIsProse(c, pipelineAt(commands, i), names)) return "runs";
+    if (!shellNameIsProse(c, pipelineAt(commands, i), names)) return "runs";
   }
   return named ? "prose" : "none";
 }
@@ -4480,10 +4481,83 @@ export function writesManagedMcpConfig(p: string, cwd: string, agentDir: string 
  *  copy (`<12 hex>.json`), the variables that say where the agent dir and the
  *  launch copy are, a COOP_DIR-based agent path, and the generator itself. */
 const MANAGED_MCP_NAMED = /mcp-adapter\.json|(?<![0-9A-Za-z_-])[0-9a-f]{12}\.json|COOP_MCP_CONFIG|PI_CODING_AGENT_DIR|COOP_AGENT_DIR|COOP_DIR[^\s;|&]*agent|mcp_config\.py/i;
-/** coop commands that write the config again from `.coop/project.yml`, which a session can edit. */
-const COOP_WRITES_MCP_CONFIG = /(?<![A-Za-z0-9_.-])coop(?:\.(?:cmd|ps1|exe|bat))?\s+(?:(?:dev\s+)?(?:sync|launch-spec)|onboard|desktop)(?![A-Za-z0-9_-])/i;
-/** coop subcommands that are no launch and leave the config as it is (bin/coop.ps1). */
+/** coop's launcher wherever a shell text can hold it: the bare name or a path to
+ *  it, with or without its Windows suffix. Not a folder on the way somewhere
+ *  (`coop/src`), another file (`coop.md`) or a longer name (`.coop`, `coop-agent`). */
+const COOP_PROGRAM = /(?<![A-Za-z0-9_.-])coop(?:\.(?:cmd|ps1|exe|bat))?(?![A-Za-z0-9_.:\\/-])/i;
+/** The two scripts that write the config when run directly: `coop sync` and
+ *  `coop onboard` run them, and only the launcher keeps a session from rewriting it. */
+const MCP_CONFIG_SCRIPT = /(?<![A-Za-z0-9_-])(?:sync\.ps1|onboard\.py)(?![A-Za-z0-9_-])/i;
+/** coop subcommands that are no launch and leave the config as it is (the
+ *  dispatch table at the end of bin/coop.ps1). Every other first word, and no
+ *  word at all, starts Pi, and a launch writes the config again from
+ *  `.coop/project.yml`, which a session can edit; so do `sync`, `onboard`,
+ *  `desktop` and `launch-spec` as far as this check goes. */
 const COOP_KEEPS_MCP_CONFIG = new Set(["--no-launch", "doctor", "update", "install", "web", "profile", "teamai", "context-budget", "unlock-prod", "init", "project", "folders", "startup", "cleanup", "settings", "new-skill", "new-prompt", "release", "data-doc", "catalog", "schema", "support", "feedback", "fabric", "fab", "add", "remove", "uninstall", "list", "config", "pi", "version", "--version", "-V", "help", "--help", "-h"]);
+
+/** Is this simple command coop itself with a subcommand that leaves the config
+ *  as it is? `coop dev <x>` is `<x>`, as bin/coop.ps1 unwraps it (`coop dev` alone
+ *  prints the maintainer commands). A subcommand the shell still expands is not read. */
+function coopCallKeepsMcpConfig(c: SimpleShellCommand): boolean {
+  const head = c.words[0];
+  if (!head || head.dynamic || cliName(head.text) !== "coop") return false;
+  let args = c.words.slice(1);
+  if (args[0] && !args[0].dynamic && args[0].text === "dev") {
+    if (!args[1] || (!args[1].dynamic && ["help", "--help", "-h"].includes(args[1].text))) return true;
+    args = args.slice(1);
+  }
+  return !!args[0] && !args[0].dynamic && COOP_KEEPS_MCP_CONFIG.has(args[0].text);
+}
+
+/** Does a shell line run something that writes the managed MCP config again:
+ *  coop in any way but a subcommand that keeps it, or one of the two scripts
+ *  behind `coop sync` and `coop onboard`? The same reading as the SQL client
+ *  rule: the name is looked for in every reading of the line (namedInShellText),
+ *  wherever it sits (after `if` or `time`, behind a redirect, in `$(…)`, in the
+ *  string `bash -c`, `eval` or `ssh` runs). A line that holds it runs unasked only
+ *  when the strict reader reads the line in full and every command that names it
+ *  is one of these: a command that only reads or only writes text to a file and
+ *  holds the name as a plain argument (`cat scripts/onboard.py`, `grep -rn "coop
+ *  sync" docs`, `echo "coop notes" >> notes.md`); a `gh pr` or `gh issue` command
+ *  (its title and body go to GitHub); a `cd`; or, for coop, the launcher itself
+ *  at the command position with a subcommand that keeps the config (`coop
+ *  doctor`, `coop dev version`), also inside a word that is a command line
+ *  itself. The text of a here-document that cat, tee or git take is not read
+ *  when nothing on the line can run it. */
+function runsMcpConfigWriter(cmd: string, powershell: boolean): boolean {
+  const line = (/\$\(|`/.test(cmd) ? cmd : blankDataHereDocs(cmd)).trim();
+  const read = readShellStrictly(line, powershell);
+  for (const name of [COOP_PROGRAM, MCP_CONFIG_SCRIPT]) {
+    const names = (word: ShellWord) => namedInShellText(name, word.text, true) !== null;
+    if (!namedInShellText(name, line) && !(read && strictWords(read).some(names))) continue;
+    // Does this line run it? A line that is not read in full, or where no word holds the name, does.
+    const runs = (commands: SimpleShellCommand[] | null, depth: number): boolean => {
+      if (!commands) return true;
+      let held = false;
+      for (const [i, c] of commands.entries()) {
+        const holding = strictWords({ commands: [c] }).filter(names);
+        if (!holding.length) continue;
+        held = true;
+        if (shellNameIsProse(c, pipelineAt(commands, i), names, true)) continue;
+        const head = c.words[0];
+        const program = head && !head.dynamic && !c.assigns.length ? programName(head.text) : "";
+        if (program === "gh" && /^(?:pr|issue)$/.test(c.words.slice(1).find((w) => !w.text.startsWith("-"))?.text || "")) continue;
+        if (name !== COOP_PROGRAM) return true;
+        if (program === "cd" || program === "pushd" || program === "popd") continue;
+        for (const word of holding) {
+          // The launcher itself: fine as the command word with a subcommand that keeps the config.
+          if (!word.dynamic && cliName(word.text) === "coop") { if (word === head && coopCallKeepsMcpConfig(c)) continue; return true; }
+          // Any other word that holds the name may be a command line: read it the same way.
+          const inner = depth < 3 ? readShellStrictly(word.text) : null;
+          if (!inner || (strictWords(inner).length === 1 && strictWords(inner)[0].text === word.text) || runs(inner.commands, depth + 1)) return true;
+        }
+      }
+      return !held;
+    };
+    if (runs(read ? read.commands : null, 0)) return true;
+  }
+  return false;
+}
 
 /** Stand-ins for the characters of a shell word that the shell takes as they
  *  stand (see shellWordLiterals). */
@@ -4601,18 +4675,20 @@ function globCouldReach(parts: string[], target: string[], below: boolean, ignor
 
 /** A shell command that can reach a managed MCP config. Fail closed: it names
  *  the file, a launch copy, the agent dir's variables or the generator in any
- *  spelling (quotes and backslash escapes dropped first); a word resolves to the
- *  file, the agent's `mcp` folder or anything in it (after a literal `cd`, along
- *  links, or as a glob that can match them); a command that does more than read
- *  names the agent folder itself; or it runs coop in a way that writes the
- *  config again (`coop sync`, `coop launch-spec`, `coop onboard`, `coop desktop`,
- *  a nested launch). Reading it is fine with the read tool; from the shell the
- *  command could just as well rewrite it, so it asks. */
-export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: string = coopAgentDir()): boolean {
+ *  spelling (quotes and backslash escapes dropped first); it runs coop in a way
+ *  that writes the config again, or one of the scripts that do (runsMcpConfigWriter);
+ *  a word resolves to the file, the agent's `mcp` folder or anything in it (after
+ *  a literal `cd`, along links, or as a glob or brace the shell expands and that
+ *  can reach them); or a command that does more than read names the agent folder
+ *  itself. A word that may be a command line itself (the string `bash -c` runs,
+ *  a `$(…)`) is read the same way, two levels down. Reading the config is fine
+ *  with the read tool; from the shell the command could just as well rewrite it,
+ *  so it asks. */
+export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: string = coopAgentDir(), powershell = false): boolean {
   const unquoted = (cmd || "").replace(/\\\r?\n/g, "").replace(/['"`^]/g, "");
   const texts = [cmd || "", unquoted, unquoted.replace(/\\/g, "")];
   if (texts.some((text) => MANAGED_MCP_NAMED.test(text))) return true;
-  if (!commandOnlyReads(cmd) && texts.some((text) => COOP_WRITES_MCP_CONFIG.test(text))) return true;
+  if (runsMcpConfigWriter(cmd || "", powershell)) return true;
   const win = process.platform === "win32";
   const key = (p: string) => { const k = p.replace(/\\/g, "/").replace(/\/+$/, ""); return win ? k.toLowerCase() : k; };
   const agents = [...new Set([key(resolve(agentDir)), key(nearestRealPath(agentDir))])];
@@ -4638,55 +4714,64 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
     }
     return false;
   };
-  let dir = nearestRealPath(resolve(cwd || "."));
-  for (const { segment } of splitShellSegments(cmd || "")) {
-    const word = resolveCommandWord(segment);
-    const words = shellWords(segment.trim());
-    const toks = words.map((w) => w.word.replace(/^[({]+/, ""));
-    // coop at the command position: a launch (no subcommand, or words for Pi) writes the config.
-    if (word && !word.unparsable) {
-      const run = shellWords(segment.slice(word.charOffset)).map((w) => w.word);
-      if (cliName(run[0] || "") === "coop" && (!COOP_KEEPS_MCP_CONFIG.has(run[1] || "") && run[1] !== "dev")) return true;
-    }
-    const first = programName(toks[0] || "");
-    const moves = first === "cd" || first === "pushd";
-    const reads = moves || segmentOnlyReads(segment);
-    for (const [at, { raw }] of words.entries()) {
-      // The word as bash reads it (a backslash escapes) and as a Windows path
-      // (a backslash is a separator), whole and after a `name=`.
-      const views = new Set<string>();
-      for (const escapes of [false, true]) {
-        const bare = shellWordLiterals(raw, escapes).replace(/^\(+/, "").replace(/^\d*[<>&|]+/, "");
-        views.add(bare).add(bare.slice(bare.indexOf("=") + 1));
-      }
-      for (const view of views) {
-        const v = expand(view);
-        if (!v || /[$`]/.test(v)) continue;
-        const wild = firstShellExpansion(v);
-        if (wild >= 0) {
-          const cut = Math.max(v.lastIndexOf("/", wild), v.lastIndexOf("\\", wild));
-          const parts = v.slice(cut + 1).split(/[\\/]+/).filter(Boolean);
-          let head: string;
-          try { head = key(nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(v.slice(0, cut + 1)) : ".", dir))); } catch { continue; }
-          if (globReaches(head, parts, !reads && at > 0)) return true;
-          continue;
+  // One command line, then each one a word of it may hold: what a `$(…)`, a
+  // backtick or a `<(…)` runs, and a quoted string with a blank in it (the string
+  // `bash -c`, `eval` or `ssh` runs).
+  const reaches = (text: string, from: string, depth: number): boolean => {
+    let dir = from;
+    for (const { segment } of splitShellSegments(text)) {
+      const words = shellWords(segment.trim());
+      // Each word as this shell reads it: in bash a backslash escapes the next character.
+      const toks = words.map((w) => withoutShellLiterals(shellWordLiterals(w.raw, !powershell)).replace(/^\(+/, ""));
+      const first = programName(toks[0] || "");
+      const moves = first === "cd" || first === "pushd";
+      const reads = moves || segmentOnlyReads(segment);
+      for (const [at, { raw }] of words.entries()) {
+        // The word as bash reads it (a backslash escapes) and as a Windows path
+        // (a backslash is a separator), whole and after a `name=`.
+        const views = new Set<string>();
+        for (const escapes of [false, true]) {
+          const bare = shellWordLiterals(raw, escapes).replace(/^\(+/, "").replace(/^\d*[<>&|]+/, "");
+          views.add(bare).add(bare.slice(bare.indexOf("=") + 1));
         }
-        const plain = withoutShellLiterals(v);
-        let full: string;
-        try { full = resolveDir(plain, dir); } catch { continue; }
-        const named = (k: string) => inMcp(k) || (!reads && at > 0 && holdsMcp(k));
-        if (named(key(full))) return true;
-        if (!(/[\/\\]/.test(plain) || /\.json$/i.test(plain))) continue;
-        try { if (named(key(nearestRealPath(full)))) return true; } catch { /* not a path */ }
-        if (writesManagedMcpConfig(plain, dir, agentDir)) return true;
+        for (const view of views) {
+          const v = expand(view);
+          if (!v || /[$`]/.test(v)) continue;
+          const wild = firstShellExpansion(v);
+          if (wild >= 0) {
+            const cut = Math.max(v.lastIndexOf("/", wild), v.lastIndexOf("\\", wild));
+            const parts = v.slice(cut + 1).split(/[\\/]+/).filter(Boolean);
+            let head: string;
+            try { head = key(nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(v.slice(0, cut + 1)) : ".", dir))); } catch { continue; }
+            if (globReaches(head, parts, !reads && at > 0)) return true;
+            continue;
+          }
+          const plain = withoutShellLiterals(v);
+          let full: string;
+          try { full = resolveDir(plain, dir); } catch { continue; }
+          const named = (k: string) => inMcp(k) || (!reads && at > 0 && holdsMcp(k));
+          if (named(key(full))) return true;
+          if (!(/[\/\\]/.test(plain) || /\.json$/i.test(plain))) continue;
+          try { if (named(key(nearestRealPath(full)))) return true; } catch { /* not a path */ }
+          if (writesManagedMcpConfig(plain, dir, agentDir)) return true;
+        }
+        if (depth >= 3) continue;
+        const inner = /\$\(|`|[<>]\(/.test(raw) ? raw.replace(/\$\(|[<>]\(|`|\)/g, " ") : toks[at];
+        if (/\S\s+\S/.test(inner) && reaches(inner, dir, depth + 1)) return true;
+      }
+      if (moves) {
+        // `cd -P <dir>`, `cd -- <dir>`; a bare `cd` goes home. `cd -` and a folder
+        // the shell still works out leave the folder as it was.
+        let at = 1;
+        while (at < toks.length && /^-[LPe@]+$/.test(toks[at])) at++;
+        if (toks[at] === "--") at++;
+        const to = toks[at] === undefined ? (first === "cd" ? home : "") : expand(toks[at]);
+        if (to && !(to.startsWith("-") && at === 1) && !/[$`]/.test(to)) { try { dir = nearestRealPath(resolveDir(to, dir)); } catch { /* keep the folder */ } }
       }
     }
-    if (moves && toks[1] && !toks[1].startsWith("-")) {
-      const to = expand(toks[1]);
-      if (!/[$`]/.test(to)) { try { dir = nearestRealPath(resolveDir(to, dir)); } catch { /* keep the folder */ } }
-    }
-  }
-  return false;
+    return false;
+  };
+  return reaches(cmd || "", nearestRealPath(resolve(cwd || ".")), 0);
 }
 const MANAGED_MCP_SELF_BLOCK = "coop guardrails: blocked. coop's MCP config sets which environment (dev, test or production) every SQL call reaches, so a session never writes it. Run `coop sync` or `coop onboard` in your own terminal to change the target.";
 /** Git's own hooks, config and info folder (#677): a hook runs on a plain
@@ -5221,7 +5306,7 @@ const powershellRule: Rule = {
       return (await session.permitProductionWrite(ctx, "danger-confirm", tool, `${sql.label}: ${shown(command)}`)) || ALLOW;
     }
     // The managed MCP config: its own question replaces the generic one.
-    if (touchesManagedMcpConfig(command, ctx.cwd)) return (await askManagedMcpConfig(ctx, tool, command, session)) || ALLOW;
+    if (touchesManagedMcpConfig(command, ctx.cwd, undefined, true)) return (await askManagedMcpConfig(ctx, tool, command, session, true)) || ALLOW;
     // A fabric-cicd deploy is judged the same way from PowerShell: production is
     // blocked here too, and the deploy question replaces the generic one.
     const cicd = await checkFabricCicd(ctx, tool, command, session);
@@ -5584,8 +5669,8 @@ const shellCommandRule: Rule = {
 /** The managed MCP config: a shell command that can reach it could rewrite the
  *  environment label, so the person sees it first; headless it is blocked.
  *  Null when the command does not touch it or the person said yes. */
-async function askManagedMcpConfig(ctx: ExtensionContext, tool: string, command: string, session: Session): Promise<Decision | null> {
-  if (!touchesManagedMcpConfig(command, ctx.cwd)) return null;
+async function askManagedMcpConfig(ctx: ExtensionContext, tool: string, command: string, session: Session, powershell = false): Promise<Decision | null> {
+  if (!touchesManagedMcpConfig(command, ctx.cwd, undefined, powershell)) return null;
   return await session.ask(ctx, {
     kind: "danger-confirm", tool, label: "managed MCP config", detail: "mcp-config",
     question: `This command touches coop's MCP config, which sets whether SQL calls reach dev, test or production:\n  ${shown(command)}\nA change there could make a production target look like dev to coop's checks. Run it?`,

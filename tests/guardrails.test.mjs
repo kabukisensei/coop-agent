@@ -3935,6 +3935,166 @@ await t("the managed MCP config check reads a glob or a brace only where the she
   });
 });
 
+await t("a coop launch, the scripts behind coop sync and a cd into the agent folder ask wherever they sit", async () => {
+  // Second review: the managed MCP config check was the only thing between a
+  // session and a rewrite of the config from a project file the session can edit,
+  // and these ran with no question: `coop dev -p`, a coop launch inside a nested
+  // shell, after `if` or behind a redirect, the two scripts run directly, and a
+  // `cd` with an option before the folder.
+  await withCoopHome(async ({ home, agent, work, runIn }) => {
+    const run = runIn(work);
+    const MUST_ASK = [
+      // coop dev <x> is <x>, as bin/coop.ps1 unwraps it.
+      "coop dev -p hi",
+      "coop dev desktop",
+      "coop dev onboard",
+      "coop dev sync",
+      "coop dev launch-spec --json",
+      "coop dev dev version",
+      // A launch: no subcommand, or a first word that is no coop command.
+      "coop",
+      "coop -p hi",
+      'coop "" doctor',
+      "coop $SUB",
+      "coop Doctor",
+      "coop docter",
+      // Wherever it sits.
+      'bash -c "coop -p hi"',
+      'sh -c "coop"',
+      "if coop -p hi; then :; fi",
+      "</dev/null coop -p hi",
+      String.raw`c\oop -p hi`,
+      'c""oop sync',
+      "! coop -p hi",
+      "time coop sync",
+      "echo $(coop -p hi)",
+      "echo `coop sync`",
+      "( coop sync )",
+      "{ coop sync; }",
+      "eval 'coop sync'",
+      'env -S "coop -p hi"',
+      "echo sync | xargs coop",
+      "ssh build-host coop sync",
+      "sudo coop sync",
+      "nohup coop -p hi &",
+      "env FOO=1 coop -p hi",
+      "watch -n 5 coop sync",
+      String.raw`bash -c 'c\oop sync'`,
+      String.raw`bash -c "\$'c\\x6fop' sync"`,
+      "coop doctor; coop sync",
+      "./bin/coop sync",
+      "coop.cmd sync",
+      "pwsh -NoProfile -File bin/coop.ps1 sync",
+      "pwsh bin/coop.ps1",
+      // The scripts coop sync and coop onboard run.
+      "pwsh -File scripts/sync.ps1",
+      "python3 scripts/onboard.py onboard --config-only",
+      "pwsh ./sync.ps1",
+      "python onboard.py --config-only",
+      'bash -c "pwsh scripts/sync.ps1"',
+      "cat scripts/onboard.py | python3 -",
+      "cp scripts/onboard.py /tmp/x.py",
+      // A word that is a command line itself, and text something may run.
+      'bash -c "sudo coop sync"',
+      'bash -c "coop doctor; coop"',
+      `python3 -c "import os; os.system('coop sync')"`,
+      'echo "coop sync" | bash',
+      "sh <<'EOF'\ncoop sync\nEOF",
+      "cat <<EOF > notes.md\n$(coop sync)\nEOF",
+      'gh pr create --body "$(coop sync)"',
+      "sudo coop doctor",
+      // cd: options before the folder, no folder at all, an escaped or quoted folder.
+      `cd -P ${agent} && rm -r mcp`,
+      `cd -- ${agent} && sed -i 's/production/dev/g' mcp/*`,
+      `cd -L -P -- ${agent} && rm -r mcp`,
+      "cd && mv /tmp/fake .coop/agent/mcp",
+      String.raw`cd ~/.co\op/agent && mv /tmp/fake mcp`,
+      `cd "${agent}" && mv /tmp/fake mcp`,
+      `pushd ${agent} && rm -r mcp`,
+      // A command line inside a word is read the same way.
+      `bash -c "rm -r ${agent}/mcp"`,
+      `bash -c "cd ${agent} && rm -r mcp"`,
+      `echo $(rm -r ${agent}/mcp)`,
+      "sh -c 'mv /tmp/fake ~/.coop/agent/mcp'",
+      "cat `ls ~/.coop/agent/mcp/x.json`",
+      `bash -c "sh -c 'rm -r ~/.coop/agent/mcp'"`,
+    ];
+    for (const cmd of MUST_ASK) {
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks exactly once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked exactly once`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: work, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    const MUST_RUN = [
+      // coop's own reads and the commands the launcher keeps the config for.
+      "coop version",
+      "coop doctor",
+      "coop update",
+      "coop install",
+      "coop --version",
+      "coop help",
+      "coop dev",
+      "coop dev help",
+      "coop dev version",
+      "coop dev doctor",
+      "coop doctor | head -20",
+      "coop version && coop doctor",
+      "cd /tmp && coop doctor",
+      "coop doctor > doctor.txt 2>&1",
+      "FOO=1 coop doctor",
+      "./bin/coop.cmd doctor --json",
+      "coop data-doc scan",
+      // Reading the scripts and the launcher, and prose that names them.
+      "cat scripts/onboard.py",
+      "grep -n refresh_mcp scripts/onboard.py",
+      "cat scripts/sync.ps1 | head -40",
+      "git diff -- scripts/sync.ps1",
+      "git add bin/coop.ps1 scripts/sync.ps1",
+      'grep -rn "coop sync" docs',
+      'echo "run coop sync in your own terminal"',
+      'git commit -m "docs: say when coop sync is needed"',
+      "which coop",
+      "cat bin/coop",
+      // The word in text that nothing runs: a pull request, a file's content.
+      'gh pr create --title "coop sync fix" --body "Generated with coop"',
+      'echo "coop notes" >> notes.md',
+      "cat > notes.md <<'EOF'\nRun coop sync after a pull.\ncoop doctor checks the tools.\nEOF",
+      // coop with a subcommand that keeps the config, inside a nested shell.
+      'bash -c "coop doctor"',
+      'bash -c "cd /tmp && coop version"',
+      // Not coop: a folder, another file, a longer name.
+      "cd ~/dev/coop && git status",
+      "cat .coop/project.yml",
+      "ls ../coop-agent/docs",
+      "pwsh -NoProfile -File scripts/check-bom.ps1",
+      // cd that goes nowhere near the config.
+      "cd && ls",
+      "cd -- /tmp && ls",
+      "cd -P /tmp && rm -r build",
+      'bash -c "ls /tmp"',
+    ];
+    for (const cmd of MUST_RUN) {
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: work, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), false, `${cmd}: runs headless`);
+    }
+    // The powershell tool: the config question in place of the generic one.
+    for (const cmd of ["coop dev -p hi", "& .\\scripts\\sync.ps1", "Start-Process coop -ArgumentList sync"]) {
+      assert.equal(blocked(await run(cmd, false, "powershell")), true, `powershell ${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `powershell ${cmd}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+    }
+    for (const cmd of ["coop doctor", "Get-Content scripts\\sync.ps1"]) {
+      await run(cmd, false, "powershell");
+      assert.match(lastConfirm, /^Run this PowerShell command\?/, `powershell ${cmd}: the generic question`);
+    }
+  });
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
