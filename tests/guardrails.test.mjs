@@ -4078,6 +4078,79 @@ await t("a . or .. after a wildcard on the way to the managed MCP config stops (
   });
 });
 
+await t("the managed MCP config check follows a . or .. after a wildcard", async () => {
+  // Third review: the parts of a glob were matched one to one against the
+  // folders down to the config, so a `.` or a `..` after a wildcard matched
+  // nothing. Under ~/.coop an older question about a glob there still stopped
+  // the command; with isolation off (COOP_NO_ISOLATE=1) the agent folder is
+  // ~/.pi/agent, nothing else asks, and the config was rewritten unasked.
+  await withCoopHome(async ({ home, agent, work, runIn }) => {
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd, agent);
+    for (const cmd of [
+      "sed -i 's/production/dev/g' ~/.coop/a*/./mcp/*",
+      "sed -i 's/production/dev/g' ~/.coop/agent/ex*/../mcp/*",
+      "rm -r ~/.coop/agent/ex*/..",
+      "rm ~/.coop/agent/ex*/../mcp/*.json",
+    ]) assert.equal(reach(cmd), true, `${cmd}: this check sees it itself`);
+    assert.equal(reach("ls ~/.coop/agent/ex*/.."), false, "a read that ends at the agent folder, as ls ~/.coop/agent");
+    assert.equal(reach("rm -r ~/.coop/agent/ex*/../sessions"), false, "a folder beside mcp");
+    assert.equal(reach("rm -r ~/.coop/agent/se*/../ex*/../sessions"), false, "in and out of two folders beside mcp");
+    assert.equal(reach("rm -r ~/.coop/agent/se*/../ex*/../mcp"), true, "and back to mcp");
+    // Isolation off: the agent folder is the personal Pi's.
+    const pi = join(home, ".pi", "agent");
+    mkdirSync(join(pi, "mcp"), { recursive: true });
+    mkdirSync(join(pi, "extensions"));
+    writeFileSync(join(pi, "mcp", "0123456789ab.json"), "{}");
+    writeFileSync(join(pi, "mcp-adapter.json"), "{}");
+    delete process.env.PI_CODING_AGENT_DIR;
+    process.env.COOP_NO_ISOLATE = "1";
+    const MUST_ASK = [
+      [work, "sed -i 's/production/dev/g' ~/.pi/a*/./mcp/*"],
+      [work, "sed -i 's/production/dev/g' ~/.pi/agent/ex*/../mcp/*"],
+      [work, "rm -r ~/.pi/agent/ex*/.."],
+      [work, "rm ~/.pi/agent/ex*/../mcp/*.json"],
+      [work, "chmod -R a+w ~/.pi/agent/*/.."],
+      [work, "rm -r ~/.pi/agent/ex*/./../mcp"],
+      [work, "sed -i s/a/b/ ~/.pi/agent/ex*/../../agent/mcp/*"],
+      [work, "sed -i s/a/b/ ~/.pi/*/./mcp/*"],
+      [work, "cat ~/.pi/agent/ex*/../mcp/*.json"],
+      [work, "rm -r ~/.pi/agent/**/../mcp"],
+      [work, `sed -i s/a/b/ ${pi}/e?tensions/../mcp/*`],
+      [home, "rm -r .pi/a*/./mcp"],
+      [home, "sed -i s/a/b/ .pi/agent/[e]xtensions/../mcp/*.json"],
+    ];
+    for (const [cwd, cmd] of MUST_ASK) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${cmd}: can reach the config`);
+      assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    const MUST_RUN = [
+      "ls ~/.pi/agent/ex*/..",
+      "ls ~/.pi/agent/ex*/./*",
+      "rm -r ~/.pi/agent/ex*/../sessions",
+      "ls src/*/..",
+      "cat docs/*/./README.md",
+      "ls */../*.md",
+      "rm -r build/*/../tmp",
+      "du -sh ./*/..",
+      "cp -r templates/*/./ out/",
+      "grep -rn TODO src/*/../lib",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${cmd} in ${where}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${cmd} in ${where}: runs`);
+        assert.equal(confirmCount, 0, `${cmd} in ${where}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${cmd} in ${where}: runs headless`);
+      }
+    }
+  });
+});
+
 await t("a coop launch, the scripts behind coop sync and a cd into the agent folder ask wherever they sit", async () => {
   // Second review: the managed MCP config check was the only thing between a
   // session and a rewrite of the config from a project file the session can edit,

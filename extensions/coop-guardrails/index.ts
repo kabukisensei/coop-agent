@@ -4765,7 +4765,8 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
   // profile folder? The same paths a plain word is checked against, below.
   const globRules: GlobRules = { ignoreCase: win, dots: powershell };
   const globReaches = (head: string, parts: string[], alsoFolders: boolean): boolean => {
-    if (inMcp(head)) return true;
+    // No part left: a `..` took the path back to `head` itself (`agent/ex*/..`).
+    if (inMcp(head) || (alsoFolders && !parts.length && holdsMcp(head))) return true;
     for (const a of agents) {
       if (head !== a && !a.startsWith(`${head}/`)) continue;
       const down = head === a ? [] : a.slice(head.length + 1).split("/");
@@ -4829,9 +4830,23 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
             const wild = firstShellExpansion(v);
             if (wild >= 0) {
               const cut = Math.max(v.lastIndexOf("/", wild), v.lastIndexOf("\\", wild));
-              const parts = v.slice(cut + 1).split(/[\\/]+/).filter(Boolean);
+              // A `.` after the wildcard names no folder. A `..` leaves the folder
+              // the part before it matched, or climbs one above the head. After a
+              // `**` it could land anywhere on the way down: that asks.
+              const parts: string[] = [];
+              let above = 0;
+              for (const part of v.slice(cut + 1).split(/[\\/]+/).filter(Boolean)) {
+                if (part === ".") continue;
+                if (part !== "..") parts.push(part);
+                else if (!parts.length) above++;
+                else if (parts.pop()!.includes("**")) return true;
+              }
               let head: string;
-              try { head = key(nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(v.slice(0, cut + 1)) : ".", dir))); } catch { continue; }
+              try {
+                let folder = nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(v.slice(0, cut + 1)) : ".", dir));
+                for (; above > 0; above--) folder = dirname(folder);
+                head = key(folder);
+              } catch { continue; }
               if (globReaches(head, parts, !reads && at > 0)) return true;
               continue;
             }
