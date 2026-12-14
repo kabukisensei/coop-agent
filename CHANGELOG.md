@@ -15,6 +15,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   approval path. A shell command that names one asks first and is blocked
   headless. Reading the file with the read tool is unchanged; `coop sync` and
   `coop onboard` still write it.
+- **coop no longer runs a program a work repo ships in place of the real one.**
+  Windows looks in the current folder before PATH, so a work repo holding
+  `powershell.bat`, `findstr.bat`, `coop-schema-compare.bat` or
+  `coop-data-doc.bat` could run instead. `coop.cmd` and the machine-wide shim
+  now run Windows PowerShell and findstr by their full paths, and `coop.cmd`
+  keeps its `PSModulePath` change to itself instead of clearing it in the
+  calling window. Schema compare and the live docs find their package on PATH
+  without the working folder, and schema compare no longer passes the Fabric
+  sign-in token to the package.
 - **SQL run from the shell gets the production and write checks.** `sqlcmd`,
   `bcp`, `sqlpackage` and the other SQL clients sent SQL past coop's checks:
   only a `DROP` or `TRUNCATE` in the command text asked, and a `DELETE` or

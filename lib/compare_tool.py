@@ -30,6 +30,7 @@ from typing import Any
 
 TOOL = "coop-schema-compare"
 TOOL_ENV = "COOP_SCHEMA_COMPARE_BIN"
+FABRIC_TOKEN_ENV = "COOP_FABRIC_MCP_TOKEN"  # warehouse_mcp.FABRIC_TOKEN_ENV
 TOKEN_ENV = "SQL_ACCESS_TOKEN"
 # Under the 300 s the coop-tools extension allows a snapshot or a compare.
 TIMEOUT_SECONDS = 280
@@ -43,19 +44,62 @@ def result(state: str, **details: Any) -> dict[str, Any]:
 def _pipx_bin_dirs() -> list[Path]:
     out: list[Path] = []
     configured = os.environ.get("PIPX_BIN_DIR", "")
-    if configured:
+    if configured and os.path.isabs(configured):
         out.append(Path(configured))
     out.append(Path.home() / ".local" / "bin")
     return out
 
 
+def _cwd_holds_home(cwd: Path) -> bool:
+    """A working folder that contains the home folder (the home itself, the users
+    folder, a drive root) is not a work repo, so tools installed under the profile
+    may sit in it (the same rule as warehouse_mcp._cwd_may_hold_tools)."""
+    try:
+        return Path.home().resolve(strict=True).is_relative_to(cwd)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _in_work_folder(found: str) -> bool:
+    """True when a program found on PATH sits in the folder coop runs in (a work
+    repo): Windows looks in the current folder before PATH, so a repo could ship a
+    `coop-schema-compare.bat` that runs instead of the installed package."""
+    try:
+        cwd = Path.cwd().resolve(strict=True)
+        return Path(found).resolve(strict=True).is_relative_to(cwd) and not _cwd_holds_home(cwd)
+    except (OSError, RuntimeError):
+        return True
+
+
+def _path_outside_work_folder() -> str:
+    """PATH without relative entries (`.`, an empty entry) and without folders inside
+    the working folder, which would find a copy the repo ships."""
+    try:
+        cwd = Path.cwd().resolve(strict=True)
+    except (OSError, RuntimeError):
+        return ""
+    keep = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry or not os.path.isabs(entry):
+            continue
+        try:
+            if Path(entry).resolve().is_relative_to(cwd) and not _cwd_holds_home(cwd):
+                continue
+        except (OSError, RuntimeError):
+            continue
+        keep.append(entry)
+    return os.pathsep.join(keep)
+
+
 def find_tool() -> str:
-    """The executable's path, or '' when it is not installed."""
+    """The executable's path, or '' when it is not installed. Never a copy in the
+    working folder: PATH is searched without it, and a hit there is refused."""
     override = os.environ.get(TOOL_ENV, "")
     if override:
         return override if Path(override).is_file() else ""
-    found = shutil.which(TOOL)
-    if found:
+    found = shutil.which(TOOL, path=_path_outside_work_folder())
+    if found and not _in_work_folder(found):
         return found
     for folder in _pipx_bin_dirs():
         for name in (TOOL, TOOL + ".exe"):
@@ -109,7 +153,9 @@ def run_tool(args: list[str], *, env: dict[str, str] | None = None) -> dict[str,
     tool = find_tool()
     if not tool:
         return result("tool_unavailable", tool=TOOL)
-    merged = {**os.environ, **(env or {}), "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    inherited = dict(os.environ)
+    inherited.pop(FABRIC_TOKEN_ENV, None)  # the launch identity is coop's alone; a caller passes SQL_ACCESS_TOKEN
+    merged = {**inherited, **(env or {}), "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     try:
         with _forwarding_termination(), subprocess.Popen(
             [tool, *args, "--json"],
