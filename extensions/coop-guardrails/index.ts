@@ -4922,6 +4922,15 @@ const powershellRule: Rule = {
       audit({ cwd: ctx.cwd, kind: "danger-confirm", tool, decision: "blocked", label: "change history", detail: "history-store" });
       return block(HISTORY_BLOCK);
     }
+    // A SQL client is judged by the same rule as in bash. A call that is not a
+    // plain read and names production needs the production permit (blocked
+    // without one, no yes/no); any other is covered by the question below.
+    const sql = sqlClientRisk(command, ctx.cwd, session.governance(ctx).productionNames, true);
+    if (sql && sql.production) {
+      return (await session.permitProductionWrite(ctx, "danger-confirm", tool, `${sql.label}: ${shown(command)}`)) || ALLOW;
+    }
+    // The managed MCP config: its own question replaces the generic one.
+    if (touchesManagedMcpConfig(command, ctx.cwd)) return (await askManagedMcpConfig(ctx, tool, command, session)) || ALLOW;
     // A fabric-cicd deploy is judged the same way from PowerShell: production is
     // blocked here too, and the deploy question replaces the generic one.
     const cicd = await checkFabricCicd(ctx, tool, command, session);
@@ -5281,6 +5290,19 @@ const shellCommandRule: Rule = {
   },
 };
 
+/** The managed MCP config: a shell command that can reach it could rewrite the
+ *  environment label, so the person sees it first; headless it is blocked.
+ *  Null when the command does not touch it or the person said yes. */
+async function askManagedMcpConfig(ctx: ExtensionContext, tool: string, command: string, session: Session): Promise<Decision | null> {
+  if (!touchesManagedMcpConfig(command, ctx.cwd)) return null;
+  return await session.ask(ctx, {
+    kind: "danger-confirm", tool, label: "managed MCP config", detail: "mcp-config",
+    question: `This command touches coop's MCP config, which sets whether SQL calls reach dev, test or production:\n  ${shown(command)}\nA change there could make a production target look like dev to coop's checks. Run it?`,
+    headless: "coop guardrails: blocked a command touching coop's MCP config; it sets the SQL target's environment, and approval is unavailable in headless mode. Use the read tool to look at it.",
+    declined: "coop guardrails: blocked the command touching coop's MCP config (you declined). Use the read tool to look at it, and `coop sync` in your own terminal to change it.",
+  });
+}
+
 // G1: `coop unlock-prod` and its file belong to a person's own terminal.
 const prodUnlockShellRule: Rule = {
   id: "prod-unlock-shell",
@@ -5296,16 +5318,7 @@ const prodUnlockShellRule: Rule = {
       audit({ cwd: ctx.cwd, kind: "danger-confirm", tool: "bash", decision: "blocked", label: "production unlock", detail: "prod-unlock-self" });
       return block(PROD_UNLOCK_SELF_BLOCK);
     }
-    // The managed MCP config: a shell command that names it could rewrite the
-    // environment label, so the person sees it first; headless it is blocked.
-    if (!touchesManagedMcpConfig(command, ctx.cwd)) return PASS;
-    const refused = await session.ask(ctx, {
-      kind: "danger-confirm", tool: "bash", label: "managed MCP config", detail: "mcp-config",
-      question: `This command touches coop's MCP config, which sets whether SQL calls reach dev, test or production:\n  ${shown(command)}\nA change there could make a production target look like dev to coop's checks. Run it?`,
-      headless: "coop guardrails: blocked a command touching coop's MCP config; it sets the SQL target's environment, and approval is unavailable in headless mode. Use the read tool to look at it.",
-      declined: "coop guardrails: blocked the command touching coop's MCP config (you declined). Use the read tool to look at it, and `coop sync` in your own terminal to change it.",
-    });
-    return refused || PASS;
+    return (await askManagedMcpConfig(ctx, "bash", command, session)) || PASS;
   },
 };
 

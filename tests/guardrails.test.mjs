@@ -3476,6 +3476,36 @@ await t("SQL from the shell is an allowlist: only one simple call coop reads in 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+await t("the powershell tool runs the SQL client rule and the managed MCP config check", async () => {
+  const ps = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "powershell", input: { command } }, ctx); };
+  // A SQL client write that names production: blocked, with no yes/no to override it.
+  for (const cmd of ['sqlcmd -S prod-sql -Q "DELETE FROM dbo.T"', "Invoke-Sqlcmd -ServerInstance prod-sql -Query 'DELETE FROM dbo.T'", '& sqlcmd -S prod-sql -Q "SELECT 1"', "s`qlcmd -S prod-sql -Q 'DELETE FROM dbo.T'"]) {
+    const r = await ps(cmd, true);
+    assert.equal(blocked(r), true, cmd);
+    assert.match(r.reason, /Production writes are blocked/, cmd);
+    assert.equal(confirmCount, 0, `${cmd}: asks 0 times`);
+  }
+  // A read of production, and a dev write, keep the one PowerShell question.
+  for (const cmd of ['sqlcmd -S prod-sql -Q "SELECT 1"', 'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"']) {
+    assert.equal(blocked(await ps(cmd, false)), true, `${cmd}: a no blocks`);
+    assert.equal(confirmCount, 1, `${cmd}: asks once`);
+    assert.match(lastConfirm, /^Run this PowerShell command\?/, cmd);
+    assert.equal(blocked(await ps(cmd, true)), false, `${cmd}: a yes runs it`);
+    assert.equal(confirmCount, 1, `${cmd}: a yes is asked once`);
+  }
+  // The managed MCP config: its own question, once; headless blocks.
+  const live = join(AUDIT_DIR, "mcp-adapter.json");
+  for (const cmd of [`Set-Content -Path ${live} -Value '{}'`, `Copy-Item C:\\tmp\\x.json ${live}`]) {
+    assert.equal(blocked(await ps(cmd, false)), true, `${cmd}: a no blocks`);
+    assert.equal(confirmCount, 1, `${cmd}: asks once`);
+    assert.match(lastConfirm, /dev, test or production/, cmd);
+    assert.equal(blocked(await ps(cmd, true)), false, `${cmd}: a yes runs it`);
+    assert.equal(confirmCount, 1, `${cmd}: a yes is asked once`);
+  }
+  const headless = await handle({ toolName: "powershell", input: { command: `Set-Content -Path ${live} -Value '{}'` } }, { cwd: ROOT, hasUI: false, ui: {} });
+  assert.equal(blocked(headless), true, "headless blocks");
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
