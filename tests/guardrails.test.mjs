@@ -4188,6 +4188,46 @@ await t("SQL from the shell: a ~ the shell does not expand is not the home folde
   });
 });
 
+await t("SQL from the shell: a second batch after GO is judged too (pinned)", async () => {
+  // The second review reported that a batch after GO in -Q text, or after
+  // `GO -- comment` in a -i file, skipped the read test. On the build each of
+  // these already asked on dev and was blocked on production. Pinned here so a
+  // later change cannot loosen them.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlgo-"));
+  writeFileSync(join(dir, "go-comment.sql"), "SELECT 1\nGO -- next\ndbo.PurgeAll\n");
+  writeFileSync(join(dir, "go-exec.sql"), "SELECT 1\nGO\nsp_executesql N'DELETE FROM dbo.T'\n");
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  const GO_BATCHES = [
+    String.raw`-Q $'SELECT 1\nGO\nsp_executesql N\'DELETE FROM dbo.T\''`,
+    String.raw`-Q $'SELECT 1\nGO\ndbo.PurgeAll'`,
+    String.raw`-Q $'SELECT 1\nGO -- c\ndbo.PurgeAll'`,
+    "-i go-comment.sql",
+    "-i go-exec.sql",
+    // The same batches with a real line break inside double quotes.
+    '-Q "SELECT 1\nGO\ndbo.PurgeAll"',
+    `-Q "SELECT 1\nGO\nsp_executesql N'DELETE FROM dbo.T'"`,
+  ];
+  try {
+    for (const source of GO_BATCHES) {
+      const dev = `sqlcmd -S dev-sql ${source}`;
+      assert.notEqual(cg.shellSqlCalls(dev, dir).map((c) => c.operation).join(","), "read", `${dev}: not a read`);
+      assert.equal(blocked(await run(dev, false)), true, `${dev}: a no blocks`);
+      assert.equal(confirmCount, 1, `${dev}: asks exactly once`);
+      assert.match(lastConfirm, /^SQL from the shell/, dev);
+      assert.equal(blocked(await run(dev, true)), false, `${dev}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${dev}: a yes is asked exactly once`);
+      const headless = await handle({ toolName: "bash", input: { command: dev } }, { cwd: dir, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${dev}: headless blocks`);
+      const prod = `sqlcmd -S prod-sql ${source}`;
+      const r = await run(prod, true);
+      assert.equal(blocked(r), true, `${prod}: production is blocked`);
+      assert.match(r.reason, /Production writes are blocked/, prod);
+      assert.equal(confirmCount, 0, `${prod}: no yes/no`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
