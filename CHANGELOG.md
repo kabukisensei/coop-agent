@@ -6,6 +6,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **A repointed live source is read again at the next refresh.** After a live
+  source in `coop-data-doc.yml` is pointed at another server or database, the
+  session-start and daily refreshes no longer treat the old database's
+  snapshot as fresh. A snapshot counts only when its recorded server and
+  database are the configured ones, the rule the Docs pane already uses.
 - **A session can no longer relabel production as dev.** The guardrails read
   the SQL target's environment from coop's managed MCP config
   (`mcp-adapter.json` and the launch copies under `mcp/` in the agent folder)
