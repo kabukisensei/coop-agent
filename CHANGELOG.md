@@ -6,10 +6,6 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
-- **The change-history timing check no longer stops a release on runner noise.**
-  The extended lane's 200-write measurement runs up to three times, each on new
-  files, and passes when one run's p95 overhead is under 10 ms; a write path
-  that really got slower still misses the bar on every run.
 - **A session can no longer relabel production as dev.** The guardrails read
   the SQL target's environment from coop's managed MCP config
   (`mcp-adapter.json` and the launch copies under `mcp/` in the agent folder)
@@ -67,6 +63,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   commit, inline or through an earlier `export`. A commit in such a command now
   asks, and is blocked headless. An editor or pager set to `cat`, `true`, `:` or
   nothing still passes.
+- **The change-history timing check no longer stops a release on runner noise.**
+  The extended lane's 200-write measurement runs up to three times, each on new
+  files, and passes when one run's p95 overhead is under 10 ms; a write path
+  that really got slower still misses the bar on every run.
 - **A quoted variable before `git` no longer hides the command from the commit
   gate (#674).** `FOO='a b' git add src/app.py && git commit` read `b'` as the
   command, so source was committed with no question. The guardrails now read a
