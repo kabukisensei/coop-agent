@@ -4753,7 +4753,14 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
   // two together itself (`process.env.HOME + '/.coop/agent/mcp/x.json'`).
   const homeKey = key(nearestRealPath(coopHomeDir()));
   const tails = agents.flatMap((a) => [a, ...(a.startsWith(`${homeKey}/`) ? [a.slice(homeKey.length)] : [])]);
-  if (tails.some((a) => spelled.some((text) => { const at = text.indexOf(`${a}/mcp`); return at >= 0 && !/[A-Za-z0-9_.-]/.test(text.charAt(at + a.length + 4)); }))) return true;
+  // At every place the text spells it: a folder beside it named first (`mcp-servers`) hides nothing.
+  const spellsMcp = (text: string, a: string) => {
+    for (let at = text.indexOf(`${a}/mcp`); at >= 0; at = text.indexOf(`${a}/mcp`, at + 1)) {
+      if (!/[A-Za-z0-9_.-]/.test(text.charAt(at + a.length + 4))) return true;
+    }
+    return false;
+  };
+  if (tails.some((a) => spelled.some((text) => spellsMcp(text, a)))) return true;
   const profile = key(nearestRealPath(coopProfileDir()));
   const inMcp = (k: string) => agents.some((a) => k === `${a}/mcp` || k.startsWith(`${a}/mcp/`) || k === `${a}/mcp-adapter.json`);
   // The agent folder, or a folder above it inside the profile folder (~/.coop).
