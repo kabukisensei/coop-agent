@@ -3946,6 +3946,104 @@ await t("the managed MCP config check reads a glob or a brace only where the she
   });
 });
 
+await t("the managed MCP config check expands a brace on the whole word, so an alternative may hold a slash", async () => {
+  // Third review: a path was split on `/` before its braces were expanded, so
+  // `~/.coop/{agent/mcp,x}` was read as the parts `{agent` and `mcp,x}`, matched
+  // nothing and ran with no question.
+  await withCoopHome(async ({ home, agent, work, runIn }) => {
+    const MUST_ASK = [
+      [work, "rm -r ~/.coop/{agent/mcp,x}"],
+      [work, "rm -r ~/{.coop/agent/mcp,x}"],
+      [work, `rm -r ${home}/.coop/{agent/mcp,x}`],
+      [work, `rm -r ${home}/{.coop/agent/mcp,x}`],
+      [work, "rm -rf ~/.coop/{agent/mcp,agent/sessions}"],
+      [work, "mv ~/.coop/{agent/mcp-adapter.json,agent/mcp-adapter.json.bak}"],
+      [work, "cp /tmp/x.json ~/.coop/{agent/mcp-adapter.json,agent/y.json}"],
+      // A brace left open is a brace this check does not read: it asks.
+      [work, "rm -r ~/.coop/{agent/mcp,x"],
+      // These asked before the change and still do.
+      [work, "sed -i 's/production/dev/g' ~/.coop/{agent/mcp/*.json,agent/mcp-adap*}"],
+      [work, "tee ~/.coop/{agent/mcp/0123456789ab.json,x} < /tmp/e.json"],
+      [work, "truncate -s0 ~/.coop/{agent/mcp/0123456789ab.json,x}"],
+      // More of the same kind: a brace inside a brace, a glob or a `..` inside
+      // an alternative, the agent folder itself, a relative path.
+      [work, "rm -r ~/.coop/{agent/{mcp,x},y}"],
+      [work, "rm -r ~/{.coop/a*/mcp,x}"],
+      [work, "rm -r ~/.coop/agent/{extensions/../mcp,x}"],
+      [work, "chmod -R a+w ~/.coop/{agent,x}"],
+      [work, `rm -r ${agent}/{mcp/0123456789ab.json,x}`],
+      [home, "rm -r .coop/{agent/mcp,x}"],
+      [home, "rm -r {.coop/agent/mcp,x}"],
+      [home, "rm -r ./{.coop/agent,x}/mcp"],
+      // Bash expands a ~ after the brace.
+      [work, "rm -r {~/.coop/agent,x}/mcp"],
+      [work, "rm -r {~,x}/.coop/agent/mcp"],
+      // Braces this check does not read (a nesting it does not take, too many
+      // alternatives): it asks when the folder before them can lead to the config.
+      [work, "rm -r ~/.coop/{agent/mcp,{x}}"],
+      [work, "rm -r ~/.coop/agent/{mcp,{x}}"],
+      [work, "rm -r ~/{.coop/agent/mcp,{x}}"],
+      [work, "rm -r ~/.coop/{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}"],
+      [work, "rm -r /tmp/{../x,{y}}"],
+      [work, "rm -r {~/.coop/agent,{x}}/mcp"],
+    ];
+    for (const [cwd, cmd] of MUST_ASK) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, cwd, agent), true, `${cmd}: can reach the config`);
+      assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      // `rm -rf` is asked about as a destructive command first.
+      if (!/^rm -rf /.test(cmd)) assert.match(lastConfirm, /dev, test or production/, cmd);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    const MUST_RUN = [
+      "ls ~/.coop/{a,b}",
+      "cp notes.txt{,.bak}",
+      "echo {a/b,c/d}",
+      "mkdir -p src/{a/b,c/d}",
+      "git show HEAD@{1}",
+      "awk '{print $1}' f",
+      // More of the same kind.
+      "find . -type f -exec grep -n foo {} +",
+      "xargs -I{} cp {} /tmp/out/",
+      "{ echo a; echo b; } > out.txt",
+      "touch docs/{a,b}/{c/d,e}.md",
+      "diff -r src/{old,new}/lib",
+      "echo {1..5} {a,b}{1,2}",
+      "rm -r build/{cache/tmp,logs/old}",
+      "rm -r ~/.coop/{cache/tmp,logs/old}",
+      "rm -r ~/.coop/agent/{extensions/x,sessions/y}",
+      "ls ~/.coop/{agent,x}",
+      "rm -r ~/.cache/{a,{b}}",
+      "tar -czf /tmp/src.tgz src/{a,b,c,d,e,f,g,h}/{1,2,3,4,5,6,7,8,9}",
+      "echo '{a/b,c' \"{.coop/agent/mcp,x\"",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd, agent), false, `${cmd} in ${where}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${cmd} in ${where}: runs`);
+        assert.equal(confirmCount, 0, `${cmd} in ${where}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${cmd} in ${where}: runs headless`);
+      }
+    }
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd, agent);
+    assert.equal(reach("rm -r ~/.coop/{agent/sessions,x}"), false, "a brace with a slash that names other folders");
+    assert.equal(reach("ls ~/.coop/{agent/mcp,x}"), true, "a read that names the mcp folder asks, as its plain spelling does");
+    assert.equal(reach("ls ~/.coop/agent/mcp"), true, "the plain spelling");
+    assert.equal(reach("rm -r ~/.coop/{agent,x}"), true, "the agent folder, for a command that does more than read");
+    assert.equal(reach("rm -r ~/.coop/'{agent/mcp,x}'"), false, "a quoted brace is a file name");
+    assert.equal(reach(String.raw`rm -r ~/.coop/\{agent/mcp,x\}`), false, "and so is an escaped one");
+    // Braces that are not read stop only where the folder before them can lead to the config.
+    assert.equal(reach("echo {a,{b}}"), false, "a work folder leads nowhere near it");
+    assert.equal(reach("echo {a,{b}}", home), true, "the home folder is above the profile folder");
+    assert.equal(reach("rm -r ~/.coop/agent/extensions/{a,{b}}"), false, "a folder beside mcp");
+    assert.equal(reach("rm -r ~/.coop/agent/extensions/{../mcp,{b}}"), true, "unless the rest climbs back up");
+    assert.equal(reach("echo {", home), false, "a lone { is no brace");
+    assert.equal(reach("echo {a,b", work), false, "a brace left open in a work folder");
+  });
+});
+
 await t("a coop launch, the scripts behind coop sync and a cd into the agent folder ask wherever they sit", async () => {
   // Second review: the managed MCP config check was the only thing between a
   // session and a rewrite of the config from a project file the session can edit,

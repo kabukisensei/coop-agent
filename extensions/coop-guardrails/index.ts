@@ -4670,6 +4670,19 @@ function braceAlternatives(pattern: string, budget = { left: 64 }): string[] | n
   return firstShellExpansion(pattern.replace(/[*?[\]]/g, "")) >= 0 ? null : [pattern];
 }
 
+/** Does a word (read by shellWordLiterals) hold a `{` that is never closed, with
+ *  a `,` or a `..` after it? Bash takes such a word as it stands; this check
+ *  does not rely on having cut the word where bash does, and counts it as a
+ *  brace it cannot read. A lone `{`, `{}` and `HEAD@{1}` are not one. */
+function unclosedBrace(word: string): boolean {
+  const open: number[] = [];
+  for (let i = 0; i < word.length; i++) {
+    if (word[i] === "{") open.push(i);
+    else if (word[i] === "}") open.pop();
+  }
+  return open.some((at) => /,|\.\./.test(word.slice(at)));
+}
+
 /** Could one part of a glob (the text between two path separators, read by
  *  shellWordLiterals) match this file or folder name? In bash `*` and `?` skip a
  *  dot name unless the pattern starts with a dot; with `dots` (PowerShell) they
@@ -4764,6 +4777,24 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
     }
     return false;
   };
+  // A word whose braces are not read (too many alternatives, a nesting
+  // braceAlternatives does not take, or one left open): could the folder its
+  // path names before the first brace or glob still lead to the config? It
+  // could when that folder is the agent folder or the profile folder, lies in
+  // the agent's `mcp` folder or above either folder, or when the rest climbs
+  // back up with a `..` or starts over at the home folder with a `~`. `spelledOnly` (a brace left open, which bash takes as
+  // it stands): only a folder the word spells out counts, so program text cut
+  // at a blank (`print({1,`) is not held against the folder it is typed in.
+  const unreadBraceReaches = (word: string, dir: string, spelledOnly: boolean): boolean => {
+    const glob = firstShellExpansion(word);
+    const first = glob >= 0 ? Math.min(glob, word.indexOf("{")) : word.indexOf("{");
+    const cut = Math.max(word.lastIndexOf("/", first), word.lastIndexOf("\\", first));
+    if (spelledOnly && cut < 0) return false;
+    if (/(?:^|[\\/{,])\.\.(?:$|[\\/},])|[{,]~(?:$|[\\/},])/.test(word.slice(first))) return true;
+    let head: string;
+    try { head = key(nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(word.slice(0, cut + 1)) : ".", dir))); } catch { return false; }
+    return inMcp(head) || [...agents, profile].some((folder) => head === folder || folder.startsWith(`${head}/`));
+  };
   // One command line, then each one a word of it may hold: what a `$(…)`, a
   // backtick or a `<(…)` runs, and a quoted string with a blank in it (the string
   // `bash -c`, `eval` or `ssh` runs).
@@ -4786,25 +4817,33 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
           for (const whole of [bare, bare.replace(/\)+$/, "")]) views.add(whole).add(whole.slice(whole.indexOf("=") + 1));
         }
         for (const view of views) {
-          const v = expand(view);
-          if (!v || /[$`]/.test(v)) continue;
-          const wild = firstShellExpansion(v);
-          if (wild >= 0) {
-            const cut = Math.max(v.lastIndexOf("/", wild), v.lastIndexOf("\\", wild));
-            const parts = v.slice(cut + 1).split(/[\\/]+/).filter(Boolean);
-            let head: string;
-            try { head = key(nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(v.slice(0, cut + 1)) : ".", dir))); } catch { continue; }
-            if (globReaches(head, parts, !reads && at > 0)) return true;
-            continue;
+          const word = expand(view);
+          if (!word || /[$`]/.test(word)) continue;
+          // A brace is expanded on the whole word, before the path is split: an
+          // alternative may hold a separator (`~/.coop/{agent/mcp,x}`), or the
+          // `~` bash expands once the brace is gone (`{~/.coop/agent,x}/mcp`).
+          const spellings = braceAlternatives(word);
+          if (!spellings ? unreadBraceReaches(word, dir, false) : unclosedBrace(word) && unreadBraceReaches(word, dir, true)) return true;
+          for (const spelling of spellings || []) {
+            const v = expand(spelling);
+            const wild = firstShellExpansion(v);
+            if (wild >= 0) {
+              const cut = Math.max(v.lastIndexOf("/", wild), v.lastIndexOf("\\", wild));
+              const parts = v.slice(cut + 1).split(/[\\/]+/).filter(Boolean);
+              let head: string;
+              try { head = key(nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(v.slice(0, cut + 1)) : ".", dir))); } catch { continue; }
+              if (globReaches(head, parts, !reads && at > 0)) return true;
+              continue;
+            }
+            const plain = withoutShellLiterals(v);
+            let full: string;
+            try { full = resolveDir(plain, dir); } catch { continue; }
+            const named = (k: string) => inMcp(k) || (!reads && at > 0 && holdsMcp(k));
+            if (named(key(full))) return true;
+            if (!(/[\/\\]/.test(plain) || /\.json$/i.test(plain))) continue;
+            try { if (named(key(nearestRealPath(full)))) return true; } catch { /* not a path */ }
+            if (writesManagedMcpConfig(plain, dir, agentDir)) return true;
           }
-          const plain = withoutShellLiterals(v);
-          let full: string;
-          try { full = resolveDir(plain, dir); } catch { continue; }
-          const named = (k: string) => inMcp(k) || (!reads && at > 0 && holdsMcp(k));
-          if (named(key(full))) return true;
-          if (!(/[\/\\]/.test(plain) || /\.json$/i.test(plain))) continue;
-          try { if (named(key(nearestRealPath(full)))) return true; } catch { /* not a path */ }
-          if (writesManagedMcpConfig(plain, dir, agentDir)) return true;
         }
         if (depth >= 3) continue;
         const inner = /\$\(|`|[<>]\(/.test(raw) ? raw.replace(/\$\(|[<>]\(|`|\)/g, " ") : toks[at];
