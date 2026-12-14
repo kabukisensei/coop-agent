@@ -110,15 +110,60 @@ _KIND_BY_FOLDER = {
 result = sql_query.result
 
 
+def _cwd_holds_home(cwd: Path) -> bool:
+    """A working folder that contains the home folder (the home itself, the users
+    folder, a drive root) is not a work repo, so tools installed under the profile
+    may sit in it (the same rule as warehouse_mcp._cwd_may_hold_tools)."""
+    try:
+        return Path.home().resolve(strict=True).is_relative_to(cwd)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _in_work_folder(found: str) -> bool:
+    """True when a program found on PATH sits in the folder coop runs in (a work
+    repo): Windows looks in the current folder before PATH, so a repo could ship a
+    `coop-data-doc.bat` that runs instead of the installed package."""
+    try:
+        cwd = Path.cwd().resolve(strict=True)
+        return Path(found).resolve(strict=True).is_relative_to(cwd) and not _cwd_holds_home(cwd)
+    except (OSError, RuntimeError):
+        return True
+
+
+def _path_outside_work_folder() -> str:
+    """PATH without relative entries (`.`, an empty entry) and without folders inside
+    the working folder, which would find a copy the repo ships."""
+    try:
+        cwd = Path.cwd().resolve(strict=True)
+    except (OSError, RuntimeError):
+        return ""
+    keep = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry or not os.path.isabs(entry):
+            continue
+        try:
+            if Path(entry).resolve().is_relative_to(cwd) and not _cwd_holds_home(cwd):
+                continue
+        except (OSError, RuntimeError):
+            continue
+        keep.append(entry)
+    return os.pathsep.join(keep)
+
+
 def find_tool() -> str:
-    """The coop-data-doc executable, or '' when it is not installed."""
+    """The coop-data-doc executable, or '' when it is not installed. Never a copy in
+    the working folder: PATH is searched without it, and a hit there is refused."""
     override = os.environ.get(TOOL_ENV, "")
     if override:
         return override if Path(override).is_file() else ""
-    found = shutil.which(TOOL)
-    if found:
+    found = shutil.which(TOOL, path=_path_outside_work_folder())
+    if found and not _in_work_folder(found):
         return found
-    folders = [Path(p) for p in (os.environ.get("PIPX_BIN_DIR", ""),) if p] + [Path.home() / ".local" / "bin"]
+    folders = [Path(p) for p in (os.environ.get("PIPX_BIN_DIR", ""),) if p and os.path.isabs(p)] + [
+        Path.home() / ".local" / "bin"
+    ]
     for folder in folders:
         for name in (TOOL, TOOL + ".exe"):
             if (folder / name).is_file():
