@@ -3494,7 +3494,9 @@ const SQLCMD_FLAGS: Record<string, string | RegExp> = {
   X: /^1?$/, k: /^[12]?$/, r: /^[01]?$/, p: /^1?$/, N: /^[smo]?$/,
   Q: "sql", i: "sql", v: "vars",
 };
-const SQLCMD_LONG_FLAGS: Record<string, string> = { "--server": "S", "--database-name": "d", "--query": "Q", "--input-file": "i" };
+/** The long forms coop read before this allowlist (go-sqlcmd's own help lists
+ *  them; Microsoft's reference page documents the letters only). */
+const SQLCMD_LONG_FLAGS: Record<string, string> = { "--server": "S", "--query": "Q", "--input-file": "i" };
 /** osql, isql and mssql-cli: the few flags they share with sqlcmd. */
 const OTHER_SQL_CLIENT_FLAGS: Record<string, string | RegExp> = { S: "v", d: "v", U: "v", P: "v", o: "v", E: "", b: "", Q: "sql", i: "sql" };
 

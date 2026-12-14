@@ -3707,7 +3707,7 @@ await t("shell SQL clients and the managed MCP config, both directions: the revi
     'sqlcmd.exe -S dev-sql -Q "SELECT 1"',
     '"sqlcmd" -S dev-sql -Q "SELECT 1"',
     'sqlcmd -S dev-sql -Q "WITH c AS (SELECT 1 AS a) SELECT a FROM c"',
-    'sqlcmd --server dev-sql --database-name Sales --query "SELECT 1"',
+    'sqlcmd --server dev-sql --query "SELECT 1"',
     "sqlcmd --version",
     "sqlcmd -S prod-sql -d Sales -i read.sql",
     "bcp dbo.T format nul -c -f t.fmt -S dev-sql -T",
