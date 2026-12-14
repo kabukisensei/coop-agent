@@ -806,6 +806,29 @@ await t("DROP/TRUNCATE text asks only when the command can run it", async () => 
     'grep -n "DROP TABLE" a.sql && sqlcmd -i a.sql',
   ]) assert.equal(blocked(await call(cmd, { confirm: false })), true, cmd);
 });
+await t("DROP/TRUNCATE text: a read that feeds a program, or a substitution beside a SQL client, still asks once", async () => {
+  // A read-only `echo` whose output another program runs, and a substitution
+  // inside a SQL client call, ran with no question (review of the DROP/TRUNCATE check).
+  const once = async (cmd) => {
+    assert.equal(blocked(await call(cmd, { confirm: false })), true, `${cmd}: a no blocks`);
+    assert.equal(confirmCount, 1, `${cmd}: asks once`);
+    assert.equal(blocked(await call(cmd, { confirm: true })), false, `${cmd}: a yes runs it`);
+    assert.equal(confirmCount, 1, `${cmd}: a yes is asked once, not twice`);
+  };
+  for (const cmd of [
+    'echo "DROP TABLE dbo.T" | psql',
+    'printf "DROP TABLE dbo.T" | mysql',
+    'echo "TRUNCATE TABLE dbo.T" | sqlite3 app.db',
+    'sqlcmd -S dev-sql -Q "SELECT 1" $(psql -c "DROP TABLE dbo.T")',
+    // The SQL client rule judges these whole lines: one question, not two.
+    'echo "DROP TABLE dbo.T" | sqlcmd -S dev-sql',
+    'sqlcmd -S dev-sql -Q "DROP TABLE dbo.T"',
+  ]) await once(cmd);
+  for (const cmd of ['grep -rn "DROP TABLE" sql/', 'git log -S "DROP TABLE"']) {
+    assert.equal(blocked(await call(cmd, { confirm: false })), false, cmd);
+    assert.equal(confirmCount, 0, `${cmd}: a search does not ask`);
+  }
+});
 await t("blocks declined git clean with separate force token / --force", async () => {
   assert.equal(blocked(await call("git clean -d -f", { confirm: false })), true);
   assert.equal(blocked(await call("git clean --force", { confirm: false })), true);

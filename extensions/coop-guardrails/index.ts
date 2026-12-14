@@ -3198,17 +3198,45 @@ function dangerLabel(cmd: string): string | null {
   // search for the words and run nothing. A command substitution, a backtick or a
   // process substitution can run SQL out of view, so it still asks, as does any
   // segment that writes, redirects or runs a program (`echo "DROP …" | sqlcmd`).
-  // A SQL client's own SQL is judged by the sql-shell rule, which asks once, so only
-  // the parts of the line that are not SQL client calls are searched here: a read
-  // by `sqlcmd` must not hide a DROP that `psql` or a redirect carries on the same line.
+  // A SQL client's own SQL is judged by the sql-shell rule, which asks once, so a
+  // pipeline that rule judges whole is not searched here: one with a SQL client
+  // call, where every other part only reads (`echo "DROP …" | sqlcmd`) and no part
+  // holds a substitution. Every other pipeline is searched, a read included when
+  // its output feeds another program (`echo "DROP …" | psql`): a read by `sqlcmd`
+  // must not hide a DROP that `psql`, a redirect or a `$(…)` carries on the same line.
   const dropText = /\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i;
   if (dropText.test(cmd) && !commandOnlyReads(cmd)) {
-    const outsideSqlClients = splitShellSegments(cmd)
-      .filter(({ segment }) => !shellSqlCalls(segment).length && !commandOnlyReads(segment))
-      .map(({ segment }) => segment).join("\n");
+    const outsideSqlClients = shellPipelines(cmd).filter((pipeline) => !judgedBySqlClientRule(pipeline)).flat().join("\n");
     if (dropText.test(outsideSqlClients)) return "destructive SQL (DROP/TRUNCATE)";
   }
   return null;
+}
+
+/** The segments of a shell command grouped into pipelines (`a | b` and `a |& b`
+ *  are one pipeline; `;`, `&&`, `||`, `&` and a line break start the next). */
+function shellPipelines(cmd: string): string[][] {
+  const segs = splitShellSegments(cmd);
+  const sepBefore = (i: number) => (i > 0 ? cmd.slice(segs[i - 1].start + segs[i - 1].segment.length, segs[i].start) : "");
+  const pipelines: string[][] = [];
+  segs.forEach(({ segment }, i) => {
+    const piped = sepBefore(i) === "|" || (sepBefore(i) === "&" && segs[i - 1].segment === "" && sepBefore(i - 1) === "|");
+    if (piped && pipelines.length) pipelines[pipelines.length - 1].push(segment);
+    else pipelines.push([segment]);
+  });
+  return pipelines;
+}
+
+/** Is this pipeline judged whole by the sql-shell rule? It holds a SQL client
+ *  call, every other part only reads, and no part has a `$(…)`, a backtick or a
+ *  `<(…)` / `>(…)` that could run something else. */
+function judgedBySqlClientRule(pipeline: string[]): boolean {
+  let clientCalls = 0;
+  for (const segment of pipeline) {
+    if (/\$\(|`|[<>]\(/.test(segment)) return false;
+    if (shellSqlCalls(segment).length) clientCalls++;
+    else if (!commandOnlyReads(segment)) return false;
+  }
+  return clientCalls > 0;
 }
 
 /** Shell words with quotes resolved: `-Q"DELETE FROM t"` is one word, `-Q DELETE`
