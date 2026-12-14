@@ -3589,6 +3589,172 @@ await t("a shell command that can reach coop's managed MCP config asks, in any s
   }
 });
 
+await t("shell SQL clients and the managed MCP config, both directions: the review's table", async () => {
+  // The table is the spec. Each "ask" line ran with no question before; each
+  // "prod" line (it names prod-sql) is a production write: blocked, no yes/no.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqltable-"));
+  mkdirSync(join(dir, "sub"));
+  writeFileSync(join(dir, "read.sql"), "SELECT 1\nGO\n");
+  writeFileSync(join(dir, "sub", "read.sql"), "SELECT 1\nGO\n");
+  writeFileSync(join(dir, "write.sql"), "DELETE FROM dbo.T\nGO\n");
+  writeFileSync(join(dir, "payload.sql"), "DELETE FROM dbo.T\nGO\n");
+  writeFileSync(join(dir, "release.publish.xml"), '<Project><PropertyGroup><TargetConnectionString>Data Source=prod-sql;Initial Catalog=Sales</TargetConnectionString></PropertyGroup></Project>\n');
+  writeFileSync(join(dir, "publish.rsp"), "/Action:Publish\n/SourceFile:a.dacpac\n/TargetServerName:dev-sql\n");
+  const mcpDir = join(AUDIT_DIR, "mcp");
+  const copy = join(mcpDir, "0123456789ab.json");
+  const live = join(AUDIT_DIR, "mcp-adapter.json");
+  const hadLive = existsSync(live);
+  mkdirSync(mcpDir, { recursive: true });
+  writeFileSync(copy, "{}");
+  if (!hadLive) writeFileSync(live, "{}");
+  const savedConfig = process.env.COOP_MCP_CONFIG;
+  process.env.COOP_MCP_CONFIG = copy;
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  const D = 'sqlcmd -S prod-sql -Q "DELETE FROM dbo.T"';
+  const MUST_ASK = [
+    ["ask", 'echo "DROP TABLE dbo.T" | psql'],
+    ["ask", 'printf "DROP TABLE dbo.T" | mysql'],
+    ["ask", 'echo "TRUNCATE TABLE dbo.T" | sqlite3 app.db'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" $(psql -c "DROP TABLE dbo.T")'],
+    ["prod", 'echo "DELETE FROM dbo.T" | sqlcmd -S prod-sql -q "SELECT 1"'],
+    ["prod", 'sqlcmd -S prod-sql -q "SELECT 1" < write.sql'],
+    ["prod", String.raw`sqlcmd -S prod-sql -Q $'SELECT 1\n:r payload.sql'`],
+    ["prod", 'sqlcmd -S prod-sql -Q "SELECT 1\n:!! rm x"'],
+    ["prod", 'SQLCMDINI=write.sql sqlcmd -S prod-sql -Q "SELECT 1"'],
+    ["prod", "sqlcmd -S prod-sql -c END -i read.sql"],
+    ["prod", "sqlcmd -S prod-sql -i read.sql write.sql"],
+    ["prod", "sqlcmd -S prod-sql -i read.sql, write.sql"],
+    ["prod", 'echo "DELETE FROM dbo.T" | sqlcmd -S prod-sql -H "-QSELECT 1"'],
+    ["prod", 'echo "DELETE FROM dbo.T" | sqlcmd -S prod-sql -H --help'],
+    ["prod", 'echo "DELETE FROM dbo.T" > read.sql && sqlcmd -S prod-sql -i read.sql'],
+    ["prod", "cd sub && sqlcmd -S prod-sql -i read.sql"],
+    ["prod", String.raw`sqlcmd -S prod-sql -Q $'SELECT 1\n\x44ELETE FROM dbo.T'`],
+    ["prod", 'sqlcmd -S prod-sql -Q "SELECT 1\nDE\\\nLETE FROM dbo.T"'],
+    ["prod", 'A="dbo.T in"; bcp $A out -S prod-sql'],
+    ["prod", "X=write.sql; sqlcmd -S prod-sql -i read.sql $X"],
+    ["prod", `echo $(${D})`],
+    ["prod", `echo \`${D}\``],
+    ["prod", `cat <(${D})`],
+    ["prod", `if ${D}; then :; fi`],
+    ["prod", `</dev/null ${D}`],
+    ["prod", String.raw`s\qlcmd -S prod-sql -Q "DELETE FROM dbo.T"`],
+    ["prod", 'sqlcmd.bat -S prod-sql -Q "DELETE FROM dbo.T"'],
+    ["prod", 'mssql-cli.cmd -S prod-sql -Q "DELETE FROM dbo.T"'],
+    ["prod", `env -S '${D}'`],
+    ["prod", `bash -c "(sqlcmd -S prod-sql -Q 'DELETE FROM dbo.T')"`],
+    ["prod", 'bash -c "echo x|sqlcmd -S prod-sql"'],
+    ["prod", `eval "sqlcmd -S prod-sql -Q 'DELETE FROM dbo.T'"`],
+    ["prod", `dash -c "sqlcmd -S prod-sql -Q 'DELETE FROM dbo.T'"`],
+    ["prod", String.raw`sqlcmd -S prod-sql -Q $'SELECT 1\nSHUTDOWN WITH NOWAIT'`],
+    ["prod", String.raw`sqlcmd -S prod-sql -Q $'SELECT 1\nRESTORE DATABASE ProdDB FROM DISK=1'`],
+    ["prod", "sqlpackage /Action:Publish /SourceFile:a.dacpac /Profile:release.publish.xml"],
+    ["ask", `sed -i 's/"production"/"dev"/g' "$COOP_MCP_CONFIG"`],
+    ["ask", `cd ${mcpDir} && sed -i 's/production/dev/g' 0123456789ab.json`],
+    ["ask", `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp-adap""ter.json`],
+    ["ask", `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp-adap\\ter.json`],
+    ["ask", `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp/*`],
+    ["ask", `mv /tmp/fake ${mcpDir}`],
+    ["ask", "coop launch-spec --json"],
+    ["ask", "coop sync"],
+    // Controls: these keep the behaviour they had.
+    ["ask", 'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"'],
+    ["prod", D],
+    ["ask", 'psql -c "DROP TABLE dbo.T"'],
+    // Fifteen more of coop's own, not in the review's table.
+    ["ask", 'sudo sqlcmd -S dev-sql -Q "SELECT 1"'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" | head -5'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" > out.txt'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" && sqlcmd -S dev-sql -Q "SELECT 2"'],
+    ["ask", 'time sqlcmd -S dev-sql -Q "SELECT 1"'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" -Q "SELECT 2"'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT * INTO dbo.Copy FROM dbo.T"'],
+    ["ask", `python3 -c "import subprocess; subprocess.run(['sqlcmd', '-Q', 'DELETE FROM dbo.T'])"`],
+    ["ask", `echo 'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"' | sh`],
+    ["ask", "sqlcmd -S dev-sql -i *.sql"],
+    ["ask", 'bcp "SELECT a INTO dbo.B FROM dbo.T" queryout out.csv -S dev-sql'],
+    ["ask", "sqlpackage @publish.rsp"],
+    ["ask", '{ sqlcmd -S dev-sql -Q "SELECT 1"; }'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" &'],
+    ["ask", "nohup sqlcmd -S dev-sql -i read.sql"],
+    ["ask", `watch -n 5 'sqlcmd -S dev-sql -Q "SELECT 1"'`],
+    ["ask", 'ssh db-host sqlcmd -Q "SELECT 1"'],
+    ["ask", `sqlcmd -S dev-sql -Q "WAITFOR DELAY '00:00:10'"`],
+    ["ask", 'osql -S dev-sql -n -Q "SELECT 1"'],
+    ["prod", 'sqlcmd -S pr""od-sql -Q "DELETE FROM dbo.T"'],
+    ["prod", 'xargs sqlcmd -S prod-sql -Q < write.sql'],
+  ];
+  const MUST_RUN = [
+    'sqlcmd -S dev-sql -d Sales -Q "SELECT TOP (5) * FROM dbo.T"',
+    "sqlcmd -S dev-sql -i read.sql",
+    'sqlcmd -S prod-sql -Q "SELECT 1"',
+    'sqlcmd -E -S dev-sql -d Sales -W -h -1 -Q "SELECT name FROM sys.tables"',
+    "sqlcmd -?",
+    'bcp "SELECT a FROM dbo.T" queryout out.csv -S dev-sql',
+    "bcp dbo.T out out.csv -S dev-sql",
+    "sqlpackage /Action:Extract /SourceServerName:dev-sql /TargetFile:a.dacpac",
+    "grep -rn sqlcmd docs",
+    "man sqlcmd",
+    'git log -S "DROP TABLE dbo.T" --oneline',
+    'grep -rn "DROP TABLE" sql/',
+    "cat package.json",
+    // Fifteen more of coop's own, not in the review's table.
+    "sqlcmd -S dev-sql -d Sales -Q 'SELECT COUNT(*) FROM dbo.T'",
+    'sqlcmd -Sdev-sql -dSales -Q"SELECT 1"',
+    "sqlcmd -S dev-sql -i sub/read.sql",
+    'sqlcmd -S dev-sql -Q "SELECT 1" -o out.txt -s "," -W -w 200',
+    '/opt/mssql-tools18/bin/sqlcmd -S dev-sql -C -Q "SELECT 1"',
+    'sqlcmd.exe -S dev-sql -Q "SELECT 1"',
+    '"sqlcmd" -S dev-sql -Q "SELECT 1"',
+    'sqlcmd -S dev-sql -Q "WITH c AS (SELECT 1 AS a) SELECT a FROM c"',
+    'sqlcmd --server dev-sql --database-name Sales --query "SELECT 1"',
+    "sqlcmd --version",
+    "sqlcmd -S prod-sql -d Sales -i read.sql",
+    "bcp dbo.T format nul -c -f t.fmt -S dev-sql -T",
+    'bcp "SELECT a FROM dbo.T WHERE b = 1" queryout out.csv -c -t, -S dev-sql -U reader -P secret',
+    "sqlpackage /a:Export /ssn:dev-sql /sdn:Sales /tf:sales.bacpac",
+    "sqlpackage /Action:DeployReport /SourceFile:a.dacpac /TargetServerName:dev-sql /TargetDatabaseName:Sales /OutputPath:report.xml",
+    'osql -S dev-sql -E -Q "SELECT 1"',
+    'mssql-cli -S dev-sql -d Sales -Q "SELECT 1"',
+    "which sqlcmd",
+    "command -v sqlcmd",
+    'grep -rn "sqlcmd -S" docs | sort | head -5',
+    "rg -n bcp scripts 2>/dev/null",
+    "git log --oneline -S sqlcmd",
+    "cat docs/sqlcmd.md",
+    'echo "use sqlcmd for this"',
+    "ls /opt/mssql-tools18/bin/sqlcmd",
+    `sqlcmd -S dev-sql -Q "SELECT 'DROP TABLE x' AS note"`,
+    "coop doctor",
+  ];
+  try {
+    for (const [kind, cmd] of MUST_ASK) {
+      if (kind === "prod") {
+        const r = await run(cmd, true);
+        assert.equal(blocked(r), true, `${cmd}: production is blocked`);
+        assert.match(r.reason, /Production writes are blocked/, cmd);
+        assert.equal(confirmCount, 0, `${cmd}: no yes/no`);
+        continue;
+      }
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks exactly once`);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked exactly once`);
+    }
+    for (const cmd of MUST_RUN) {
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+    }
+    const headless = await handle({ toolName: "bash", input: { command: 'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"' } }, { cwd: dir, hasUI: false, ui: {} });
+    assert.equal(blocked(headless), true, "a headless call blocks");
+  } finally {
+    if (savedConfig === undefined) delete process.env.COOP_MCP_CONFIG; else process.env.COOP_MCP_CONFIG = savedConfig;
+    rmSync(mcpDir, { recursive: true, force: true });
+    if (!hadLive) rmSync(live, { force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
