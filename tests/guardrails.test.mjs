@@ -3755,6 +3755,70 @@ await t("shell SQL clients and the managed MCP config, both directions: the revi
   }
 });
 
+await t("a SQL client named through a quote or an escape inside a nested shell is still a call", async () => {
+  // Second review: `namesSqlClient` read each word as written, so a client's name
+  // spelled with a quote or an escape inside the string a nested shell runs matched
+  // no word, "every command that names a client is prose" held with no command at
+  // all, and a production write ran with no question.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlnested-"));
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  const op = (command) => cg.shellSqlCalls(command, dir).map((c) => c.operation).join(",");
+  try {
+    for (const cmd of [
+      String.raw`bash -c 's\qlcmd -S prod-sql -Q "DELETE FROM dbo.T"'`,
+      `sh -c 'sql""cmd -S prod-sql -Q "DELETE FROM dbo.T"'`,
+      String.raw`cmd /c s^qlcmd -S prod-sql -Q "DELETE FROM dbo.T"`,
+      String.raw`eval 'b\cp dbo.T in rows.csv -S prod-sql'`,
+      // The name only shows once the nested shell's own string is read.
+      String.raw`bash -c "\$'s\\x71lcmd' -S prod-sql -Q 'DELETE FROM dbo.T'"`,
+      String.raw`bash -c "( \$'s\\x71lcmd' -S prod-sql -Q 'DELETE FROM dbo.T' )"`,
+      String.raw`($'s\x71lcmd' -S prod-sql -Q "DELETE FROM dbo.T")`,
+      String.raw`ssh db-host 's\qlcmd -S prod-sql -Q "DELETE FROM dbo.T"'`,
+      String.raw`bash -c "sh -c 'sq\\lcmd -S prod-sql -Q \"DELETE FROM dbo.T\"'"`,
+      String.raw`xargs -I{} sh -c 'osq""l -S prod-sql -Q "{}"' < write.sql`,
+      // Production named only inside the nested string, behind an escape.
+      String.raw`bash -c "sqlcmd -S \$'\\x70rod-sql' -Q 'DELETE FROM dbo.T'"`,
+    ]) {
+      assert.equal(op(cmd), "ambiguous", `${cmd}: one call coop cannot read`);
+      const r = await run(cmd, true);
+      assert.equal(blocked(r), true, `${cmd}: production is blocked`);
+      assert.match(r.reason, /Production writes are blocked/, cmd);
+      assert.equal(confirmCount, 0, `${cmd}: no yes/no`);
+    }
+    for (const cmd of [
+      String.raw`bash -c 's\qlcmd -S dev-sql -Q "DELETE FROM dbo.T"'`,
+      `sh -c 'sql""cmd -S dev-sql -Q "SELECT 1"'`,
+      String.raw`eval 'b\cp dbo.T in rows.csv -S dev-sql'`,
+      String.raw`cmd /c s^qlcmd -S dev-sql -Q "SELECT 1"`,
+      // A name no command holds as a word (a comment) is not prose: it asks.
+      String.raw`ls docs # then s\qlcmd -S dev-sql`,
+    ]) {
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks exactly once`);
+      assert.match(lastConfirm, /^SQL from the shell/, cmd);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked exactly once`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: dir, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    // Prose stays prose, in any spelling: a read-only command holds the name as a plain argument.
+    for (const cmd of [
+      "grep -rn sqlcmd docs",
+      "man sqlcmd",
+      "which sqlcmd",
+      String.raw`grep -rn 's\qlcmd' docs`,
+      `grep -rn 'sql""cmd' docs | head -3`,
+      String.raw`echo 'bash -c "s\qlcmd -S dev-sql"'`,
+      String.raw`rg -n $'sql\x63md' docs`,
+    ]) {
+      assert.equal(op(cmd), "", `${cmd}: no call`);
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;

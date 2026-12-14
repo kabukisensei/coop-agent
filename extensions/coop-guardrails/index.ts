@@ -3255,6 +3255,34 @@ type SimpleShellCommand = { words: ShellWord[]; assigns: ShellWord[]; redirects:
 const SHELL_RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac", "function", "select", "time", "coproc", "!", "[[", "]]", "{", "}"]);
 const ANSI_C_ESCAPES: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
 
+/** The body of a `$'…'` string decoded as bash decodes it (`\xHH`, octal, `\u`,
+ *  `\U`, `\cX`, `\e`, `\a` …), from `from` (the character after the opening
+ *  quote) to its closing quote at `end`. `unsure` marks a NUL or a byte over
+ *  0x7F. Null when the quote never closes. */
+function decodeAnsiC(s: string, from: number): { text: string; end: number; unsure: boolean } | null {
+  let text = "", unsure = false;
+  for (let i = from; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'") return { text, end: i, unsure };
+    if (c !== "\\") { text += c; continue; }
+    const e = s[++i];
+    if (e === undefined) return null;
+    if (e in ANSI_C_ESCAPES) { text += ANSI_C_ESCAPES[e]; continue; }
+    const rest = s.slice(i, i + 9);
+    let m: RegExpExecArray | null;
+    let code = -1, bytes = false;
+    if ((m = /^[0-7]{1,3}/.exec(rest))) { code = parseInt(m[0], 8); bytes = true; }
+    else if ((m = /^x[0-9A-Fa-f]{1,2}/.exec(rest))) { code = parseInt(m[0].slice(1), 16); bytes = true; }
+    else if ((m = /^u[0-9A-Fa-f]{1,4}/.exec(rest)) || (m = /^U[0-9A-Fa-f]{1,8}/.exec(rest))) code = parseInt(m[0].slice(1), 16);
+    else if (e === "c" && s[i + 1] !== undefined) { code = s.charCodeAt(i + 1) & 0x1f; i++; }
+    else { text += `\\${e}`; continue; }
+    if (m) i += m[0].length - 1;
+    if (code <= 0 || code > 0x10ffff || (bytes && code > 0x7f)) unsure = true;
+    else text += String.fromCodePoint(code);
+  }
+  return null;
+}
+
 /** A shell command read the way bash reads it, or null when it holds anything
  *  this reader does not read in full: a `$(…)`, a backtick, a `<(…)` or `>(…)`,
  *  a here-document or here-string, a subshell or group, a reserved word (`if`,
@@ -3348,28 +3376,10 @@ function readShellStrictly(cmd: string, powershell = false): { commands: SimpleS
     if (ch === "$" && next === "'") {
       // ANSI-C quoting, decoded as bash decodes it. A NUL or a byte over 0x7F is
       // not text this reader can be sure of, so the word is dynamic.
-      inWord = true; quoted = true;
-      let closed = false;
-      for (i += 2; i < s.length; i++) {
-        const c = s[i];
-        if (c === "'") { closed = true; break; }
-        if (c !== "\\") { text += c; continue; }
-        const e = s[++i];
-        if (e === undefined) return null;
-        if (e in ANSI_C_ESCAPES) { text += ANSI_C_ESCAPES[e]; continue; }
-        const rest = s.slice(i, i + 9);
-        let m: RegExpExecArray | null;
-        let code = -1, bytes = false;
-        if ((m = /^[0-7]{1,3}/.exec(rest))) { code = parseInt(m[0], 8); bytes = true; }
-        else if ((m = /^x[0-9A-Fa-f]{1,2}/.exec(rest))) { code = parseInt(m[0].slice(1), 16); bytes = true; }
-        else if ((m = /^u[0-9A-Fa-f]{1,4}/.exec(rest)) || (m = /^U[0-9A-Fa-f]{1,8}/.exec(rest))) code = parseInt(m[0].slice(1), 16);
-        else if (e === "c" && s[i + 1] !== undefined) { code = s.charCodeAt(i + 1) & 0x1f; i++; }
-        else { text += `\\${e}`; continue; }
-        if (m) i += m[0].length - 1;
-        if (code <= 0 || code > 0x10ffff || (bytes && code > 0x7f)) dynamic = true;
-        else text += String.fromCodePoint(code);
-      }
-      if (!closed) return null;
+      const body = decodeAnsiC(s, i + 2);
+      if (!body) return null;
+      text += body.text; i = body.end; inWord = true; quoted = true;
+      if (body.unsure) dynamic = true;
       continue;
     }
     if (ch === '"' || (ch === "$" && next === '"')) {
@@ -3440,6 +3450,65 @@ const SQL_HELP_ONLY = new Set(["-?", "/?", "--help", "--version"]);
  *  `sql""cmd`, `pr"o"d-sql`): where a client's or a server's name is looked for. */
 function shellTextUnquoted(cmd: string): string {
   return (cmd || "").replace(/\\\r?\n/g, "").replace(/['"\\`^]/g, "");
+}
+
+/** A shell text with every `$'…'` in it decoded, whatever is around it: the
+ *  string a nested shell runs, or a line the strict reader does not read. */
+function ansiCDecodedAnywhere(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const body = text[i] === "$" && text[i + 1] === "'" ? decodeAnsiC(text, i + 2) : null;
+    if (body) { out += body.text; i = body.end; } else out += text[i];
+  }
+  return out;
+}
+
+/** Every word of a line the strict reader read: the `NAME=value` words, the
+ *  command's words and the redirect targets. */
+function strictWords(read: { commands: SimpleShellCommand[] }): ShellWord[] {
+  return read.commands.flatMap((c) => [...c.assigns, ...c.words, ...c.redirects.map((r) => r.target)]);
+}
+
+/** The words of a line the strict reader read and, under each word that may be
+ *  a command line itself (the string `bash -c`, `eval` or `ssh` runs), that
+ *  line's words too, three levels down. */
+function strictWordsDeep(read: { commands: SimpleShellCommand[] }, depth = 0): string[] {
+  const out: string[] = [];
+  for (const w of strictWords(read)) {
+    out.push(w.text);
+    if (depth >= 3 || !/[\s'"\\$]/.test(w.text)) continue;
+    const inner = readShellStrictly(w.text);
+    if (inner && !(inner.commands.length === 1 && strictWords(inner).length === 1 && strictWords(inner)[0].text === w.text)) out.push(...strictWordsDeep(inner, depth + 1));
+  }
+  return out;
+}
+
+/** Where `name` (a program's name) matches a shell text in any reading of it:
+ *  with its quotes, backslash escapes, carets and line continuations dropped
+ *  (`s\qlcmd`, `sql""cmd`, `s^qlcmd`), and with each `$'…'` decoded, also one and
+ *  two levels of escaping down (`bash -c "\$'s\\x71lcmd' …"`). A word bash has
+ *  already read (`word`) is also matched as it stands and, because it may be a
+ *  command line itself (the string `bash -c`, `eval` or `ssh` runs), in its own
+ *  words, three levels down. Null when no reading holds the name. */
+function namedInShellText(name: RegExp, text: string, word = false, depth = 0): RegExpExecArray | null {
+  let m = word ? name.exec(text) : null;
+  if (m || (m = name.exec(shellTextUnquoted(text)))) return m;
+  if (text.includes("$'")) {
+    let level = text;
+    for (let i = 0; i < 3; i++) {
+      if ((m = name.exec(shellTextUnquoted(ansiCDecodedAnywhere(level))))) return m;
+      const next = level.replace(/\\([\\"$`'])/g, "$1");
+      if (next === level) break;
+      level = next;
+    }
+  }
+  if (!word || depth >= 3 || !/[\s'"\\$]/.test(text)) return null;
+  const read = readShellStrictly(text);
+  if (!read) return null;
+  for (const w of strictWords(read)) {
+    if (w.text !== text && (m = namedInShellText(name, w.text, true, depth + 1))) return m;
+  }
+  return null;
 }
 
 /** One SQL client call from the shell: the client, what it does to the database
@@ -3638,7 +3707,9 @@ function sqlpackageCall(words: ShellWord[], cwd: string): ShellSqlCall {
   return { client: "sqlpackage", operation, servers, words: texts };
 }
 
-const namesSqlClient = (word: ShellWord) => SQL_CLIENT_WORD.test(word.text);
+/** Does this word name a SQL client, as it stands, with its quotes and escapes
+ *  dropped, or in the command line it may itself be (namedInShellText)? */
+const namesSqlClient = (word: ShellWord) => namedInShellText(SQL_CLIENT_WORD, word.text, true) !== null;
 
 /** Does this simple command only read, with nothing that could run its text?
  *  A read-only program (READ_ONLY_PROGRAMS), a git verb that keeps the work tree
@@ -3663,10 +3734,33 @@ function simpleCommandOnlyReads(c: SimpleShellCommand): boolean {
  *  word, not an option or its glued value, not a redirect target or a variable)
  *  of a command that only reads, in a pipeline where every command only reads
  *  (`grep -rn sqlcmd docs | sort`, `man sqlcmd`, `which bcp`). */
-function sqlClientNameIsProse(c: SimpleShellCommand, pipeline: SimpleShellCommand[]): boolean {
+function sqlClientNameIsProse(c: SimpleShellCommand, pipeline: SimpleShellCommand[], names: (word: ShellWord) => boolean = namesSqlClient): boolean {
   if (!pipeline.every(simpleCommandOnlyReads)) return false;
-  if (c.redirects.some((r) => namesSqlClient(r.target))) return false;
-  return c.words.every((w, i) => !namesSqlClient(w) || (i > 0 && !/^[-+]/.test(w.text)));
+  if (c.assigns.some(names) || c.redirects.some((r) => names(r.target))) return false;
+  return c.words.every((w, i) => !names(w) || (i > 0 && !/^[-+]/.test(w.text)));
+}
+
+/** The commands a `|` joins to the one at `at`, itself included. */
+function pipelineAt(commands: SimpleShellCommand[], at: number): SimpleShellCommand[] {
+  let from = at, to = at;
+  while (from > 0 && commands[from].piped) from--;
+  while (to + 1 < commands.length && commands[to + 1].piped) to++;
+  return commands.slice(from, to + 1);
+}
+
+/** How a line the strict reader read holds a name: "prose" when at least one
+ *  command names it and every command that does only reads and holds it as a
+ *  plain argument; "runs" when one that names it could run it; "none" when no
+ *  word of any command names it (the name sits where the reader holds no word:
+ *  a comment, or a spelling only the flat text shows). */
+function shellNameUse(commands: SimpleShellCommand[], names: (word: ShellWord) => boolean): "none" | "prose" | "runs" {
+  let named = false;
+  for (const [i, c] of commands.entries()) {
+    if (!strictWords({ commands: [c] }).some(names)) continue;
+    named = true;
+    if (!sqlClientNameIsProse(c, pipelineAt(commands, i), names)) return "runs";
+  }
+  return named ? "prose" : "none";
 }
 
 /** Every SQL client call in a shell command (Dec 11 review: `sqlcmd -Q "DELETE …"`
@@ -3676,14 +3770,16 @@ function sqlClientNameIsProse(c: SimpleShellCommand, pipeline: SimpleShellComman
  *  it, or word the shell still expands), every flag is one coop reads, and the SQL
  *  is a read. Any other line that names a client (in a pipeline, a substitution,
  *  a nested shell's string, after `sudo` or `xargs`, PowerShell's Invoke-Sqlcmd)
- *  is one call with SQL coop cannot read. A client's name as a plain argument of a
- *  read-only command (`grep -rn sqlcmd docs`, `man sqlcmd`) is no call at all. */
+ *  is one call with SQL coop cannot read, and the name is looked for in every
+ *  reading of the line (namedInShellText: `bash -c 's\qlcmd …'`, `cmd /c s^qlcmd`).
+ *  A client's name as a plain argument of a read-only command (`grep -rn sqlcmd
+ *  docs`, `man sqlcmd`) is no call at all; a name no command holds that way asks. */
 export function shellSqlCalls(cmd: string, cwd = "", powershell = false): ShellSqlCall[] {
   const line = (cmd || "").trim();
   const flat = shellTextUnquoted(line);
   const read = readShellStrictly(line, powershell);
-  const words = read ? read.commands.flatMap((c) => [...c.assigns, ...c.words, ...c.redirects.map((r) => r.target)]).map((w) => w.text) : [];
-  const named = SQL_CLIENT_WORD.exec(flat) || words.map((w) => SQL_CLIENT_WORD.exec(w)).find(Boolean);
+  const words = read ? strictWordsDeep(read) : [];
+  const named = namedInShellText(SQL_CLIENT_WORD, line) || (read ? strictWords(read) : []).map((w) => namedInShellText(SQL_CLIENT_WORD, w.text, true)).find(Boolean);
   if (!named) return [];
   const client = named[4] ? "Invoke-Sqlcmd" : named[1].toLowerCase();
   const unread: ShellSqlCall = { client, operation: "ambiguous", servers: [], words };
@@ -3696,17 +3792,9 @@ export function shellSqlCalls(cmd: string, cwd = "", powershell = false): ShellS
     const call = name === "bcp" ? bcpCall(only.words) : name === "sqlpackage" ? sqlpackageCall(only.words, cwd) : sqlcmdCall(name, only.words, cwd);
     return [{ ...call, words: [...words, ...(call.words || [])] }];
   }
-  const pipelineOf = (at: number): SimpleShellCommand[] => {
-    let from = at, to = at;
-    while (from > 0 && read.commands[from].piped) from--;
-    while (to + 1 < read.commands.length && read.commands[to + 1].piped) to++;
-    return read.commands.slice(from, to + 1);
-  };
-  const prose = read.commands.every((c, i) => {
-    if (![...c.assigns, ...c.words, ...c.redirects.map((r) => r.target)].some(namesSqlClient)) return true;
-    return !c.assigns.some(namesSqlClient) && sqlClientNameIsProse(c, pipelineOf(i));
-  });
-  return prose ? [] : [unread];
+  // No call only when a command really holds the name as prose. A name no word
+  // holds (a comment, a spelling the reader did not turn into a word) is not prose.
+  return shellNameUse(read.commands, namesSqlClient) === "prose" ? [] : [unread];
 }
 
 /** What the sql-shell rule asks about, or null when the command runs no SQL
@@ -3718,7 +3806,7 @@ function sqlClientRisk(command: string, cwd: string, productionNames: string[], 
   if (!calls.length) return null;
   const label = `${calls[0].client} ${calls.some((c) => c.operation === "mutation") ? "write" : "(SQL coop cannot read)"}`;
   const servers = calls.flatMap((c) => c.servers);
-  const seen = [command, shellTextUnquoted(command), ...servers, ...calls.flatMap((c) => c.words || [])];
+  const seen = [command, shellTextUnquoted(command), shellTextUnquoted(ansiCDecodedAnywhere(command)), ...servers, ...calls.flatMap((c) => c.words || [])];
   const production = seen.some((text) => PRODUCTION_WORD.test(text)) || namesContractProduction([...commandValues(command), ...seen], productionNames);
   return { label, servers, production };
 }
