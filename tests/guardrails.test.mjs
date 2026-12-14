@@ -4044,6 +4044,40 @@ await t("the managed MCP config check expands a brace on the whole word, so an a
   });
 });
 
+await t("a . or .. after a wildcard on the way to the managed MCP config stops (pinned)", async () => {
+  // Third review: reported that a `.` or a `..` after a wildcard walked past the
+  // managed MCP config check. With the agent folder in its usual place every one
+  // of these already stopped, some of them at the older question about a glob
+  // under .coop. Pinned here so a later change cannot loosen them.
+  await withCoopHome(async ({ work, runIn }) => {
+    const DOT_SEGMENTS = [
+      "sed -i 's/production/dev/g' ~/.coop/a*/./mcp/*",
+      "sed -i 's/production/dev/g' ~/.coop/agent/ex*/../mcp/*",
+      "rm -r ~/.coop/agent/ex*/..",
+      "cp /tmp/e.json ~/.coop/agent/ex*/../mcp/0123456789ab.json",
+      "tee ~/.coop/agent/ex*/../mcp-adapter.json < /tmp/e.json",
+      "rm ~/.coop/agent/ex*/../mcp/*.json",
+      "mv /tmp/e.json ~/.coop/a*/./mcp-adapter.json",
+      "sed -i 's/a/b/' ~/.coop/agent/*/../mcp-adapter.json",
+      "truncate -s0 ~/.coop/*/./agent/mcp-adapter.json",
+      "sed -i 's/a/b/' ~/.coop/agent/e?t*/../mcp-adapter.json",
+      "sed -i 's/a/b/' ~/.coop/agent/ex*/../../agent/mcp-adapter.json",
+      "sed -i 's/production/dev/g' ~/.coop/./agent/mcp/*",
+      "sed -i 's/production/dev/g' ~/.coop/agent/./mcp/*",
+      "sed -i 's/production/dev/g' ~/.coop/agent/mcp/../mcp/*",
+    ];
+    for (const cmd of DOT_SEGMENTS) {
+      const declined = await runIn(work)(cmd, false);
+      assert.equal(blocked(declined), true, `${cmd}: stops`);
+      // One question a no answers, or a block with no question at all (a glob
+      // that can also reach coop's change history is refused outright).
+      assert.ok(confirmCount === 1 || (confirmCount === 0 && /change history/.test(declined.reason)), `${cmd}: asks once, or is refused`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: work, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+  });
+});
+
 await t("a coop launch, the scripts behind coop sync and a cd into the agent folder ask wherever they sit", async () => {
   // Second review: the managed MCP config check was the only thing between a
   // session and a rewrite of the config from a project file the session can edit,
