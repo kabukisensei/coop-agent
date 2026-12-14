@@ -25,7 +25,7 @@ function Invoke-Onboard([string]$Name) {
   $stdout = Join-Path $t ($Name + '-out.txt')
   $stderr = Join-Path $t ($Name + '-err.txt')
   [System.IO.File]::WriteAllText($stdin, "Session Tester`n1`n", $utf8)
-  $p = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $coop + '"'), 'onboard', '--json') -PassThru -NoNewWindow -RedirectStandardInput $stdin -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+  $p = Start-Process -FilePath $psExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $coop + '"'), 'onboard', '--json') -WorkingDirectory $t -PassThru -NoNewWindow -RedirectStandardInput $stdin -RedirectStandardOutput $stdout -RedirectStandardError $stderr
   $null = $p.Handle
   $p.WaitForExit()
   return @{ Exit = $p.ExitCode; Err = [System.IO.File]::ReadAllText($stderr) }
@@ -66,7 +66,12 @@ try {
   else { Ko "coop onboard from a session exited $($session.Exit)" $session.Err }
   if (-not (Test-Path -LiteralPath $sessionConfig) -and $session.Err -match 'MCP config left as it is') { Ok 'and leaves the managed MCP config as it is, saying so' }
   else { Ko "coop onboard from a session wrote the managed MCP config (file: $(Test-Path -LiteralPath $sessionConfig))" $session.Err }
-  if (-not $env:COOP_KEEP_MCP_CONFIG) { Ok 'COOP_KEEP_MCP_CONFIG does not outlive the call' } else { Ko 'COOP_KEEP_MCP_CONFIG leaked into the caller' }
+  # COOP_KEEP_MCP_CONFIG lives in the child (bin/coop.ps1 sets it for that one
+  # call). This process cannot see a child's environment, so nothing here checks
+  # the variable itself: the two checks above read what the child wrote and said,
+  # and the message names the variables that make coop take a terminal for a session.
+  if ($session.Err -match 'PI_CODING_AGENT_DIR or COOP_MCP_CONFIG') { Ok 'and names the variables that make coop read a terminal as a session' }
+  else { Ko 'the message does not name PI_CODING_AGENT_DIR or COOP_MCP_CONFIG' $session.Err }
 
   Remove-Item Env:PI_CODING_AGENT_DIR -ErrorAction SilentlyContinue
   $env:COOP_DIR = Join-Path $t 'terminal'

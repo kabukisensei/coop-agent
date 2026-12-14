@@ -3288,7 +3288,8 @@ function decodeAnsiC(s: string, from: number): { text: string; end: number; unsu
  *  a here-document or here-string, a subshell or group, a reserved word (`if`,
  *  `time`, `!` …), a `${…}` beyond a plain name, a quote that never closes, or a
  *  comment that names a SQL client. Backslash-newline joins lines in and out of
- *  double quotes, `$'…'` is decoded, and `separators` counts every `;`, `&&`,
+ *  double quotes, `$'…'` is decoded, a `~/` bash would not expand to the home
+ *  folder makes its word dynamic, and `separators` counts every `;`, `&&`,
  *  `||`, `&`, `|` and line break. PowerShell keeps `\` as a plain character and
  *  reads a doubled quote inside the same kind of quote as one quote character. */
 function readShellStrictly(cmd: string, powershell = false): { commands: SimpleShellCommand[]; separators: number } | null {
@@ -3296,11 +3297,15 @@ function readShellStrictly(cmd: string, powershell = false): { commands: SimpleS
   const commands: SimpleShellCommand[] = [];
   let cur: SimpleShellCommand = { words: [], assigns: [], redirects: [], piped: false };
   let separators = 0;
-  let text = "", dynamic = false, inWord = false, quoted = false, glob = false, brace = false, assign = false;
+  let text = "", dynamic = false, inWord = false, quoted = false, glob = false, brace = false, assign = false, homeTilde = false;
   let pendingRedirect = "";
-  const resetWord = () => { text = ""; dynamic = false; inWord = false; quoted = false; glob = false; brace = false; assign = false; };
+  const resetWord = () => { text = ""; dynamic = false; inWord = false; quoted = false; glob = false; brace = false; assign = false; homeTilde = false; };
   const endWord = (): boolean => {
     if (!inWord) return true;
+    // `~/…` is the home folder only where bash expands it: unquoted, at the start
+    // of a word. Quoted, escaped, glued after other text (`-i~/x`, `--file=~/x`)
+    // or in PowerShell, which program gets which path is not for this reader to say.
+    for (const m of text.matchAll(/~[\\/]/g)) { if (m.index !== 0 || !homeTilde) dynamic = true; }
     // `-?` and `/?` (a client's help flag) and a lone `[` or `{}` stay as written.
     const word: ShellWord = { text, dynamic: dynamic || (glob && !["-?", "/?", "["].includes(text)) || (brace && !["{", "}", "{}"].includes(text)) };
     const plain = !quoted && !word.dynamic;
@@ -3424,6 +3429,7 @@ function readShellStrictly(cmd: string, powershell = false): { commands: SimpleS
     if (ch === "*" || ch === "?" || ch === "[") glob = true;
     if (ch === "{" || ch === "}") brace = true;
     if (ch === "~" && !inWord && next && !/[\s/\;|&<>]/.test(next)) dynamic = true; // ~user, ~+
+    else if (ch === "~" && !inWord && !powershell) homeTilde = true;
     if (ch === "=" && inWord && !quoted && !dynamic && !cur.words.length && /^[A-Za-z_][A-Za-z0-9_]*\+?$/.test(text)) assign = true;
     text += ch; inWord = true;
   }
@@ -3534,9 +3540,13 @@ function worstSqlOperation(ops: SqlOperation[]): SqlOperation {
   return "read";
 }
 
-function readSqlFile(path: string, cwd: string): string | null {
+/** A file a SQL client is told to read, up to the size cap, or null. `home`:
+ *  the path is a whole word of the command, so a leading `~/` is the home folder
+ *  (the strict reader marks every other `~/` dynamic); a path named after a
+ *  `:` or an `@`, or inside a response file, is taken as written. */
+function readSqlFile(path: string, cwd: string, home = true): string | null {
   try {
-    const full = resolve(cwd || ".", expandHomePath(path));
+    const full = resolve(cwd || ".", home ? expandHomePath(path) : path);
     const st = statSync(full);
     if (!st.isFile() || st.size > SQL_FILE_CAP) return null;
     return readFileSync(full, "utf8");
@@ -3694,7 +3704,7 @@ function sqlpackageCall(words: ShellWord[], cwd: string): ShellSqlCall {
   let unread = !args.length || args.some((w) => w.dynamic);
   const take = (text: string, nested: boolean): void => {
     if (text.startsWith("@")) {
-      const body = nested ? null : readSqlFile(text.slice(1), cwd);
+      const body = nested ? null : readSqlFile(text.slice(1), cwd, false);
       if (body === null) { unread = true; return; }
       texts.push(body);
       for (const tok of tokenizeArgs(body)) take(tok, true);
@@ -3707,7 +3717,7 @@ function sqlpackageCall(words: ShellWord[], cwd: string): ShellSqlCall {
     if (key === "action" || key === "a") actions.push(value.toLowerCase());
     if (SQLPACKAGE_SERVER_PARAMS.has(key)) servers.push(value, ...connectionTargets(value));
     if (key === "profile" || key === "pr") {
-      const body = readSqlFile(value, cwd);
+      const body = readSqlFile(value, cwd, false);
       if (body === null) unread = true;
       else { texts.push(body); servers.push(...connectionTargets(body)); }
     }
@@ -3800,7 +3810,8 @@ export function shellSqlCalls(cmd: string, cwd = "", powershell = false): ShellS
   const head = only?.words[0];
   if (only && head && !head.dynamic && SQL_CLIENTS.has(cliName(head.text))) {
     const name = cliName(head.text);
-    if (only.assigns.length || only.redirects.length || SQLCMD_VARIABLE.test(flat)) return [{ ...unread, client: name }];
+    // A sqlcmd variable anywhere on the line, as written or as bash decodes it (`$'\x53QLCMDINI'`).
+    if (only.assigns.length || only.redirects.length || SQLCMD_VARIABLE.test(flat) || words.some((w) => SQLCMD_VARIABLE.test(w))) return [{ ...unread, client: name }];
     const call = name === "bcp" ? bcpCall(only.words) : name === "sqlpackage" ? sqlpackageCall(only.words, cwd) : sqlcmdCall(name, only.words, cwd);
     return [{ ...call, words: [...words, ...(call.words || [])] }];
   }

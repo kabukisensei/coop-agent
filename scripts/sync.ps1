@@ -156,7 +156,7 @@ $MCP_DST = Join-Path $PI_AGENT 'mcp-adapter.json'
 Set-CoopSetupDetail 'the MCP server settings'
 switch (Update-CoopManagedMcpConfig -OutputPath $MCP_DST) {
   'ok' { Coop-Ok "generated manifest-pinned MCP config -> $MCP_DST" }
-  'kept' { Coop-Info 'MCP config left as it is: a coop session never rewrites it. To regenerate it, run coop sync in your own terminal.' }
+  'kept' { Coop-Info 'MCP config left as it is: a coop session never rewrites it. To regenerate it, run coop sync in your own terminal. If this is your own terminal, PI_CODING_AGENT_DIR or COOP_MCP_CONFIG is set in it, which coop reads as a session: clear it and run coop sync again.' }
   'no_python' { Coop-Warn 'python missing — cannot generate MCP config' }
   default { Coop-Warn 'could not generate MCP config — run: coop onboard --edit, then coop sync' }
 }

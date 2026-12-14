@@ -855,7 +855,9 @@ def refresh_mcp() -> None:
     if os.environ.get("COOP_KEEP_MCP_CONFIG") == "1":
         sys.stderr.write(
             "MCP config left as it is: a coop session never rewrites it. "
-            "To regenerate it, run coop sync in your own terminal.\n"
+            "To regenerate it, run coop sync in your own terminal. "
+            "If this is your own terminal, PI_CODING_AGENT_DIR or COOP_MCP_CONFIG "
+            "is set in it, which coop reads as a session: clear it and run coop sync again.\n"
         )
         return
     helper = Path(__file__).resolve().parent.parent / "lib" / "mcp_config.py"

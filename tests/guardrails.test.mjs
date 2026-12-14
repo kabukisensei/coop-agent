@@ -4137,6 +4137,57 @@ await t("the powershell tool reads a doubled quote inside a quoted string as one
   assert.deepEqual(words("sqlcmd -Q 'SELECT ''--''; DELETE'"), ["sqlcmd", "-Q", "SELECT --; DELETE"]);
 });
 
+await t("SQL from the shell: a ~ the shell does not expand is not the home folder, and a sqlcmd variable is found in the decoded words", async () => {
+  // Second review: coop expanded every leading ~ of a -i value, also one bash
+  // leaves alone (quoted, escaped, or glued to the flag). sqlcmd then opened
+  // ./~/read.sql while coop had read ~/read.sql and called the call a read.
+  await withCoopHome(async ({ home, work, runIn }) => {
+    writeFileSync(join(home, "read.sql"), "SELECT 1\nGO\n");
+    mkdirSync(join(work, "~"));
+    writeFileSync(join(work, "~", "read.sql"), "DELETE FROM dbo.T\nGO\n");
+    writeFileSync(join(work, "write.sql"), "DELETE FROM dbo.T\nGO\n");
+    const run = runIn(work);
+    const op = (command, powershell = false) => cg.shellSqlCalls(command, work, powershell).map((c) => c.operation).join(",");
+    const NOT_HOME = ["-i '~/read.sql'", '-i "~/read.sql"', "-i~/read.sql", "--input-file=~/read.sql", String.raw`-i \~/read.sql`, `-i "~"/read.sql`];
+    for (const source of NOT_HOME) {
+      const dev = `sqlcmd -S dev-sql ${source}`;
+      assert.notEqual(op(dev), "read", `${dev}: not a read`);
+      assert.equal(blocked(await run(dev, false)), true, `${dev}: a no blocks`);
+      assert.equal(confirmCount, 1, `${dev}: asks exactly once`);
+      assert.match(lastConfirm, /^SQL from the shell/, dev);
+      assert.equal(blocked(await run(dev, true)), false, `${dev}: a yes runs it`);
+      const prod = `sqlcmd -S prod-sql ${source}`;
+      const r = await run(prod, true);
+      assert.equal(blocked(r), true, `${prod}: production is blocked`);
+      assert.match(r.reason, /Production writes are blocked/, prod);
+      assert.equal(confirmCount, 0, `${prod}: no yes/no`);
+    }
+    // The ~ bash does expand is the home folder: that file is a read.
+    for (const cmd of ["sqlcmd -S dev-sql -i ~/read.sql", "sqlcmd -S prod-sql -d Sales -i ~/read.sql"]) {
+      assert.equal(op(cmd), "read", cmd);
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+    }
+    // A sqlpackage profile or response file is named after a `:` or an `@`: never expanded.
+    writeFileSync(join(home, "p.xml"), "<Project><TargetServerName>dev-sql</TargetServerName></Project>\n");
+    assert.equal(op("sqlpackage /Action:Script /SourceFile:a.dacpac /Profile:~/p.xml"), "ambiguous", "a profile under a ~ bash does not expand");
+    // PowerShell does not hand a native program an expanded ~ on Windows: not read.
+    assert.notEqual(op("sqlcmd -S dev-sql -i ~/read.sql", true), "read", "powershell");
+    // Characters that only look like it stay plain: a field terminator, a ~ inside the SQL.
+    assert.equal(op('bcp dbo.T out out.csv -c -t "~" -S dev-sql'), "read");
+    assert.equal(op(`sqlcmd -S dev-sql -Q "SELECT '~' AS tilde"`), "read");
+    const words = (line) => cg.sqlShellWords(line).map((w) => (w.dynamic ? `?${w.text}` : w.text));
+    assert.deepEqual(words("a ~/x '~/x' b~/x ~ ~user"), ["a", "~/x", "?~/x", "?b~/x", "~", "?~user"]);
+    // A sqlcmd variable spelled with an escape is found in the decoded words.
+    for (const cmd of [String.raw`sqlcmd -S dev-sql -v $'\x53QLCMDINI=write.sql' -Q "SELECT 1"`, String.raw`sqlcmd -S dev-sql -v $'SQLCMD\x49NI'=write.sql -Q "SELECT 1"`]) {
+      assert.equal(op(cmd), "ambiguous", cmd);
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks exactly once`);
+    }
+    assert.equal(op('sqlcmd -S dev-sql -v Region=West -Q "SELECT 1"'), "read", "an ordinary -v value");
+  });
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
