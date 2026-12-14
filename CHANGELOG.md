@@ -6,6 +6,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **A project file indented as a whole reads like one at column zero.** When
+  every line of `.coop/project.yml`, root keys included, is shifted by the
+  same spaces, the Python reader (`lib/_yaml.py`) now keeps the
+  `platform_equivalents` 20-entry cap, recovers after a stray line, and still
+  reads `sql_targets` after a `[]` left above the entries.
 - **A session can no longer relabel production as dev.** The guardrails read
   the SQL target's environment from coop's managed MCP config
   (`mcp-adapter.json` and the launch copies under `mcp/` in the agent folder)

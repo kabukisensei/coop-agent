@@ -75,6 +75,34 @@ with tempfile.TemporaryDirectory() as td:
     listed = subprocess.run(cli + ["list", str(f), "v"], capture_output=True, text=True, check=True).stdout.split("\n")
     assert listed[:3] == ["1", "True", "x"], listed
 
+# 2c. A file indented as a whole (every line shifted alike, root keys included)
+#     reads as the same file at column zero (#660): the platform_equivalents
+#     entry cap, its recovery after a stray line, and a `[]` left on the key's
+#     line with entries still under it all find the root keys at the root's column.
+def _pair(name):
+    return "\n".join([f"  - name: {name}", "    azure:", "      target: dev", "    fabric:", "      workspace: W", "      item: I", "      kind: warehouse"])
+
+
+_after = "sql_targets:\n  dev:\n    kind: azure_sql\n    database: contoso_dw\ntools:\n  fabric_cli:\n    enabled: true\n"
+_column0 = "\n".join(line[2:] for line in _pair("w").split("\n"))
+_shapes = {
+    "25 entries (the cap reads 20)": "platform_equivalents:\n" + "\n".join(_pair(f"p{i}") for i in range(25)) + "\n" + _after,
+    "25 entries under pairs:": "platform_equivalents:\n  pairs:\n" + "\n".join("  " + line for i in range(25) for line in _pair(f"p{i}").split("\n")) + "\n" + _after,
+    "a stray line between entries": "platform_equivalents:\n" + _pair("first") + "\nstray line\n" + _pair("last") + "\n" + _after,
+    "a stray key between entries": "platform_equivalents:\n" + _pair("first") + "\n stray: line\n" + _pair("last") + "\n" + _after,
+    "[] above the entries": "platform_equivalents: []\n" + _pair("w") + "\n" + _after,
+    "[] above root-column dashes": "platform_equivalents: []\n" + _column0 + "\n" + _after,
+    "root-column dashes": "platform_equivalents:\n" + _column0 + "\n" + _after,
+}
+for _label, _text in _shapes.items():
+    _flat = fallback(_text)
+    assert _flat["sql_targets"]["dev"]["database"] == "contoso_dw" and _flat["tools"]["fabric_cli"]["enabled"] is True, (_label, _flat)
+    for _shift in (1, 2, 4):
+        _shifted = "\n".join(" " * _shift + line if line else line for line in _text.split("\n"))
+        assert fallback(_shifted) == _flat, (_label, _shift, fallback(_shifted))
+assert len(fallback(_shapes["25 entries (the cap reads 20)"])["platform_equivalents"]) == _yaml._MAX_EQUIVALENTS
+assert [e["name"] for e in fallback(_shapes["a stray line between entries"])["platform_equivalents"]] == ["first", "last"]
+
 # 3. `mcp.fabric_sqlendpoint.enabled: false` disables the managed server: a plain
 #    `false` arrives as a bool; a quoted one is text and still counts.
 assert warehouse_mcp.project_sqlendpoint_enabled({"mcp": {"fabric_sqlendpoint": {"enabled": "false"}}}) is False
