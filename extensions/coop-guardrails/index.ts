@@ -3289,7 +3289,8 @@ function decodeAnsiC(s: string, from: number): { text: string; end: number; unsu
  *  `time`, `!` …), a `${…}` beyond a plain name, a quote that never closes, or a
  *  comment that names a SQL client. Backslash-newline joins lines in and out of
  *  double quotes, `$'…'` is decoded, and `separators` counts every `;`, `&&`,
- *  `||`, `&`, `|` and line break. PowerShell keeps `\` as a plain character. */
+ *  `||`, `&`, `|` and line break. PowerShell keeps `\` as a plain character and
+ *  reads a doubled quote inside the same kind of quote as one quote character. */
 function readShellStrictly(cmd: string, powershell = false): { commands: SimpleShellCommand[]; separators: number } | null {
   const s = cmd;
   const commands: SimpleShellCommand[] = [];
@@ -3368,9 +3369,17 @@ function readShellStrictly(cmd: string, powershell = false): { commands: SimpleS
       continue;
     }
     if (ch === "'") {
-      const close = s.indexOf("'", i + 1);
+      let close = s.indexOf("'", i + 1);
       if (close < 0) return null;
-      text += s.slice(i + 1, close); i = close; inWord = true; quoted = true;
+      text += s.slice(i + 1, close);
+      // PowerShell: '' inside '…' is one quote character, and the string goes on.
+      while (powershell && s[close + 1] === "'") {
+        const more = s.indexOf("'", close + 2);
+        if (more < 0) return null;
+        text += `'${s.slice(close + 2, more)}`;
+        close = more;
+      }
+      i = close; inWord = true; quoted = true;
       continue;
     }
     if (ch === "$" && next === "'") {
@@ -3388,6 +3397,8 @@ function readShellStrictly(cmd: string, powershell = false): { commands: SimpleS
       let closed = false;
       for (i++; i < s.length; i++) {
         const c = s[i], n = s[i + 1] || "";
+        // PowerShell: "" inside "…" is one quote character, and the string goes on.
+        if (c === '"' && powershell && n === '"') { text += '"'; i++; continue; }
         if (c === '"') { closed = true; break; }
         if (c === "\\" && !powershell) {
           if (n === "\n") { i++; continue; }
@@ -3423,8 +3434,8 @@ function readShellStrictly(cmd: string, powershell = false): { commands: SimpleS
 /** The words of ONE shell command with quotes resolved (`-Q"DELETE FROM t"` is one
  *  word, `-Q DELETE` two). A line this reader cannot read in full (see
  *  readShellStrictly) comes back as one dynamic word. */
-export function sqlShellWords(segment: string): ShellWord[] {
-  const read = readShellStrictly(segment);
+export function sqlShellWords(segment: string, powershell = false): ShellWord[] {
+  const read = readShellStrictly(segment, powershell);
   if (!read) return [{ text: segment, dynamic: true }];
   return read.commands.flatMap((c) => [...c.assigns, ...c.words]);
 }

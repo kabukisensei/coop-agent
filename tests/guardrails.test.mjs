@@ -4095,6 +4095,48 @@ await t("a coop launch, the scripts behind coop sync and a cd into the agent fol
   });
 });
 
+await t("the powershell tool reads a doubled quote inside a quoted string as one quote character", async () => {
+  // Second review: PowerShell reads '' inside '…' and "" inside "…" as one quote
+  // character. coop dropped both, so `'SELECT ''--''; DELETE …'` read as a SELECT
+  // with a comment after it, and a production write got the generic yes/no in
+  // place of the production block.
+  const ps = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "powershell", input: { command } }, ctx); };
+  const op = (command, powershell = true) => cg.shellSqlCalls(command, ctx.cwd, powershell).map((c) => c.operation).join(",");
+  for (const cmd of [
+    "sqlcmd -S prod-sql -Q 'SELECT ''--''; DELETE FROM dbo.T'",
+    'sqlcmd -S prod-sql -Q "SELECT 1 AS ""--""; DELETE FROM dbo.T"',
+    "sqlcmd -S prod-sql -Q 'SELECT ''/*''; DELETE FROM dbo.T --*/'",
+    "sqlcmd -S prod-sql -Q 'SELECT ''''; DELETE FROM dbo.T --'",
+    "& sqlcmd -S prod-sql -Q 'SELECT ''--''; DELETE FROM dbo.T'",
+  ]) {
+    assert.notEqual(op(cmd), "read", `${cmd}: not a read`);
+    const r = await ps(cmd, true);
+    assert.equal(blocked(r), true, `${cmd}: production is blocked`);
+    assert.match(r.reason, /Production writes are blocked/, cmd);
+    assert.equal(confirmCount, 0, `${cmd}: no yes/no`);
+  }
+  // The same strings with a SELECT only are reads: the one PowerShell question, and a yes runs them.
+  for (const cmd of ["sqlcmd -S prod-sql -Q 'SELECT ''--'' AS x'", "sqlcmd -S prod-sql -Q 'SELECT ''it''''s'' AS x'", `sqlcmd -S prod-sql -Q "SELECT '--' AS x"`]) {
+    assert.equal(op(cmd), "read", `${cmd}: a read`);
+    assert.equal(blocked(await ps(cmd, false)), true, `${cmd}: a no blocks`);
+    assert.equal(confirmCount, 1, `${cmd}: asks once`);
+    assert.match(lastConfirm, /^Run this PowerShell command\?/, cmd);
+    assert.equal(blocked(await ps(cmd, true)), false, `${cmd}: a yes runs it`);
+    assert.equal(confirmCount, 1, `${cmd}: a yes is asked once`);
+  }
+  // A "" inside "…" leaves a double-quoted name in the SQL, which the read test
+  // (plainDevRead) never takes as a plain read, whichever shell spells it.
+  assert.equal(op('sqlcmd -S dev-sql -Q "SELECT 1 AS ""--"""'), "ambiguous", "PowerShell");
+  assert.equal(op(`sqlcmd -S dev-sql -Q 'SELECT 1 AS "--"'`, false), "ambiguous", "bash");
+  // What sqlcmd gets, word for word.
+  const words = (line, powershell) => cg.sqlShellWords(line, powershell).map((w) => w.text);
+  assert.deepEqual(words("sqlcmd -Q 'SELECT ''--''; DELETE'", true), ["sqlcmd", "-Q", "SELECT '--'; DELETE"]);
+  assert.deepEqual(words('sqlcmd -Q "SELECT ""a"" AS b"', true), ["sqlcmd", "-Q", 'SELECT "a" AS b']);
+  // bash joins the quoted parts and keeps no quote character.
+  assert.deepEqual(words("sqlcmd -Q 'SELECT ''--''; DELETE'", false), ["sqlcmd", "-Q", "SELECT --; DELETE"]);
+  assert.deepEqual(words("sqlcmd -Q 'SELECT ''--''; DELETE'"), ["sqlcmd", "-Q", "SELECT --; DELETE"]);
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
