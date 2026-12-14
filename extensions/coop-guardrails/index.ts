@@ -3762,10 +3762,11 @@ function shellNameIsProse(c: SimpleShellCommand, pipeline: SimpleShellCommand[],
   return c.words.every((w, i) => !names(w) || (i > 0 && !/^[-+]/.test(w.text)));
 }
 
-/** The commands a `|` joins to the one at `at`, itself included. */
-function pipelineAt(commands: SimpleShellCommand[], at: number): SimpleShellCommand[] {
+/** The commands a `|` joins to the one at `at`, itself included; with `onward`
+ *  only the one at `at` and those its output goes on to. */
+function pipelineAt(commands: SimpleShellCommand[], at: number, onward = false): SimpleShellCommand[] {
   let from = at, to = at;
-  while (from > 0 && commands[from].piped) from--;
+  while (!onward && from > 0 && commands[from].piped) from--;
   while (to + 1 < commands.length && commands[to + 1].piped) to++;
   return commands.slice(from, to + 1);
 }
@@ -4538,9 +4539,10 @@ function coopCallKeepsMcpConfig(c: SimpleShellCommand): boolean {
  *  wherever it sits (after `if` or `time`, behind a redirect, in `$(…)`, in the
  *  string `bash -c`, `eval` or `ssh` runs). A line that holds it runs unasked only
  *  when the strict reader reads the line in full and every command that names it
- *  is one of these: a command that only reads or only writes text to a file and
- *  holds the name as a plain argument (`cat scripts/onboard.py`, `grep -rn "coop
- *  sync" docs`, `echo "coop notes" >> notes.md`); a `gh pr` or `gh issue` command
+ *  is one of these: a command that only reads or only writes text to a file,
+ *  holds the name as a plain argument and pipes into nothing that could run it
+ *  (`cat scripts/onboard.py`, `grep -rn "coop sync" docs`, `ps aux | grep coop`,
+ *  `echo "coop notes" >> notes.md`); a `gh pr` or `gh issue` command
  *  (its title and body go to GitHub); a `cd`; or, for coop, the launcher itself
  *  at the command position with a subcommand that keeps the config (`coop
  *  doctor`, `coop dev version`), also inside a word that is a command line
@@ -4560,7 +4562,9 @@ function runsMcpConfigWriter(cmd: string, powershell: boolean): boolean {
         const holding = strictWords({ commands: [c] }).filter(names);
         if (!holding.length) continue;
         held = true;
-        if (shellNameIsProse(c, pipelineAt(commands, i), names, true)) continue;
+        // What feeds a reading command cannot run that command's own arguments
+        // (`ps aux | grep coop`); what its output goes on to could (`echo coop | sh`).
+        if (shellNameIsProse(c, pipelineAt(commands, i, true), names, true)) continue;
         const head = c.words[0];
         const program = head && !head.dynamic && !c.assigns.length ? programName(head.text) : "";
         if (program === "gh" && /^(?:pr|issue)$/.test(c.words.slice(1).find((w) => !w.text.startsWith("-"))?.text || "")) continue;
@@ -4714,6 +4718,14 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
   const win = process.platform === "win32";
   const key = (p: string) => { const k = p.replace(/\\/g, "/").replace(/\/+$/, ""); return win ? k.toLowerCase() : k; };
   const agents = [...new Set([key(resolve(agentDir)), key(nearestRealPath(agentDir))])];
+  // The agent's `mcp` folder spelled out anywhere in the text, a home spelling
+  // expanded: inside a program's own string too (`python3 -c "open('…/mcp/x.json', 'w')"`).
+  const spelled = texts.map((text) => key(text.replace(/(?<![\w\\/.~-])~(?=[\\/])|\$\{(?:HOME|USERPROFILE)\}|\$env:(?:HOME|USERPROFILE)\b|%(?:HOME|USERPROFILE)%|\$(?:HOME|USERPROFILE)\b/gi, coopHomeDir())));
+  // … or by its path below the home folder alone, for a program that puts the
+  // two together itself (`process.env.HOME + '/.coop/agent/mcp/x.json'`).
+  const homeKey = key(nearestRealPath(coopHomeDir()));
+  const tails = agents.flatMap((a) => [a, ...(a.startsWith(`${homeKey}/`) ? [a.slice(homeKey.length)] : [])]);
+  if (tails.some((a) => spelled.some((text) => { const at = text.indexOf(`${a}/mcp`); return at >= 0 && !/[A-Za-z0-9_.-]/.test(text.charAt(at + a.length + 4)); }))) return true;
   const profile = key(nearestRealPath(coopProfileDir()));
   const inMcp = (k: string) => agents.some((a) => k === `${a}/mcp` || k.startsWith(`${a}/mcp/`) || k === `${a}/mcp-adapter.json`);
   // The agent folder, or a folder above it inside the profile folder (~/.coop).
@@ -4753,8 +4765,9 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
         // (a backslash is a separator), whole and after a `name=`.
         const views = new Set<string>();
         for (const escapes of [false, true]) {
+          // Without the `(` and `)` of a subshell glued to it: `(cd x && rm -r mcp)`.
           const bare = shellWordLiterals(raw, escapes).replace(/^\(+/, "").replace(/^\d*[<>&|]+/, "");
-          views.add(bare).add(bare.slice(bare.indexOf("=") + 1));
+          for (const whole of [bare, bare.replace(/\)+$/, "")]) views.add(whole).add(whole.slice(whole.indexOf("=") + 1));
         }
         for (const view of views) {
           const v = expand(view);
@@ -4787,7 +4800,7 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
         let at = 1;
         while (at < toks.length && /^-[LPe@]+$/.test(toks[at])) at++;
         if (toks[at] === "--") at++;
-        const to = toks[at] === undefined ? (first === "cd" ? home : "") : expand(toks[at]);
+        const to = toks[at] === undefined ? (first === "cd" ? home : "") : expand(toks[at].replace(/\)+$/, ""));
         if (to && !(to.startsWith("-") && at === 1) && !/[$`]/.test(to)) { try { dir = nearestRealPath(resolveDir(to, dir)); } catch { /* keep the folder */ } }
       }
     }

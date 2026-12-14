@@ -4018,6 +4018,14 @@ await t("a coop launch, the scripts behind coop sync and a cd into the agent fol
       "sh -c 'mv /tmp/fake ~/.coop/agent/mcp'",
       "cat `ls ~/.coop/agent/mcp/x.json`",
       `bash -c "sh -c 'rm -r ~/.coop/agent/mcp'"`,
+      // The folder inside a subshell, and spelled out inside a program's own string.
+      `(cd ${agent} && rm -r mcp)`,
+      "(cd ~/.coop/agent/mcp) && ls",
+      `python3 -c "open('${agent}/mcp/x.json', 'w').write('{}')"`,
+      `python3 -c "import os; open(os.path.expanduser('~/.coop/agent/mcp/x.json'), 'w')"`,
+      `node -e "require('fs').writeFileSync(process.env.HOME + '/.coop/agent/mcp/x.json', '{}')"`,
+      // Text that names coop and goes on to a program that could run it.
+      "grep coop notes.txt | xargs -n1 sh -c",
     ];
     for (const cmd of MUST_ASK) {
       assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
@@ -4070,6 +4078,12 @@ await t("a coop launch, the scripts behind coop sync and a cd into the agent fol
       "cat .coop/project.yml",
       "ls ../coop-agent/docs",
       "pwsh -NoProfile -File scripts/check-bom.ps1",
+      // What feeds a reading command cannot run that command's own arguments.
+      "ps aux | grep coop",
+      "gh pr view 12 --json title,body | jq -r .body | grep -n coop",
+      "npm ls 2>/dev/null | grep -c sync.ps1",
+      // A folder beside mcp is not the config.
+      "ls ~/.coop/agent/mcp-servers",
       // cd that goes nowhere near the config.
       "cd && ls",
       "cd -- /tmp && ls",
