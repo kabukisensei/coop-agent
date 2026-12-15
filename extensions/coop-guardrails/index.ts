@@ -4821,7 +4821,8 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
   const holders = [nearestRealPath(coopProfileDir()), dirname(resolve(personal)), dirname(nearestRealPath(personal))].map(key);
   const holdsMcp = (k: string) => agents.some((a) => k === a || (a.startsWith(`${k}/`) && holders.some((h) => k === h || k.startsWith(`${h}/`))));
   const home = coopHomeDir();
-  const expand = (t: string) => t.replace(/^~(?=$|[\\/])/, home).replace(/\$\{(?:HOME|USERPROFILE)\}|\$env:(?:HOME|USERPROFILE)\b|%(?:HOME|USERPROFILE)%|\$(?:HOME|USERPROFILE)\b/gi, home);
+  // `~name` is a home folder bash looks up: taken for this one, the safe side.
+  const expand = (t: string) => t.replace(/^~[A-Za-z0-9._-]*(?=$|[\\/])/, home).replace(/\$\{(?:HOME|USERPROFILE)\}|\$env:(?:HOME|USERPROFILE)\b|%(?:HOME|USERPROFILE)%|\$(?:HOME|USERPROFILE)\b/gi, home);
   // Could a glob below the folder `head` expand to the config, or (for a command
   // that does more than read) to the agent folder or a folder above it inside the
   // profile folder? The same paths a plain word is checked against, below.
@@ -4920,7 +4921,8 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
             // read. That is judged here, one spelling at a time: a `$` in one
             // alternative (`{,$}~/.coop/…`) hides nothing of the others.
             if (/[$`]/.test(spelling)) continue;
-            const v = expand(spelling);
+            // `~+` is the folder the command runs in.
+            const v = expand(spelling.replace(/^~\+(?=$|[\\/])/, () => dir));
             const wild = firstShellExpansion(v);
             if (wild >= 0) {
               const cut = Math.max(v.lastIndexOf("/", wild), v.lastIndexOf("\\", wild));
@@ -4964,7 +4966,7 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
         let at = 1;
         while (at < toks.length && /^-[LPe@]+$/.test(toks[at])) at++;
         if (toks[at] === "--") at++;
-        const to = toks[at] === undefined ? (first === "cd" ? home : "") : expand(toks[at].replace(/\)+$/, ""));
+        const to = toks[at] === undefined ? (first === "cd" ? home : "") : expand(toks[at].replace(/\)+$/, "").replace(/^~\+(?=$|[\\/])/, () => dir));
         if (to && !(to.startsWith("-") && at === 1) && !/[$`]/.test(to)) { try { dir = nearestRealPath(resolveDir(to, dir)); } catch { /* keep the folder */ } }
       }
     }
