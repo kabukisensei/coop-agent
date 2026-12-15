@@ -4863,7 +4863,11 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
         for (const escapes of [false, true]) {
           // Without the `(` and `)` of a subshell glued to it: `(cd x && rm -r mcp)`.
           const bare = shellWordLiterals(raw, escapes, powershell).replace(/^\(+/, "").replace(/^\d*[<>&|]+/, "");
-          for (const whole of [bare, bare.replace(/\)+$/, "")]) views.add(whole).add(whole.slice(whole.indexOf("=") + 1));
+          for (const whole of [bare, bare.replace(/\)+$/, "")]) {
+            views.add(whole).add(whole.slice(whole.indexOf("=") + 1));
+            // A value glued to an option's letters (`-C/x`, `-t/x`, `-xzC/x`): the word after each of them.
+            for (let k = 2; k < whole.length && /^-[A-Za-z0-9]+$/.test(whole.slice(0, k)); k++) views.add(whole.slice(k));
+          }
         }
         for (const view of views) {
           const word = expand(view);

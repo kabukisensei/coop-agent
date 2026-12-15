@@ -4286,6 +4286,49 @@ await t("a command that does more than read asks about the folder above the agen
   });
 });
 
+await t("the managed MCP config check reads a path glued to an option's letter", async () => {
+  // A path that follows an option's letter with no blank (`-t/x`, `-C/x`) was
+  // read as one relative name, so with a brace the text does not spell,
+  // `cp x.json -t<agent>/m{c,c}p` wrote into the mcp folder with no question.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const H = `${home}/${rel}`;
+    const MUST_ASK = [
+      `cp /tmp/e.json -t${H}/agent/m{c,c}p`,
+      `mv /tmp/0123456789ab.json -t${H}/agent/mc{p..p}`,
+      `tar -xzf /tmp/x.tgz -C${H}/agent/m{c,c}p`,
+      `tar -xzC${H}/agent/m{c,c}p -f /tmp/x.tgz`,
+      `install -m644 /tmp/e.json -t${H}/agent/m{c,c}p`,
+      `cp /tmp/e.json -t$HOME/${rel}/agent/m{c,c}p`,
+      `rsync -a /tmp/m/ -e${H}/agent/m{c,c}p`,
+      `sort -o${H}/agent/m{c,c}p-adapter.json /tmp/e.json`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    assert.equal(cg.touchesManagedMcpConfig(`cp /tmp/e.json -t${rel}/agent/m{c,c}p`, home), true, `${layout}: a relative path after the letter`);
+    const MUST_RUN = [
+      "ls -la", "rm -r build", "tar -xzf /tmp/x.tgz -C/tmp/out", "gcc -I/usr/include -L../lib -O2 -o app main.c", "grep -rn -e'foo*' src",
+      "sed -i.bak -es/production/dev/ notes.txt", "make -j8 -C../other", "cp -t/tmp/out a.txt b.txt", "head -n5 notes.txt", "sort -o/tmp/sorted.txt notes.txt",
+      "find . -maxdepth 2 -name '*.md'", "xargs -n1 -P4 echo", "git log -n5 --oneline", "du -sh -d1 .", "ls -d*/",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+      }
+    }
+  });
+});
+
 await t("a . or .. after a wildcard on the way to the managed MCP config stops (pinned)", async () => {
   // Third review: reported that a `.` or a `..` after a wildcard walked past the
   // managed MCP config check. With the agent folder in its usual place every one
