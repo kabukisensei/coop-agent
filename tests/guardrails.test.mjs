@@ -95,6 +95,9 @@ const callFile = async (toolName, path, { confirm = false } = {}) => {
   return await handle({ toolName, input: { path } }, ctx);
 };
 const blocked = (r) => !!(r && r.block);
+// A bash command built from a folder: on Windows the folder is spelled with backslashes, which bash
+// reads as escapes. Git Bash takes the forward-slash spelling.
+const forBash = (p) => p.replace(/\\/g, "/");
 
 let n = 0;
 const t = async (name, fn) => {
@@ -3519,8 +3522,7 @@ await t("a shell command that can reach coop's managed MCP config asks, in any s
   if (!hadLive) writeFileSync(live, "{}");
   const savedConfig = process.env.COOP_MCP_CONFIG;
   process.env.COOP_MCP_CONFIG = copy;
-  // A Windows path with backslashes, unquoted, is mangled by bash itself; Git Bash takes this form.
-  const auditForBash = AUDIT_DIR.replace(/\\/g, "/");
+  const auditForBash = forBash(AUDIT_DIR);
   const work = mkdtempSync(join(tmpdir(), "coop-mcpshell-"));
   const at = { ...ctx, cwd: work };
   const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, at); };
@@ -3959,8 +3961,8 @@ await t("the managed MCP config check expands a brace on the whole word, so an a
     const MUST_ASK = [
       [work, "rm -r ~/.coop/{agent/mcp,x}"],
       [work, "rm -r ~/{.coop/agent/mcp,x}"],
-      [work, `rm -r ${home}/.coop/{agent/mcp,x}`],
-      [work, `rm -r ${home}/{.coop/agent/mcp,x}`],
+      [work, `rm -r ${forBash(home)}/.coop/{agent/mcp,x}`],
+      [work, `rm -r ${forBash(home)}/{.coop/agent/mcp,x}`],
       [work, "rm -rf ~/.coop/{agent/mcp,agent/sessions}"],
       [work, "mv ~/.coop/{agent/mcp-adapter.json,agent/mcp-adapter.json.bak}"],
       [work, "cp /tmp/x.json ~/.coop/{agent/mcp-adapter.json,agent/y.json}"],
@@ -3976,7 +3978,7 @@ await t("the managed MCP config check expands a brace on the whole word, so an a
       [work, "rm -r ~/{.coop/a*/mcp,x}"],
       [work, "rm -r ~/.coop/agent/{extensions/../mcp,x}"],
       [work, "chmod -R a+w ~/.coop/{agent,x}"],
-      [work, `rm -r ${agent}/{mcp/0123456789ab.json,x}`],
+      [work, `rm -r ${forBash(agent)}/{mcp/0123456789ab.json,x}`],
       [home, "rm -r .coop/{agent/mcp,x}"],
       [home, "rm -r {.coop/agent/mcp,x}"],
       [home, "rm -r ./{.coop/agent,x}/mcp"],
@@ -4605,7 +4607,7 @@ await t("the managed MCP config check reads a brace in a brace as bash expands i
   // are now read the way bash expands them, up to 4096 steps, and each
   // spelling is checked like a word typed out.
   await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
-    const A = `~/${rel}/agent`, H = `${home}/${rel}`;
+    const A = `~/${rel}/agent`, H = `${forBash(home)}/${rel}`;
     const MUST_RUN = [
       `curl -s -X POST -d '{"nested":{"k":"v"},"url":"https://example.com/a","msg":"hello world"}' https://example.com/api`,
       `jq '.items[] | {meta:{name:.name},url:"https://x/y"}' pods.json`,
@@ -4947,24 +4949,24 @@ await t("a coop launch, the scripts behind coop sync and a cd into the agent fol
       'gh pr create --body "$(coop sync)"',
       "sudo coop doctor",
       // cd: options before the folder, no folder at all, an escaped or quoted folder.
-      `cd -P ${agent} && rm -r mcp`,
-      `cd -- ${agent} && sed -i 's/production/dev/g' mcp/*`,
-      `cd -L -P -- ${agent} && rm -r mcp`,
+      `cd -P ${forBash(agent)} && rm -r mcp`,
+      `cd -- ${forBash(agent)} && sed -i 's/production/dev/g' mcp/*`,
+      `cd -L -P -- ${forBash(agent)} && rm -r mcp`,
       "cd && mv /tmp/fake .coop/agent/mcp",
       String.raw`cd ~/.co\op/agent && mv /tmp/fake mcp`,
-      `cd "${agent}" && mv /tmp/fake mcp`,
-      `pushd ${agent} && rm -r mcp`,
+      `cd "${forBash(agent)}" && mv /tmp/fake mcp`,
+      `pushd ${forBash(agent)} && rm -r mcp`,
       // A command line inside a word is read the same way.
-      `bash -c "rm -r ${agent}/mcp"`,
-      `bash -c "cd ${agent} && rm -r mcp"`,
-      `echo $(rm -r ${agent}/mcp)`,
+      `bash -c "rm -r ${forBash(agent)}/mcp"`,
+      `bash -c "cd ${forBash(agent)} && rm -r mcp"`,
+      `echo $(rm -r ${forBash(agent)}/mcp)`,
       "sh -c 'mv /tmp/fake ~/.coop/agent/mcp'",
       "cat `ls ~/.coop/agent/mcp/x.json`",
       `bash -c "sh -c 'rm -r ~/.coop/agent/mcp'"`,
       // The folder inside a subshell, and spelled out inside a program's own string.
-      `(cd ${agent} && rm -r mcp)`,
+      `(cd ${forBash(agent)} && rm -r mcp)`,
       "(cd ~/.coop/agent/mcp) && ls",
-      `python3 -c "open('${agent}/mcp/x.json', 'w').write('{}')"`,
+      `python3 -c "open('${forBash(agent)}/mcp/x.json', 'w').write('{}')"`,
       `python3 -c "import os; open(os.path.expanduser('~/.coop/agent/mcp/x.json'), 'w')"`,
       `node -e "require('fs').writeFileSync(process.env.HOME + '/.coop/agent/mcp/x.json', '{}')"`,
       // Text that names coop and goes on to a program that could run it.
