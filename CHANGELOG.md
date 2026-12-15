@@ -5,6 +5,18 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **New tool pins:** coop-data-doc 1.6.8, coop-schema-compare 0.1.21,
+  coop-sql-source-control 1.0.23. The data-doc builder reads more TMDL
+  correctly: a child block's property no longer lands on the column before
+  it, long measure expressions end in the right place, and a measure with no
+  expression is a measure. A schema compare no longer scripts a DROP for a
+  CREATE after CREATE SCHEMA or one written with no space before its quoted
+  name, and a `GO` followed by a block comment on its line ends the
+  batch. `sqlsc script` keeps your repo edits and holds every difference
+  when there is no sync record yet, and the edit guard also stops a rename of
+  a checked-out object.
+
 ### Fixed
 - **The Python tools move to their new versions after an update that brings a
   newer pipx.** After the window package updated to 0.47.0, coop-data-doc,
