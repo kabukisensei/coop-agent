@@ -4523,6 +4523,11 @@ await t("SQL from the shell: GO with a count ends a batch too", async () => {
   const sqlCtx = { ...ctx, cwd: dir };
   const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
   const op = (command) => cg.shellSqlCalls(command, dir).map((c) => c.operation).join(",");
+  // What the Go-based sqlcmd also takes as the end of a batch: anything after GO and a blank.
+  writeFileSync(join(dir, "go-1x.sql"), "SELECT 1\nGO 1x\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-plus.sql"), "SELECT 1\nGO +1\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-two.sql"), "SELECT 1\nGO 1 2\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-word.sql"), "SELECT 1\ngo abc\ndbo.PurgeAll\n");
   const GO_COUNT_BATCHES = [
     String.raw`-Q $'SELECT 1\nGO 1\nsp_executesql N\'DELETE FROM dbo.T\''`,
     String.raw`-Q $'SELECT 1\nGO 5\nsp_executesql N\'DELETE FROM dbo.T\''`,
@@ -4534,6 +4539,11 @@ await t("SQL from the shell: GO with a count ends a batch too", async () => {
     "-i go-lower.sql",
     "-i go-block.sql",
     "-i go-plain.sql",
+    "-i go-1x.sql",
+    "-i go-plus.sql",
+    "-i go-two.sql",
+    "-i go-word.sql",
+    String.raw`-Q $'SELECT 1\nGO 1x\nsp_executesql N\'DELETE FROM dbo.T\''`,
     `-Q "SELECT 1\nGO 1\nsp_executesql N'DELETE FROM dbo.T'"`,
     '-Q "SELECT 1\ngo 12\ndbo.PurgeAll"',
     String.raw`-Q $'SELECT 1\nGO 2 -- twice\ndbo.PurgeAll'`,
@@ -4571,6 +4581,8 @@ await t("SQL from the shell: GO with a count ends a batch too", async () => {
       assert.equal(cg.plainDevRead(sql), false, sql);
     }
     assert.equal(cg.classifySqlOperation("SELECT go, 1 AS going FROM dbo.Trips"), "read", "a column named go is not a batch separator");
+    assert.equal(cg.classifySqlOperation("SELECT 1\nGO 1x\nsp_who2"), "ambiguous", "GO and more on its line");
+    assert.equal(cg.classifySqlOperation("SELECT a,\n  go_live, gone\nFROM dbo.T"), "read", "a line that starts with a longer word");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
