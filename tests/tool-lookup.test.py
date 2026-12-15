@@ -70,6 +70,9 @@ for module_name, tool in (("compare_tool", "coop-schema-compare"), ("live_docs",
                 # A copy PATH resolves into the working folder anyway (Windows prepends it): refused.
                 with mock.patch.object(mod.shutil, "which", return_value=str(planted)):
                     assert mod.find_tool() == "", (module_name, "a hit in the working folder is refused")
+                # The same refusal on every platform: the lookup itself returns the planted copy.
+                with mock.patch.object(mod, "_which_outside_work_folder", return_value=str(planted)):
+                    assert mod.find_tool() == "", (module_name, "a lookup hit in the working folder is refused")
                 # A relative PIPX_BIN_DIR is not a fallback either.
                 os.environ["PIPX_BIN_DIR"] = "."
                 assert mod.find_tool() == "", (module_name, "relative PIPX_BIN_DIR")
@@ -82,6 +85,40 @@ for module_name, tool in (("compare_tool", "coop-schema-compare"), ("live_docs",
                 checks += 1
         finally:
             os.chdir(before)
+
+# The Windows PATH scan, run here with plain folders: unreadable folders are skipped, an empty PATHEXT still
+# finds the program, and the order of folders and extensions decides which copy wins.
+for module_name in ("compare_tool", "live_docs"):
+    mod = load(module_name)
+    tool = mod.TOOL
+    with tempfile.TemporaryDirectory() as scan_dir:
+        scan = Path(scan_dir)
+        denied, first, second = scan / "denied", scan / "first", scan / "second"
+        for folder in (denied, first, second):
+            folder.mkdir()
+        (first / (tool + ".cmd")).write_text("@echo off\n")
+        (second / (tool + ".exe")).write_text("exe")
+        path = os.pathsep.join(["", str(denied), str(first), str(second)])
+        real_is_file = Path.is_file
+
+        def is_file(self, *args, **kwargs):
+            if denied in self.parents:
+                raise PermissionError(5, "Access is denied")
+            return real_is_file(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "is_file", is_file):
+            assert Path(mod._scan_path_for_tool(path, ".COM;.EXE;.BAT;.CMD")).name == tool + ".cmd", module_name
+            (denied / (tool + ".exe")).write_text("exe")
+            assert Path(mod._scan_path_for_tool(path, ".COM;.EXE;.BAT;.CMD")).parent == first, "unreadable folder skipped"
+        # An empty or blank PATHEXT is the usual four extensions, not none.
+        for pathext in ("", " ; ", ";"):
+            assert Path(mod._scan_path_for_tool(os.pathsep.join([str(second)]), pathext)).name == tool + ".exe", (module_name, pathext)
+        # Folder order beats extension order; extension order decides within a folder.
+        (first / (tool + ".exe")).write_text("exe")
+        assert Path(mod._scan_path_for_tool(os.pathsep.join([str(first), str(second)]), ".EXE;.CMD")).parent == first
+        assert Path(mod._scan_path_for_tool(str(first), ".CMD;.EXE")).name == tool + ".cmd"
+        assert mod._scan_path_for_tool(str(scan / "none"), ".EXE") == ""
+        checks += 7
 
 # compare_tool does not hand the Fabric launch token to the package; the SQL token it means to pass still goes.
 ct = load("compare_tool")

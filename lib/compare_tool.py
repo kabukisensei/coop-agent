@@ -100,14 +100,24 @@ def _which_outside_work_folder() -> str:
     path = _path_outside_work_folder()
     if os.name != "nt":
         return shutil.which(TOOL, path=path) or ""
-    extensions = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    return _scan_path_for_tool(path, os.environ.get("PATHEXT", ""))
+
+
+def _scan_path_for_tool(path: str, pathext: str) -> str:
+    """The first PATH folder holding the program with a runnable extension, or ''. A
+    folder this account cannot read is skipped, as `shutil.which` skips it, and an
+    empty PATHEXT means the usual four extensions."""
+    extensions = [e.strip().lower() for e in pathext.split(";") if e.strip()] or [".com", ".exe", ".bat", ".cmd"]
     for folder in path.split(os.pathsep):
         if not folder:
             continue
         for extension in extensions:
-            candidate = Path(folder) / (TOOL + extension.lower())
-            if candidate.is_file():
-                return str(candidate)
+            candidate = Path(folder) / (TOOL + extension)
+            try:
+                if candidate.is_file():
+                    return str(candidate)
+            except OSError:
+                continue
     return ""
 
 
