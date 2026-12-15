@@ -92,13 +92,32 @@ def _path_outside_work_folder() -> str:
     return os.pathsep.join(keep)
 
 
+def _which_outside_work_folder() -> str:
+    """The installed program on PATH (`_path_outside_work_folder`), or ''. On Windows
+    `shutil.which` looks in the current folder first even when it is given a path, so
+    a copy in the working folder hid the real install behind a refusal; there each
+    folder is looked at in turn, with no current folder."""
+    path = _path_outside_work_folder()
+    if os.name != "nt":
+        return shutil.which(TOOL, path=path) or ""
+    extensions = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for folder in path.split(os.pathsep):
+        if not folder:
+            continue
+        for extension in extensions:
+            candidate = Path(folder) / (TOOL + extension.lower())
+            if candidate.is_file():
+                return str(candidate)
+    return ""
+
+
 def find_tool() -> str:
     """The executable's path, or '' when it is not installed. Never a copy in the
     working folder: PATH is searched without it, and a hit there is refused."""
     override = os.environ.get(TOOL_ENV, "")
     if override:
         return override if Path(override).is_file() else ""
-    found = shutil.which(TOOL, path=_path_outside_work_folder())
+    found = _which_outside_work_folder()
     if found and not _in_work_folder(found):
         return found
     for folder in _pipx_bin_dirs():
