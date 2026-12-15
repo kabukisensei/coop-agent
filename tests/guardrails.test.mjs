@@ -3519,6 +3519,8 @@ await t("a shell command that can reach coop's managed MCP config asks, in any s
   if (!hadLive) writeFileSync(live, "{}");
   const savedConfig = process.env.COOP_MCP_CONFIG;
   process.env.COOP_MCP_CONFIG = copy;
+  // A Windows path with backslashes, unquoted, is mangled by bash itself; Git Bash takes this form.
+  const auditForBash = AUDIT_DIR.replace(/\\/g, "/");
   const work = mkdtempSync(join(tmpdir(), "coop-mcpshell-"));
   const at = { ...ctx, cwd: work };
   const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, at); };
@@ -3540,8 +3542,8 @@ await t("a shell command that can reach coop's managed MCP config asks, in any s
       "bin/coop.cmd sync",
       `bash -c "coop sync"`,
       `rm -r ${mcpDir}`,
-      `cd ${AUDIT_DIR} && rm -r mcp`,
-      `cd ${AUDIT_DIR} && cp /tmp/x.json mcp/new.json`,
+      `cd ${auditForBash} && rm -r mcp`,
+      `cd ${auditForBash} && cp /tmp/x.json mcp/new.json`,
       `sed -i s/a/b/ ${AUDIT_DIR}/mcp-adapter.jso?`,
       `sed -i s/a/b/ ${AUDIT_DIR}/mcp*/*`,
       `tar -xf /tmp/x.tar -C ${AUDIT_DIR}`,
