@@ -22,7 +22,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   `mcp` folder or the variables that say where they are: in any quoting, after
   a `cd` into the folder, inside the string a nested shell or a script runs, or
   as a glob or brace that the shell expands and that is deep enough to reach
-  them. Or it runs something that writes the file again: `coop sync`,
+  them. A brace is expanded before the path is split, so
+  `rm -r ~/.coop/{agent/mcp,x}` asks, and a `.` or `..` after a wildcard is
+  followed. Or it runs something that writes the file again: `coop sync`,
   `coop onboard`, `coop desktop`, `coop launch-spec` or a coop launch (`coop`,
   `coop -p …`, and `coop dev` in front of any of these) wherever it sits in the
   line, or `sync.ps1`, `onboard.py` and coop's update, install and doctor
@@ -52,7 +54,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   time, and so does SQL coop cannot read: a client run inside a pipeline, a
   substitution or a nested shell (with its name quoted or escaped as well, as
   in `bash -c 's\qlcmd …'`), behind a redirect or `sudo`, or with flags coop
-  does not parse (`-q`, `-c`, a second file after `-i`). A write, or SQL coop
+  does not parse (`-q`, `-c`, a second file after `-i`). A `GO` line ends a
+  batch with a count too (`GO 5`): `-Q` text that holds one asks, and each
+  batch of a `-i` file is read on its own. A write, or SQL coop
   cannot read, that names production needs a production permit, from the
   PowerShell tool too, where a doubled quote inside a string is read as
   PowerShell reads it. See "SQL from the shell" in
