@@ -24,8 +24,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   as a glob or brace that the shell expands and that is deep enough to reach
   them. A brace is expanded before the path is split, so
   `rm -r ~/.coop/{agent/mcp,x}` asks, and a `.` or `..` after a wildcard is
-  followed. Or it runs something that writes the file again: `coop sync`,
-  `coop onboard`, `coop desktop`, `coop launch-spec` or a coop launch (`coop`,
+  followed. A brace coop cannot read asks when it could be the start of the
+  path (`{,{z}}~/.coop/agent/m{c,x}p-adapter.json`), unless the command only
+  reads; a template's `{{.Names}}` is no brace. A command that does more
+  than read and names the agent folder or a folder above it asks too:
+  `~/.coop`, and with isolation off (`COOP_NO_ISOLATE=1`) the personal Pi's
+  folder (`mv ~/.pi ~/.pi.old`). Or it runs something that writes the file
+  again: `coop sync`, `coop onboard`, `coop desktop`,
+  `coop launch-spec` or a coop launch (`coop`,
   `coop -p …`, and `coop dev` in front of any of these) wherever it sits in the
   line, or `sync.ps1`, `onboard.py` and coop's update, install and doctor
   scripts run directly. Ordinary searches and listings (`grep '/*' src/`,
@@ -55,8 +61,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   substitution or a nested shell (with its name quoted or escaped as well, as
   in `bash -c 's\qlcmd …'`), behind a redirect or `sudo`, or with flags coop
   does not parse (`-q`, `-c`, a second file after `-i`). A `GO` line ends a
-  batch with a count too (`GO 5`): `-Q` text that holds one asks, and each
-  batch of a `-i` file is read on its own. A write, or SQL coop
+  batch with a count too (`GO 5`, not a name such as `go1`): `-Q` text that
+  holds one asks, and each batch of a `-i` file is read on its own. A write, or SQL coop
   cannot read, that names production needs a production permit, from the
   PowerShell tool too, where a doubled quote inside a string is read as
   PowerShell reads it. See "SQL from the shell" in
