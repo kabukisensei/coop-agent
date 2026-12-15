@@ -4496,6 +4496,88 @@ await t("the managed MCP config check reads an option or a name= that a brace pu
   });
 });
 
+await t("git log, diff or show with --output is a write, not a read", async () => {
+  // Fifth review: every `git log`, `git diff` and `git show` counted as a
+  // command that only reads. With `--output=<file>` git writes what it would
+  // print to that file, and a command that only reads may hold a brace this
+  // check does not read: `git log -1 --format='{…}' --output={{z},}<config>`
+  // wrote the config with no question from a work folder.
+  const many = "{,}".repeat(13);
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const A = `~/${rel}/agent`, H = `${home}/${rel}`;
+    const MUST_ASK = [
+      `git log -1 --format='{"a":1}' --output={{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git log -1 --format=x --output=${H}/agent/mcp-adapter.json`,
+      `git diff --output=${H}/agent/mcp-adapter.json`,
+      // More of the same kind: the other verbs that take it, the file as the
+      // next word, the option's name in quotes or put together by a brace, and
+      // a brace with too many spellings to read.
+      `git diff --output={{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git show HEAD --output={,{z}}${A}/m{c,x}p-adapter.json`,
+      `git blame --output={{z},}${H}/agent/m{x,c}p-adapter.json README.md`,
+      `git shortlog --output={{z},}${H}/agent/m{x,c}p-adapter.json HEAD`,
+      `git whatchanged -1 --output={{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git log -1 --output {{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git log -1 --out"put"={{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git -C /tmp log -1 --output={{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git log -1 --{stat,output=${H}/agent/m{c,c}p-adapter.json}`,
+      `git log -1 --format=x --{output=${H}/agent/m{c..c}p-adapter.json,stat}${many}`,
+      `git diff HEAD~1 | git show --output={{z},}${H}/agent/m{x,c}p-adapter.json`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd.slice(0, 160)} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        assert.match(lastConfirm, /dev, test or production/, note);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    const MUST_RUN = [
+      "git log -1 --format=%h",
+      "git diff --stat",
+      "git show HEAD:README.md",
+      // More of the same kind.
+      "git log --oneline -n5 -- src/{a,b}.ts",
+      "git show HEAD@{1}",
+      "git diff HEAD~1 -- '*.md'",
+      `git log --format='{"h":"%h","s":{"t":"%s"}}' -3`,
+      "git blame -L1,5 README.md",
+      "git shortlog -sn",
+      "git diff --output-indicator-new=+ HEAD~1",
+      "git log --stat {main,dev}",
+      "git diff --no-index notes.txt{,.bak}",
+      "git show --stat HEAD~{1,2}",
+      `git log --stat ~/${rel}`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+    // Written plain: with --output the command does more than read, so it is
+    // asked about the agent folder as any other writer is.
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
+    assert.equal(reach(`git log -1 --output=${A}`), true, `${layout}: --output= makes git log more than a read`);
+    assert.equal(reach(`git show HEAD --output ${A}`), true, `${layout}: with the file as the next word too`);
+    assert.equal(reach(`git log -1 --stat ${A}`), false, `${layout}: without it git log only reads`);
+    assert.equal(reach(`git diff --output-indicator-new=+ ${A}`), false, `${layout}: --output-indicator-new is another option`);
+  });
+  // The same reading wherever a git command is taken for a read: the client rules.
+  const rules = (cmd) => cg.shellClientRulesTarget(cmd, "/tmp/work");
+  assert.equal(rules("git log -1 --format=%B --output=.coop/rules/AGENTS.md")?.kind, "rules", "git log --output= writes a rules file");
+  assert.equal(rules("git show HEAD:notes.md --output .coop/rules/corrections.md")?.kind, "corrections", "and so does git show --output <file>");
+  assert.equal(rules("git show HEAD:.coop/rules/AGENTS.md"), null, "a git show of a rules file only reads");
+  assert.equal(rules("git log -1 --format=%h -- .coop/rules/AGENTS.md"), null, "and so does a git log of one");
+});
+
 await t("a . or .. after a wildcard on the way to the managed MCP config stops (pinned)", async () => {
   // Third review: reported that a `.` or a `..` after a wildcard walked past the
   // managed MCP config check. With the agent folder in its usual place every one

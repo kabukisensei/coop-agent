@@ -149,6 +149,13 @@ function segmentOnlyReads(segment: string): boolean {
     const sub = git?.subcommand || "";
     if (sub === "reset") return !git!.args.some((a) => ["--hard", "--merge", "--keep"].includes(a));
     if (sub === "restore") return git!.args.some((a) => a === "--staged" || /^-[A-Za-z]*S[A-Za-z]*$/.test(a)) && !git!.args.some((a) => a === "--worktree" || /^-[A-Za-z]*W[A-Za-z]*$/.test(a));
+    // `--output` sends what log, show, diff, blame or shortlog would print to a
+    // file: a write. It is looked for in every spelling of a word (quotes and
+    // escapes resolved, braces expanded); a brace that is not read could hold it.
+    if (shellWords(segment.trim()).some(({ raw }) => {
+      const spellings = braceAlternatives(shellWordLiterals(raw, true));
+      return !spellings || spellings.some((spelling) => /^--output(?:=|$)/.test(spelling));
+    })) return false;
     return GIT_KEEPS_WORKTREE.has(sub);
   }
   return READ_ONLY_PROGRAMS.has(word.name);
