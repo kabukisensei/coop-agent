@@ -100,10 +100,11 @@ const blocked = (r) => !!(r && r.block);
 const forBash = (p) => p.replace(/\\/g, "/");
 
 let n = 0;
+const failures = [];
+process.on("exit", () => { if (failures.length) { console.log(`DIAG FAILURES: ${failures.length}`); process.exitCode = 1; } });
 const t = async (name, fn) => {
-  await fn();
-  n++;
-  console.log(`  ✓ ${name}`);
+  try { await fn(); n++; console.log(`  ✓ ${name}`); }
+  catch (e) { failures.push(name); console.log(`  ✗ ${name}: ${String((e && e.message) || e).split("\n")[0]}`); }
 };
 
 await t("blocks git commit when source is staged", async () => {
