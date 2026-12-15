@@ -152,13 +152,42 @@ def _path_outside_work_folder() -> str:
     return os.pathsep.join(keep)
 
 
+def _which_outside_work_folder() -> str:
+    """The installed program on PATH (`_path_outside_work_folder`), or ''. On Windows
+    `shutil.which` looks in the current folder first even when it is given a path, so
+    a copy in the working folder hid the real install behind a refusal; there each
+    folder is looked at in turn, with no current folder."""
+    path = _path_outside_work_folder()
+    if os.name != "nt":
+        return shutil.which(TOOL, path=path) or ""
+    return _scan_path_for_tool(path, os.environ.get("PATHEXT", ""))
+
+
+def _scan_path_for_tool(path: str, pathext: str) -> str:
+    """The first PATH folder holding the program with a runnable extension, or ''. A
+    folder this account cannot read is skipped, as `shutil.which` skips it, and an
+    empty PATHEXT means the usual four extensions."""
+    extensions = [e.strip().lower() for e in pathext.split(";") if e.strip()] or [".com", ".exe", ".bat", ".cmd"]
+    for folder in path.split(os.pathsep):
+        if not folder:
+            continue
+        for extension in extensions:
+            candidate = Path(folder) / (TOOL + extension)
+            try:
+                if candidate.is_file():
+                    return str(candidate)
+            except OSError:
+                continue
+    return ""
+
+
 def find_tool() -> str:
     """The coop-data-doc executable, or '' when it is not installed. Never a copy in
     the working folder: PATH is searched without it, and a hit there is refused."""
     override = os.environ.get(TOOL_ENV, "")
     if override:
         return override if Path(override).is_file() else ""
-    found = shutil.which(TOOL, path=_path_outside_work_folder())
+    found = _which_outside_work_folder()
     if found and not _in_work_folder(found):
         return found
     folders = [Path(p) for p in (os.environ.get("PIPX_BIN_DIR", ""),) if p and os.path.isabs(p)] + [
