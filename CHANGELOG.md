@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.47.2] — 2026-12-15
+
 ### Changed
 - **New tool pin:** coop-sql-source-control 1.1.0. In SSMS the add-in
   can now sign in to Azure SQL when Refresh finds the sign-in expired
