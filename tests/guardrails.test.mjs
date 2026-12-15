@@ -4218,6 +4218,7 @@ await t("a brace the managed MCP config check does not read can start anywhere w
     // A brace in a brace is read now: these are a/c and {b}/c, a~ and {b}~.
     assert.equal(reach("rm -r {a,{b}}/c"), false, `${layout}: a brace in a brace is read, and names two paths in the folder it is typed in`);
     assert.equal(reach("rm -r {a,{b}}~"), false, `${layout}: with a ~ after it too`);
+    assert.equal(reach("ls {a,{b}}/c"), false, `${layout}: a plain read of the same runs`);
     assert.equal(reach("ls {a,{b}}/c > /tmp/out"), false, `${layout}: and with a redirect`);
     // The rule for a brace that is not read, held by one with too many spellings.
     assert.equal(reach(`rm -r ${TOO_MANY}/c`), true, `${layout}: a separator after a brace that is not read, with no folder before it: it could be any path`);
