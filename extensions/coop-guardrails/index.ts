@@ -4503,7 +4503,10 @@ function isManagedMcpConfigPath(p: string, agentDir: string, platform: string = 
 export function writesManagedMcpConfig(p: string, cwd: string, agentDir: string = coopAgentDir()): boolean {
   if (!p) return false;
   const chain = linkChain(p, cwd);
-  if (chain.some((hop) => isManagedMcpConfigPath(hop, agentDir))) return true;
+  // Each hop as written and by its real name: on Windows a short name (RUNNER~1) and
+  // the long one name the same folder, and a launch copy that does not exist yet has
+  // no file to compare by identity.
+  if (chain.some((hop) => isManagedMcpConfigPath(hop, agentDir) || isManagedMcpConfigPath(nearestRealPath(hop), agentDir))) return true;
   try {
     const last = chain.at(-1);
     if (last && existsSync(last)) {
