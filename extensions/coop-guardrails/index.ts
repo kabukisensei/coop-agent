@@ -2267,10 +2267,11 @@ function extractSqlText(input: any): string {
 
 export type SqlOperation = "read" | "mutation" | "ambiguous";
 
-/** A line that ends a batch for sqlcmd: GO alone, or GO and a count (`GO 5`)
- *  on the same line. Tested on text whose comments are blanked, a `GO -- note`
- *  line is one too. The one pattern for the read test and for a script file. */
-const SQL_GO_LINE = /^\s*GO[^\S\r\n]*(?:\d+[^\S\r\n]*)?$/im;
+/** A line that ends a batch for sqlcmd: GO alone, or GO, a blank and a count
+ *  (`GO 5`) on the same line; `go1` is a name. Tested on text whose comments
+ *  are blanked, a `GO -- note` line is one too. The one pattern for the read
+ *  test and for a script file. */
+const SQL_GO_LINE = /^\s*GO(?:[^\S\r\n]+\d+)?[^\S\r\n]*$/im;
 /** A line that starts with GO and goes on after a blank, whatever follows. The
  *  Go-based sqlcmd ends a batch at `GO 1x`, `GO +1` and `GO 1 2` as it does at
  *  `GO 1`, so SQL that holds such a line is not called a read. */

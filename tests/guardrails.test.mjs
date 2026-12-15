@@ -4822,6 +4822,48 @@ await t("SQL from the shell: GO with a count ends a batch too", async () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+await t("SQL from the shell: a name that starts with go and a digit is not a batch separator", async () => {
+  // Fourth review: the count after GO was read with no blank before it, so a
+  // column or alias named go1 alone on its line turned a plain read into SQL
+  // coop could not read, and a script file was cut there. sqlcmd takes a count
+  // only after a blank.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlgoname-"));
+  writeFileSync(join(dir, "go1-column.sql"), "SELECT a,\n  go1\nFROM dbo.T\n");
+  writeFileSync(join(dir, "go5-alias.sql"), "SELECT COUNT(*) AS\nGO5\nFROM dbo.T\nGO\nSELECT 2\n");
+  writeFileSync(join(dir, "go-count.sql"), "SELECT 1\nGO 5\nSELECT 2\ngo\t2\nSELECT 3\n");
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, { ...ctx, cwd: dir }); };
+  const op = (command) => cg.shellSqlCalls(command, dir).map((c) => c.operation).join(",");
+  try {
+    for (const sql of ["SELECT a,\n  go1\nFROM dbo.T", "SELECT a,\ngo2,\nb FROM dbo.T", "SELECT COUNT(*) AS\nGO5\nFROM dbo.T", "SELECT 1 AS\r\n  Go10  \r\nFROM dbo.T", "SELECT a,\n\tgo1\nFROM dbo.T"]) {
+      assert.equal(cg.classifySqlOperation(sql), "read", JSON.stringify(sql));
+      assert.equal(cg.plainDevRead(sql), true, JSON.stringify(sql));
+    }
+    for (const cmd of [
+      String.raw`sqlcmd -S dev-sql -Q $'SELECT a,\n  go1\nFROM dbo.T'`,
+      String.raw`sqlcmd -S prod-sql -Q $'SELECT a,\n  go1\nFROM dbo.T'`,
+      "sqlcmd -S dev-sql -i go1-column.sql",
+      "sqlcmd -S prod-sql -i go1-column.sql",
+      "sqlcmd -S dev-sql -i go5-alias.sql",
+      "sqlcmd -S dev-sql -i go-count.sql",
+    ]) {
+      assert.equal(op(cmd), "read", cmd);
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: dir, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), false, `${cmd}: runs headless`);
+    }
+    // GO, a blank and a count is still the end of a batch, with a tab too, and
+    // so is GO alone.
+    for (const sql of ["SELECT 1\nGO 1\ndbo.PurgeAll", "SELECT 1\nGO\t1\ndbo.PurgeAll", "SELECT 1\n  go   12  \ndbo.PurgeAll", "SELECT 1\nGO\ndbo.PurgeAll", "SELECT 1\r\nGO 2\r\ndbo.PurgeAll"]) {
+      assert.equal(cg.classifySqlOperation(sql), "ambiguous", JSON.stringify(sql));
+    }
+    writeFileSync(join(dir, "go1-then-write.sql"), "SELECT a,\n  go1\nFROM dbo.T\nGO 1\nsp_executesql N'DELETE FROM dbo.T'\n");
+    assert.notEqual(op("sqlcmd -S dev-sql -i go1-then-write.sql"), "read", "a real GO 1 after the column still ends the batch");
+    assert.equal(blocked(await run("sqlcmd -S prod-sql -i go1-then-write.sql", true)), true, "and on production the write after it is blocked");
+    assert.equal(confirmCount, 0, "with no yes/no");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 await t("G1: under a human unlock a production write is a desk yes/no, audited with the grant id; it is client-bound and expires", async () => {
   const savedCoopDir = process.env.COOP_DIR;
   process.env.COOP_DIR = UNLOCK_HOME;
