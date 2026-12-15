@@ -4034,9 +4034,15 @@ await t("the managed MCP config check expands a brace on the whole word, so an a
     assert.equal(reach("rm -r ~/.coop/{agent,x}"), true, "the agent folder, for a command that does more than read");
     assert.equal(reach("rm -r ~/.coop/'{agent/mcp,x}'"), false, "a quoted brace is a file name");
     assert.equal(reach(String.raw`rm -r ~/.coop/\{agent/mcp,x\}`), false, "and so is an escaped one");
-    // Braces that are not read stop only where the folder before them can lead to the config.
+    // Braces that are not read stop only where the word is deep enough to get
+    // from the folder before them down to the config.
     assert.equal(reach("echo {a,{b}}"), false, "a work folder leads nowhere near it");
-    assert.equal(reach("echo {a,{b}}", home), true, "the home folder is above the profile folder");
+    assert.equal(reach("echo {a,{b}}", home), false, "one part below the home folder is not the config");
+    assert.equal(reach("docker ps --format '{{.Names}} up'", home), false, "nor is a template's {{…}}");
+    assert.equal(reach("cat {.coop/agent/mcp/x.txt,{y}}", home), true, "four parts below it can be");
+    assert.equal(reach("rm -r {.coop/agent,{y}}", home), true, "two parts can be the agent folder, for a command that does more than read");
+    assert.equal(reach("ls {.coop/agent,{y}}", home), false, "a read of the same");
+    assert.equal(reach("rm -r ~/.coop/{x,{y}}/**"), true, "a ** goes any depth");
     assert.equal(reach("rm -r ~/.coop/agent/extensions/{a,{b}}"), false, "a folder beside mcp");
     assert.equal(reach("rm -r ~/.coop/agent/extensions/{../mcp,{b}}"), true, "unless the rest climbs back up");
     assert.equal(reach("echo {", home), false, "a lone { is no brace");

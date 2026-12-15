@@ -4786,22 +4786,33 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
     return false;
   };
   // A word whose braces are not read (too many alternatives, a nesting
-  // braceAlternatives does not take, or one left open): could the folder its
-  // path names before the first brace or glob still lead to the config? It
-  // could when that folder is the agent folder or the profile folder, lies in
-  // the agent's `mcp` folder or above either folder, or when the rest climbs
-  // back up with a `..` or starts over at the home folder with a `~`. `spelledOnly` (a brace left open, which bash takes as
+  // braceAlternatives does not take, or one left open): could it still expand
+  // to the config from the folder its path names before the first brace or
+  // glob? It could when that folder lies in the agent's `mcp` folder, when the
+  // rest climbs back up with a `..` or starts over at the home folder with a
+  // `~`, or when the word has enough parts to get from that folder down to the
+  // config (no expansion goes deeper than the word has parts; a `**` goes any
+  // depth), or with `alsoFolders` down to the agent folder or one above it in
+  // the profile folder. `spelledOnly` (a brace left open, which bash takes as
   // it stands): only a folder the word spells out counts, so program text cut
   // at a blank (`print({1,`) is not held against the folder it is typed in.
-  const unreadBraceReaches = (word: string, dir: string, spelledOnly: boolean): boolean => {
+  const unreadBraceReaches = (word: string, dir: string, spelledOnly: boolean, alsoFolders: boolean): boolean => {
     const glob = firstShellExpansion(word);
     const first = glob >= 0 ? Math.min(glob, word.indexOf("{")) : word.indexOf("{");
     const cut = Math.max(word.lastIndexOf("/", first), word.lastIndexOf("\\", first));
     if (spelledOnly && cut < 0) return false;
-    if (/(?:^|[\\/{,])\.\.(?:$|[\\/},])|[{,]~(?:$|[\\/},])/.test(word.slice(first))) return true;
+    const rest = word.slice(cut + 1);
+    if (/(?:^|[\\/{,])\.\.(?:$|[\\/},])|[{,]~(?:$|[\\/},])/.test(rest)) return true;
     let head: string;
     try { head = key(nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(word.slice(0, cut + 1)) : ".", dir))); } catch { return false; }
-    return inMcp(head) || [...agents, profile].some((folder) => head === folder || folder.startsWith(`${head}/`));
+    if (inMcp(head)) return true;
+    const depth = rest.includes("**") ? Infinity : rest.split(/[\\/]+/).filter(Boolean).length;
+    return agents.some((a) => {
+      if (head !== a && !a.startsWith(`${head}/`)) return false;
+      const down = head === a ? [] : a.slice(head.length + 1).split("/");
+      if (depth > down.length) return true;
+      return alsoFolders && down.some((_, n) => n < depth && holdsMcp(`${head}/${down.slice(0, n + 1).join("/")}`));
+    });
   };
   // One command line, then each one a word of it may hold: what a `$(…)`, a
   // backtick or a `<(…)` runs, and a quoted string with a blank in it (the string
@@ -4831,7 +4842,7 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
           // alternative may hold a separator (`~/.coop/{agent/mcp,x}`), or the
           // `~` bash expands once the brace is gone (`{~/.coop/agent,x}/mcp`).
           const spellings = braceAlternatives(word);
-          if (!spellings ? unreadBraceReaches(word, dir, false) : unclosedBrace(word) && unreadBraceReaches(word, dir, true)) return true;
+          if ((!spellings || unclosedBrace(word)) && unreadBraceReaches(word, dir, !!spellings, !reads && at > 0)) return true;
           for (const spelling of spellings || []) {
             const v = expand(spelling);
             const wild = firstShellExpansion(v);
