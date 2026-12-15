@@ -23,7 +23,7 @@
   "python_tools": {
     "coop-data-doc": "1.6.8",
     "coop-schema-compare": "0.1.21",
-    "coop-sql-source-control": "1.0.23",
+    "coop-sql-source-control": "1.1.0",
     "ms-fabric-cli": "1.9.0",
     "fabric-cicd": "1.4.0",
     "pyodbc": "5.5.0"
@@ -31,9 +31,9 @@
   "python_tool_sources": {
     "coop-sql-source-control": {
       "github_release": "kabukisensei/coop-sql-source-control",
-      "tag": "v1.0.23",
-      "asset": "coop_sql_source_control-1.0.23-py3-none-any.whl",
-      "sha256": "0e57f7e474eb76ac92942343ae233549ceb95111b642c287bf23279a5336a32d",
+      "tag": "v1.1.0",
+      "asset": "coop_sql_source_control-1.1.0-py3-none-any.whl",
+      "sha256": "17df22875cf54068c9cf057cde243a0aef396238a84ab68b0f10121808d25a11",
       "token_env": "COOP_SQLSC_TOKEN"
     }
   },

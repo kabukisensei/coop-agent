@@ -5,6 +5,15 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **New tool pin:** coop-sql-source-control 1.1.0. In SSMS the add-in
+  can now sign in to Azure SQL when Refresh finds the sign-in expired
+  (and retries Refresh once, never a write), set up a folder with
+  Initialize SQL Source Control, and show why checkouts cannot be read.
+  `sqlsc targets add` and `sqlsc locks set-target` add a target or the
+  checkout database to an existing `sqlsc.yml` without touching the rest
+  of the file. New Azure SQL configurations default to Microsoft Entra.
+
 ## [0.47.1] — 2026-12-15
 
 ### Changed
