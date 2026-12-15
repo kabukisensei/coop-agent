@@ -4610,11 +4610,15 @@ function runsMcpConfigWriter(cmd: string, powershell: boolean): boolean {
 
 /** Stand-ins for the characters of a shell word that the shell takes as they
  *  stand (see shellWordLiterals). */
-const SHELL_LITERAL_CHARS = "*?[]{},";
-const withoutShellLiterals = (text: string) => text.replace(/[\uE000-\uE006]/g, (c) => SHELL_LITERAL_CHARS[c.charCodeAt(0) - 0xe000]);
+const SHELL_LITERAL_CHARS = "*?[]{},.";
+const withoutShellLiterals = (text: string) => text.replace(/[\uE000-\uE007]/g, (c) => SHELL_LITERAL_CHARS[c.charCodeAt(0) - 0xe000]);
+/** The same for the `.` alone: a quoted or escaped `.` is marked only so that
+ *  the brace reader does not take it for half of a `..` range (`{a'.'.b}` is
+ *  no range to bash), and is a plain `.` everywhere else. */
+const withoutLiteralDots = (text: string) => text.replace(/\uE007/g, ".");
 
 /** One shell word (as shellWords splits it) with its quotes removed, where each
- *  `*`, `?`, `[`, `]`, `{`, `}` and `,` the shell would not expand is swapped for
+ *  `*`, `?`, `[`, `]`, `{`, `}`, `,` and `.` the shell would not expand is swapped for
  *  a stand-in: one inside '…', "…" or $'…', and with `escapes` (bash) one after a
  *  backslash, which is dropped. Without `escapes` a backslash is a plain
  *  character, as in a Windows path. A `${NAME}` is kept as written, and the `$`
@@ -4652,20 +4656,21 @@ function shellWordLiterals(raw: string, escapes: boolean, quotedGlobs = false): 
   return out;
 }
 
-/** Does the `{` at `at` open a brace expansion, as bash reads one? It does when
- *  a `}` at its own level closes it and a `,` or a `..` at that level comes
- *  before that `}`. A `}` with no `,` before it closes nothing (`{a}b,c}` is
- *  `a}b` and `c`), and a `{` that only holds other braces expands to nothing
- *  itself (`{{.Names}}`, `{a:{b:1}}`). */
-function opensBraceExpansion(word: string, at: number): boolean {
+/** Where the brace expansion that the `{` at `at` opens ends, as bash reads
+ *  one, or -1 when it opens none: at the first `}` of its own level that has a
+ *  `,` or a `..` of that level before it (a `..` right before a `}` does not
+ *  count: `{..}`). A `}` with no `,` before it closes
+ *  nothing (`{a}b,c}` is `a}b` and `c`), and a `{` that only holds other braces
+ *  expands to nothing itself (`{{.Names}}`, `{a:{b:1}}`). */
+function braceClose(word: string, at: number): number {
   let level = 0, splits = false;
   for (let i = at + 1; i < word.length; i++) {
     const ch = word[i];
     if (ch === "{") level++;
-    else if (ch === "}") { if (level) level--; else if (splits) return true; }
-    else if (!level && (ch === "," || (ch === "." && word[i + 1] === "."))) splits = true;
+    else if (ch === "}") { if (level) level--; else if (splits) return i; }
+    else if (!level && (ch === "," || (ch === "." && word[i + 1] === "." && word[i + 2] !== "}"))) splits = true;
   }
-  return false;
+  return -1;
 }
 
 /** Where the first character the shell expands sits in a word read by
@@ -4676,29 +4681,45 @@ function firstShellExpansion(word: string): number {
     const ch = word[i];
     if (ch === "*" || ch === "?") return i;
     if (ch === "[" && word.indexOf("]", i + 2) > 0) return i;
-    if (ch === "{" && opensBraceExpansion(word, i)) return i;
+    if (ch === "{" && braceClose(word, i) >= 0) return i;
   }
   return -1;
 }
 
-/** The patterns a word's brace expansions stand for (`a.{b,c}` is `a.b` and
- *  `a.c`; a `{1..3}` range becomes `*`), or null when there are too many or a
- *  brace this does not read: the caller then takes it that any name could match. */
-function braceAlternatives(pattern: string, budget = { left: 64 }): string[] | null {
-  const group = /\{([^{}]*)\}/g;
-  let m: RegExpExecArray | null;
-  while ((m = group.exec(pattern))) {
-    if (!m[1].includes(",") && !m[1].includes("..")) continue;
-    const out: string[] = [];
-    for (const alternative of m[1].includes(",") ? m[1].split(",") : ["*"]) {
-      if (--budget.left < 0) return null;
-      const more = braceAlternatives(pattern.slice(0, m.index) + alternative + pattern.slice(m.index + m[0].length), budget);
-      if (!more) return null;
-      out.push(...more);
+/** The spellings a word's brace expansions stand for, read the way bash
+ *  expands them: the first `{` that opens one (braceClose), each alternative
+ *  between the `,` of its own level read in turn, then the rest of the word. So
+ *  `a.{b,c}` is `a.b` and `a.c`, a brace in a brace is read (`{a,{b,c}}`), and
+ *  one that opens nothing stays as written (`{a,{b}}` is `a` and `{b}`). A
+ *  brace with no `,` is a range and becomes `*`. Null when the word stands for
+ *  more spellings than the budget holds, or starts with a `{}` that could open
+ *  a brace: the caller then takes it that any name could match. */
+function braceAlternatives(pattern: string, budget = { left: 4096 }): string[] | null {
+  let open = pattern.indexOf("{"), close = -1;
+  while (open >= 0 && (close = braceClose(pattern, open)) < 0) open = pattern.indexOf("{", open + 1);
+  if (open < 0) return [pattern];
+  // Bash leaves a `{}` at the start alone and expands a `{''}`; with the quotes
+  // gone the two read the same here, so neither is read.
+  if ((!open && pattern[1] === "}") || --budget.left < 0) return null;
+  const inside = pattern.slice(open + 1, close);
+  let alternatives = ["*"];
+  if (inside.includes(",")) {
+    alternatives = [];
+    for (let i = 0, from = 0, level = 0; i <= inside.length; i++) {
+      const ch = inside[i];
+      if (ch === "{") level++;
+      else if (ch === "}" && level) level--;
+      else if (i === inside.length || (ch === "," && !level)) {
+        const read = braceAlternatives(inside.slice(from, i), budget);
+        if (!read) return null;
+        alternatives.push(...read);
+        from = i + 1;
+      }
     }
-    return out;
   }
-  return firstShellExpansion(pattern.replace(/[*?[\]]/g, "")) >= 0 ? null : [pattern];
+  const rest = braceAlternatives(pattern.slice(close + 1), budget);
+  if (!rest || (budget.left -= alternatives.length * rest.length) < 0) return null;
+  return alternatives.flatMap((alternative) => rest.map((after) => pattern.slice(0, open) + alternative + after));
 }
 
 /** Does a word (read by shellWordLiterals) hold a `{` that is never closed, with
@@ -4819,19 +4840,19 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
     }
     return false;
   };
-  // A word whose braces are not read (too many alternatives, a nesting
-  // braceAlternatives does not take, or one left open): could it still expand
-  // to the config from the folder its path names before the first brace or
-  // glob? It could when that folder lies in the agent's `mcp` folder, when the
+  // A word whose braces are not read (more spellings than braceAlternatives
+  // takes, a `{}` at the start that could open one, or one left open): could it
+  // still expand to the config from the folder its path names before the first
+  // brace or glob? It could when that folder lies in the agent's `mcp` folder, when the
   // rest climbs back up with a `..` (written out, or put together from the
   // dots of two alternatives: `{.,x}.`) or starts over at the home folder with
   // a `~`, or when the word has enough parts to get from that folder down to
   // the config (no expansion goes deeper than the word has parts; a `**` goes
   // any depth), or with `alsoFolders` down to the agent folder or one above it.
   // With no folder spelled before the brace, the brace itself can be the start
-  // of the path (`{,{z}}~/.coop/…`, `{/home/u/.coop/…,{z}}`): then a separator
-  // or a `~` anywhere after it counts, from any folder, unless the whole
-  // command only reads. `spelledOnly` (a brace left open, which bash takes as
+  // of the path, or hold the option's letter or the `name=` the path follows:
+  // then a separator or a `~` anywhere after it counts, from any folder, unless
+  // the whole command only reads. `spelledOnly` (a brace left open, which bash takes as
   // it stands): only a folder the word spells out counts, so program text cut
   // at a blank (`print({1,`) is not held against the folder it is typed in.
   const plainRead = commandOnlyReads(cmd || "");
@@ -4884,12 +4905,13 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
         }
         for (const view of views) {
           // The braces of a `${…}` are no brace expansion: it reads as a lone `$`.
-          const word = expand(view).replace(/\$\{[^}]*\}/g, "$");
-          if (!word) continue;
+          const marked = expand(view).replace(/\$\{[^}]*\}/g, "$");
+          if (!marked) continue;
           // A brace is expanded on the whole word, before the path is split: an
           // alternative may hold a separator (`~/.coop/{agent/mcp,x}`), or the
           // `~` bash expands once the brace is gone (`{~/.coop/agent,x}/mcp`).
-          const spellings = braceAlternatives(word);
+          const word = withoutLiteralDots(marked);
+          const spellings = braceAlternatives(marked)?.map(withoutLiteralDots);
           if ((!spellings || unclosedBrace(word)) && unreadBraceReaches(word, dir, !!spellings, !reads && at > 0)) return true;
           // Each spelling has its views too: a brace can put the option's
           // letter or the `name=` together (`-{v,t/x}`, `{conv=notrunc,of=/x}`).

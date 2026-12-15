@@ -3946,6 +3946,9 @@ await t("the managed MCP config check reads a glob or a brace only where the she
   });
 });
 
+// A brace with more spellings (5184) than the managed MCP config check reads.
+const TOO_MANY = "{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}";
+
 await t("the managed MCP config check expands a brace on the whole word, so an alternative may hold a slash", async () => {
   // Third review: a path was split on `/` before its braces were expanded, so
   // `~/.coop/{agent/mcp,x}` was read as the parts `{agent` and `mcp,x}`, matched
@@ -3978,13 +3981,14 @@ await t("the managed MCP config check expands a brace on the whole word, so an a
       // Bash expands a ~ after the brace.
       [work, "rm -r {~/.coop/agent,x}/mcp"],
       [work, "rm -r {~,x}/.coop/agent/mcp"],
-      // Braces this check does not read (a nesting it does not take, too many
-      // alternatives): it asks when the folder before them can lead to the config.
+      // A brace in a brace is read as bash expands it. A brace with more
+      // spellings than this check reads (4096) is not: it asks when the folder
+      // before it can lead to the config.
       [work, "rm -r ~/.coop/{agent/mcp,{x}}"],
       [work, "rm -r ~/.coop/agent/{mcp,{x}}"],
       [work, "rm -r ~/{.coop/agent/mcp,{x}}"],
-      [work, "rm -r ~/.coop/{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}"],
-      [work, "rm -r /tmp/{../x,{y}}"],
+      [work, `rm -r ~/.coop/${TOO_MANY}`],
+      [work, `rm -r /tmp/{../x,{y}}${TOO_MANY}`],
       [work, "rm -r {~/.coop/agent,{x}}/mcp"],
     ];
     for (const [cwd, cmd] of MUST_ASK) {
@@ -4042,7 +4046,13 @@ await t("the managed MCP config check expands a brace on the whole word, so an a
     assert.equal(reach("cat {.coop/agent/mcp/x.txt,{y}}", home), true, "four parts below it can be");
     assert.equal(reach("rm -r {.coop/agent,{y}}", home), true, "two parts can be the agent folder, for a command that does more than read");
     assert.equal(reach("ls {.coop/agent,{y}}", home), false, "a read of the same");
-    assert.equal(reach("rm -r ~/.coop/{x,{y}}/**"), true, "a ** goes any depth");
+    assert.equal(reach(`rm -r ~/.coop/${TOO_MANY}/**`), true, "a ** goes any depth");
+    assert.equal(reach("rm -r ~/.coop/{x,{y}}/**"), false, "a brace in a brace is read: ~/.coop/x/** and ~/.coop/{y}/** are below other folders");
+    assert.equal(reach("rm -r ~/.coop/{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}"), false, "72 spellings are read, and none is the agent folder");
+    assert.equal(reach("rm -r /tmp/{../x,{y}}"), false, "/x and /tmp/{y}, read");
+    assert.equal(reach(`rm -r ${TOO_MANY}`, home), true, "too many to read, one part below the home folder: it could be the profile folder");
+    assert.equal(reach(`echo ${TOO_MANY}`, home), false, "a read of the same");
+    assert.equal(reach(`rm -r ~/.coop/agent/extensions/${TOO_MANY}`), false, "too many to read, in a folder beside mcp");
     assert.equal(reach("rm -r ~/.coop/agent/extensions/{a,{b}}"), false, "a folder beside mcp");
     assert.equal(reach("rm -r ~/.coop/agent/extensions/{../mcp,{b}}"), true, "unless the rest climbs back up");
     assert.equal(reach("echo {", home), false, "a lone { is no brace");
@@ -4205,12 +4215,17 @@ await t("a brace the managed MCP config check does not read can start anywhere w
     const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
     assert.equal(reach("rm -r {a,{b}}"), false, `${layout}: no separator and no ~ after the brace: a name in the folder it is typed in`);
     assert.equal(reach("rm -r x{a,{b}}y"), false, `${layout}: with text around it too`);
-    assert.equal(reach("rm -r {a,{b}}/c"), true, `${layout}: a separator after a brace with no folder before it: it could be any path`);
-    assert.equal(reach("rm -r {a,{b}}~"), true, `${layout}: and so could a ~`);
-    assert.equal(reach("ls {a,{b}}/c"), false, `${layout}: a plain read of the same runs`);
+    // A brace in a brace is read now: these are a/c and {b}/c, a~ and {b}~.
+    assert.equal(reach("rm -r {a,{b}}/c"), false, `${layout}: a brace in a brace is read, and names two paths in the folder it is typed in`);
+    assert.equal(reach("rm -r {a,{b}}~"), false, `${layout}: with a ~ after it too`);
+    assert.equal(reach("ls {a,{b}}/c > /tmp/out"), false, `${layout}: and with a redirect`);
+    // The rule for a brace that is not read, held by one with too many spellings.
+    assert.equal(reach(`rm -r ${TOO_MANY}/c`), true, `${layout}: a separator after a brace that is not read, with no folder before it: it could be any path`);
+    assert.equal(reach(`rm -r ${TOO_MANY}~`), true, `${layout}: and so could a ~`);
+    assert.equal(reach(`ls ${TOO_MANY}/c`), false, `${layout}: a plain read of the same runs`);
     assert.equal(reach("ls {/usr,{/opt}}/bin"), false, `${layout}: from the root too`);
     assert.equal(reach("echo {/a/b,{c}} | head -1"), false, `${layout}: and through a pipe of reads`);
-    assert.equal(reach("ls {a,{b}}/c > /tmp/out"), true, `${layout}: a redirect makes it more than a read`);
+    assert.equal(reach(`ls ${TOO_MANY}/c > /tmp/out`), true, `${layout}: a redirect makes it more than a read`);
     assert.equal(reach("rm -r src/{a,{b}}/c"), false, `${layout}: a folder spelled before the brace holds it there`);
     assert.equal(reach("rm -r src/{.x,{b}}./c"), false, `${layout}: a dot inside a name is no ..`);
     assert.equal(reach("cp notes{.txt,{.bak}} /tmp/"), false, `${layout}: nor is the dot of an ending`);
@@ -4576,6 +4591,98 @@ await t("git log, diff or show with --output is a write, not a read", async () =
   assert.equal(rules("git show HEAD:notes.md --output .coop/rules/corrections.md")?.kind, "corrections", "and so does git show --output <file>");
   assert.equal(rules("git show HEAD:.coop/rules/AGENTS.md"), null, "a git show of a rules file only reads");
   assert.equal(rules("git log -1 --format=%h -- .coop/rules/AGENTS.md"), null, "and so does a git log of one");
+});
+
+await t("the managed MCP config check reads a brace in a brace as bash expands it, and many alternatives", async () => {
+  // Fifth review: a brace in a brace with no comma of its own (`{a,{b}}`, the
+  // nested object of a request body) and a word with more than 64 steps to
+  // expand were not read. Such a word asked whenever a `/` or a `~` came after
+  // the brace, and when typed in the home folder whenever it was deep enough,
+  // so ordinary commands with JSON, a URL or a few braces stopped. The braces
+  // are now read the way bash expands them, up to 4096 steps, and each
+  // spelling is checked like a word typed out.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const A = `~/${rel}/agent`, H = `${home}/${rel}`;
+    const MUST_RUN = [
+      `curl -s -X POST -d '{"nested":{"k":"v"},"url":"https://example.com/a","msg":"hello world"}' https://example.com/api`,
+      `jq '.items[] | {meta:{name:.name},url:"https://x/y"}' pods.json`,
+      `node -e "fetch('https://x.com/y', {method:'POST',body:JSON.stringify({a:{b:1},path:'/api/v1'})})"`,
+      "mkdir -p {a,b,c,d,e,f,g,h}/{1,2,3,4,5,6,7,8,9}",
+      "cp {a,b,c,d,e,f,g,h}/{1,2,3,4,5,6,7,8,9}.txt /tmp/",
+      "mkdir -p proj{1,{2}}/src",
+      // More of the same kind, with what round 4 listed as questions it cost.
+      `python3 -c "x = {'a':{'b':1},'p':'/tmp/x'}; print(x)"`,
+      `node -e "const s = JSON.stringify({a:{b:1},c:2}); console.log(s)"`,
+      "rm -r {a,{b}}",
+      "mkdir -p {a,{b}}/src",
+      `ls ~/${rel}/agent/{extensions,{sessions}}`,
+      `rm -r ~/${rel}/agent/{extensions,{mcp}}`,
+      `curl -d '{"filter":{"x":1},"paths":["a/b","c/d"]}' https://example.com/api`,
+      `curl --data='{"a":{"b":1},"u":"https://example.com/y"}' https://example.com`,
+      `jq -n '{a:{b:1},c:"/x/y"}'`,
+      `docker run -e 'CFG={"a":{"b":1},"p":"/data"}' app`,
+      `node -e "const o = {a:{b:1},c:[{d:2},{e:'x/y'}]}; console.log(o)"`,
+      "mkdir -p app/{src/{lib,ui},test/{unit,e2e}}/{a,b,c,d}",
+      "touch {2025,2026}/{01,02,03,04,05,06,07,08,09,10,11,12}/{a,b,c}.md",
+      "cp -r {a,b,c,d}/{e,f,g,h}/{i,j,k,l}/{m,n,o,p} /tmp/",
+      "echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}",
+      "tar czf /tmp/x.tgz {src,{docs}}/README.md",
+      "rm -f obj/{a,{b,c{1,2}},d}/*.o",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+    // Read, a brace in a brace hides nothing: a spelling that is the path
+    // stops, with an option's letter, a `name=` or a `$` beside it as well.
+    const MUST_ASK = [
+      `cp /tmp/e.json {-v,{z},-t${H}/agent/mc{p..p}}`,
+      `sort -{u,T{z},o${H}/agent/m{c..c}p-adapter.json} /tmp/e.json`,
+      `cp /tmp/e.json {-,{z}}t${H}/agent/mc{p..p}`,
+      `dd if=/tmp/e.json of{=,{z}}${H}/agent/m{c..c}p-adapter.json`,
+      `rm -r {{z},}{,{w}}${A}/m{c,c}p`,
+      `tee {,{z},$}${A}/m{c,x}p-adapter.json < /tmp/e.json`,
+      `rm -r {x}y,${A}/m{c,c}p}`,
+      // A `..` that bash does not take for a range (right before the `}`, or
+      // with a quoted or escaped dot) leaves the `{` open for a later `,`.
+      `sed -i s/a/b/ {..}x,${H}/agent/m{c,c}p-adapter.json}`,
+      `sed -i s/a/b/ {a'.'.b}x,${H}/agent/m{c,c}p-adapter.json}`,
+      String.raw`rm -r {a\..b}x,${H}/agent/m{c,c}p}`,
+      // Not read, so held as able to start any path: too many spellings, and a
+      // `{}` or `{''}` at the start (bash expands only the second).
+      `rm -r ${TOO_MANY}${H}/agent/m{c,c}p`,
+      `tar -xzf /tmp/x.tgz {-v,-C${H}/agent/m{c,c}p}${"{,}".repeat(12)}`,
+      `sed -i s/a/b/ {''},${H}/agent/m{c,c}p-adapter.json}`,
+      `sed -i s/a/b/ {},${H}/agent/m{c,c}p-adapter.json}`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd.slice(0, 160)} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        assert.match(lastConfirm, /dev, test or production/, note);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
+    assert.equal(reach(`rm -r ~/${rel}/agent/{extensions,{mcp,x}}`), true, `${layout}: a brace in a brace that names mcp`);
+    assert.equal(reach(`rm -r ~/${rel}/agent/{extensions,{mcp}}`), false, `${layout}: {mcp} is a file of that name, as bash takes it`);
+    assert.equal(reach(`rm -r ~/${rel}/agent/{a..z}cp`), true, `${layout}: a range is read as any name`);
+    assert.equal(reach(`rm -r ~/${rel}/agent/{1'..'3}cp`), true, `${layout}: with a quoted .. bash takes the word as it stands; the spelling is still held as a range, the safe side`);
+    assert.equal(reach(`rm -r {${rel},{x}}`, home), true, `${layout}: the folder above the agent folder, as one spelling of a brace in a brace`);
+    assert.equal(reach(`rm -r {${rel}x,{x}}`, home), false, `${layout}: a folder beside it`);
+    // A word with thousands of braces is given up on, not followed to the end.
+    assert.equal(reach(`echo ${"{a,b}".repeat(6000)}`), false, `${layout}: a read of a word with 6000 braces`);
+    assert.equal(reach(`rm -r ${"{a,b}".repeat(6000)}/x`), true, `${layout}: and a command that does more than read asks about it`);
+  });
 });
 
 await t("a . or .. after a wildcard on the way to the managed MCP config stops (pinned)", async () => {
