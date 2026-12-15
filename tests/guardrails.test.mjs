@@ -4050,6 +4050,57 @@ await t("the managed MCP config check expands a brace on the whole word, so an a
   });
 });
 
+await t("the managed MCP config check takes a { as a brace only where bash expands one", async () => {
+  // Fourth review: a `{` followed by another `{` was read as a brace this check
+  // cannot read, with no `,` or `..` anywhere near it. So a template's `{{…}}`
+  // and a nested object in a program's own text asked when typed in the home
+  // folder. Bash expands a brace only when a `,` or a `..` sits at its own level
+  // before the `}` that closes it.
+  await withCoopHome(async ({ home, agent, work, runIn }) => {
+    const MUST_RUN = [
+      "docker ps --format '{{.Names}} {{.Status}}'",
+      String.raw`docker ps --format 'table {{.Names}}\t{{.Status}}'`,
+      "docker inspect --format '{{.Name}} {{.State.Status}}' app",
+      `python3 -c "d = {'a':{'b':1}}; print(d)"`,
+      `node -e "const o = {a:{b:1}}; console.log(o)"`,
+      // More of the same kind.
+      "docker ps --format 'table {{.ID}}: {{.Image}}'",
+      "kubectl get pods -o go-template='{{range .items}}{{.metadata.name}} {{end}}'",
+      "helm template app --set 'labels={{ .Release.Name }}'",
+      `node -e "const f = () => {return {a:1}}; console.log(f())"`,
+      `python3 -c "d = {'a':{'b':{'c':1}}}; print(d['a'])"`,
+      "git log --format='%h {{%s}} %an'",
+      "echo {{a}} {{b}}",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd, agent), false, `${cmd} in ${where}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${cmd} in ${where}: runs`);
+        assert.equal(confirmCount, 0, `${cmd} in ${where}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${cmd} in ${where}: runs headless`);
+      }
+    }
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd, agent);
+    // The template is the second word of the string it sits in, so it is read as
+    // an argument there: a brace this check could not read would ask.
+    assert.equal(reach("docker ps --format 'table {{.Names}}'", home), false, "a template's {{…}} after another word is no brace");
+    assert.equal(reach("rm -r x {{.coop}}", home), false, "{{.coop}} is a file of that name, as bash takes it");
+    assert.equal(reach("rm -r {a:{.coop}}", home), false, "and so is {a:{.coop}}");
+    // What bash does expand still counts, read or not.
+    assert.equal(reach("rm -r {.coop,x}", home), true, "a brace with a comma names the profile folder");
+    assert.equal(reach("rm -r {.coop,{x}}", home), true, "a brace inside a brace with a comma is one this check does not read: it asks");
+    assert.equal(reach("rm -r {{.coop,x}}", home), false, "the inner brace of {{.coop,x}} expands, to {.coop} and {x}: other names");
+    assert.equal(reach("rm -r ~/.coop/agent/{{mcp,x}}"), false, "as {{mcp,x}} is {mcp} and {x}");
+    assert.equal(reach("rm -r ~/.coop/agent/{mcp,{mcp,x}}"), true, "a brace in a brace that this check reads");
+    assert.equal(reach("rm -r ~/.coop/agent/m{{c,x}}p"), false, "and so is m{c}p");
+    assert.equal(reach("rm -r ~/.coop/agent/{a..z}cp"), true, "a range still expands");
+    // A `}` before any `,` closes nothing in bash: `{x}y,mcp}` is `x}y` and `mcp`.
+    assert.equal(reach("rm -r ~/.coop/agent/{x}y,mcp}"), true, "a brace bash closes at a later } is one this check does not read: it asks");
+    assert.equal(reach("rm -r ~/.coop/agent/{x}y"), false, "with no , after it there is no brace");
+  });
+});
+
 await t("a . or .. after a wildcard on the way to the managed MCP config stops (pinned)", async () => {
   // Third review: reported that a `.` or a `..` after a wildcard walked past the
   // managed MCP config check. With the agent folder in its usual place every one

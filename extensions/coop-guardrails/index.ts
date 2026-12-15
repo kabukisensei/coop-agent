@@ -4641,15 +4641,31 @@ function shellWordLiterals(raw: string, escapes: boolean, quotedGlobs = false): 
   return out;
 }
 
+/** Does the `{` at `at` open a brace expansion, as bash reads one? It does when
+ *  a `}` at its own level closes it and a `,` or a `..` at that level comes
+ *  before that `}`. A `}` with no `,` before it closes nothing (`{a}b,c}` is
+ *  `a}b` and `c`), and a `{` that only holds other braces expands to nothing
+ *  itself (`{{.Names}}`, `{a:{b:1}}`). */
+function opensBraceExpansion(word: string, at: number): boolean {
+  let level = 0, splits = false;
+  for (let i = at + 1; i < word.length; i++) {
+    const ch = word[i];
+    if (ch === "{") level++;
+    else if (ch === "}") { if (level) level--; else if (splits) return true; }
+    else if (!level && (ch === "," || (ch === "." && word[i + 1] === "."))) splits = true;
+  }
+  return false;
+}
+
 /** Where the first character the shell expands sits in a word read by
  *  shellWordLiterals, or -1: `*`, `?`, a `[…]` set, or a brace expansion
- *  (`{a,b}`, `{1..3}`). A lone `{`, `{}`, `{a}` and `HEAD@{1}` expand to nothing. */
+ *  (`{a,b}`, `{1..3}`). A lone `{`, `{}`, `{a}`, `{{a}}` and `HEAD@{1}` expand to nothing. */
 function firstShellExpansion(word: string): number {
   for (let i = 0; i < word.length; i++) {
     const ch = word[i];
     if (ch === "*" || ch === "?") return i;
     if (ch === "[" && word.indexOf("]", i + 2) > 0) return i;
-    if (ch === "{" && /^\{[^{}]*(?:(?:,|\.\.)[^{}]*\}|\{)/.test(word.slice(i))) return i;
+    if (ch === "{" && opensBraceExpansion(word, i)) return i;
   }
   return -1;
 }
