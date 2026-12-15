@@ -22,6 +22,10 @@
 #      release wheel take it with their own install arguments;
 #   7. Coop-PipxFailureTail: the line that explains a failure, else the last
 #      line; pip's ERROR line first; 160 characters at most; one line.
+#   8. `coop update --edge` on a tool on an explicit interpreter (the Fabric
+#      CLI) forces an unpinned install: the refusal takes the same way round,
+#      the interpreter arguments on the probe, the fresh install and the
+#      restore; another failure removes nothing and reads as it did.
 # The fake pipx keeps its list in a file: `install` over a tool that is there
 # changes nothing without --force (as pipx does), `uninstall` of a tool that is
 # not there fails, and `install --force` over an environment named in the
@@ -274,6 +278,60 @@ try {
   if ($got -ne 'Package cannot be installed') { $bad += "PowerShell's error-record trailer is not the reason: '$got'" }
   if ($bad.Count) { Ko 'Coop-PipxFailureTail names the wrong line' ($bad -join "`n") }
   else { Ok 'Coop-PipxFailureTail: the first line that explains the failure (pipx 1.19.3''s refusal, not "Installing to existing venv"), pip''s ERROR line before it, the last line when nothing explains it, one line of 160 characters at most' }
+
+  # --- 8. --edge on an explicit interpreter (coop update --edge, the Fabric CLI) --
+  # The spec is the bare package there; the fake pipx installs $latest for it.
+  $latest = '9.9.9'
+  $edgeFailed = "failed to update ms-fabric-cli with Python $realPy"
+  $refusalFab = 'ms-fabric-cli: this record has no preinstall history. Set preinstall_packages'
+  $wayRoundEdge = @(Get-FreshInstallCalls 'ms-fabric-cli' "install --force --python $realPy ms-fabric-cli" "install --suffix _coopnext --python $realPy ms-fabric-cli" "install --python $realPy ms-fabric-cli")
+  Set-Machine -Installed @("package ms-fabric-cli $old")
+  $r = Invoke-CoopPipxConverge -Package 'ms-fabric-cli' -Pin $pinFab -Edge $true -Python $realPy
+  if (((Get-Calls) -join '|') -ne "PIPX install --force --python $realPy ms-fabric-cli" -or -not $r.ok -or $r.msg -ne "ms-fabric-cli updated to latest ($latest)") { Ko '--edge, a pipx that takes the force: not one unpinned install --force on the interpreter' (Show-Run $r) }
+  else { Ok '--edge on an explicit interpreter: a pipx that takes the unpinned install --force is called once and nothing is removed' }
+
+  Set-Machine -Installed @("package ms-fabric-cli $old", "package coop-data-doc $pinDoc") -Legacy @('ms-fabric-cli', 'coop-data-doc')
+  $r = Invoke-CoopPipxConverge -Package 'ms-fabric-cli' -Pin $pinFab -Edge $true -Python $realPy
+  if (((Get-Calls) -join '|') -ne ($wayRoundEdge -join '|')) { Ko '--edge, the refusal: the calls are not force, probe install, probe removed, tool removed, plain install, each with --python' (Show-Run $r) }
+  elseif (-not $r.ok -or $r.msg -ne "ms-fabric-cli updated to latest ($latest)") { Ko "--edge, the refusal: the result is not 'updated to latest ($latest)'" (Show-Run $r) }
+  elseif (((Get-Installed) -join '|') -ne "package coop-data-doc $pinDoc|package ms-fabric-cli $latest") { Ko '--edge, the refusal: pipx does not list the tool at the latest version alone (the probe left behind, or another tool touched)' (Show-Run $r) }
+  else { Ok "--edge on an explicit interpreter, and pipx refuses the force: the way round with --python on the probe and the fresh install; the tool is at the latest version and the result reads updated to latest ($latest)" }
+
+  $noMatchFab = "ERROR: Could not find a version that satisfies the requirement ms-fabric-cli (from versions: none)`nERROR: No matching distribution found for ms-fabric-cli`nError installing ms-fabric-cli.`n"
+  Set-Machine -Installed @("package ms-fabric-cli $old") -Legacy @('ms-fabric-cli') -FailRe '^install --force ' -FailOut $noMatchFab
+  $r = Invoke-CoopPipxConverge -Package 'ms-fabric-cli' -Pin $pinFab -Edge $true -Python $realPy
+  if (@(Get-Calls | Where-Object { $_ -match 'uninstall' }).Count -ne 0 -or @(Get-Calls).Count -ne 1) { Ko '--edge, no matching distribution: pipx was called again after the failed force (an uninstall, or the way round)' (Show-Run $r) }
+  elseif ($r.ok -or $r.msg -ne $edgeFailed) { Ko '--edge, no matching distribution: the unit message is not the one it was' ("want: $edgeFailed`n" + (Show-Run $r)) }
+  elseif (((Get-Installed) -join '|') -ne "package ms-fabric-cli $old") { Ko '--edge, no matching distribution: the tool did not stay as it was' (Show-Run $r) }
+  else { Ok '--edge on an explicit interpreter: a force that fails for another reason (no matching distribution) removes nothing, and the unit message is unchanged' }
+
+  Set-Machine -Installed @("package ms-fabric-cli $old") -Legacy @('ms-fabric-cli') -FailRe '^install --python .* ms-fabric-cli$' -FailOut $noSpace
+  $r = Invoke-CoopPipxConverge -Package 'ms-fabric-cli' -Pin $pinFab -Edge $true -Python $realPy
+  $wantMsg = "${edgeFailed}: $refusalFab; the fresh install failed: ERROR: Could not install packages due to an OSError: [Errno 28] No space left on device; ms-fabric-cli $old was installed again, so it still runs (coop update tries again)"
+  if (((Get-Calls) -join '|') -ne ((@($wayRoundEdge) + @("PIPX install --python $realPy ms-fabric-cli==$old")) -join '|')) { Ko '--edge, the fresh install fails: the version the tool had was not installed again on the same interpreter as the last call' (Show-Run $r) }
+  elseif ($r.ok -or $r.msg -ne $wantMsg) { Ko '--edge, the fresh install fails: the unit does not say the refusal, the failure and that the tool still runs' ("want: $wantMsg`n" + (Show-Run $r)) }
+  elseif (((Get-Installed) -join '|') -ne "package ms-fabric-cli $old") { Ko "--edge, the fresh install fails: pipx does not list the tool at $old again" (Show-Run $r) }
+  else { Ok "--edge on an explicit interpreter: when the fresh install fails, $old goes back on the same interpreter (--python), and the unit says the refusal, the failure and that the tool still runs" }
+
+  Set-Machine -Installed @("package ms-fabric-cli $old") -Legacy @('ms-fabric-cli') -FailRe '--suffix' -FailOut $noMatchFab
+  $r = Invoke-CoopPipxConverge -Package 'ms-fabric-cli' -Pin $pinFab -Edge $true -Python $realPy
+  $wantMsg = "${edgeFailed}: $refusalFab; a fresh install could not be prepared either, so ms-fabric-cli stays as it is: ERROR: No matching distribution found for ms-fabric-cli"
+  if (@(Get-Calls | Where-Object { $_ -eq 'PIPX uninstall ms-fabric-cli' }).Count -ne 0 -or ((Get-Installed) -join '|') -ne "package ms-fabric-cli $old") { Ko '--edge, the probe fails: the working tool was removed, or the probe left behind' (Show-Run $r) }
+  elseif ($r.ok -or $r.msg -ne $wantMsg) { Ko '--edge, the probe fails: the unit does not say the refusal and why a fresh install cannot be had' ("want: $wantMsg`n" + (Show-Run $r)) }
+  else { Ok '--edge on an explicit interpreter: a probe that fails leaves the working tool in place; the unit says the refusal and the probe''s reason' }
+
+  # pipx fetches the interpreter (no local 3.10-3.13): its flag and the version
+  # ride along on every install of the way round, the restore included.
+  $fetch = '--fetch-python=missing'
+  $wayRoundFetch = @(Get-FreshInstallCalls 'ms-fabric-cli' "install --force $fetch --python 3.12 ms-fabric-cli" "install --suffix _coopnext $fetch --python 3.12 ms-fabric-cli" "install $fetch --python 3.12 ms-fabric-cli")
+  Set-Machine -Installed @("package ms-fabric-cli $old") -Legacy @('ms-fabric-cli')
+  $r = Invoke-CoopPipxConverge -Package 'ms-fabric-cli' -Pin $pinFab -Edge $true -Python '3.12' -FetchPython $fetch
+  if (((Get-Calls) -join '|') -ne ($wayRoundFetch -join '|') -or -not $r.ok -or $r.msg -ne "ms-fabric-cli updated to latest ($latest)" -or ((Get-Installed) -join '|') -ne "package ms-fabric-cli $latest") { Ko '--edge with a fetched interpreter: the probe and the fresh install did not carry the fetch flag and --python' (Show-Run $r) }
+  else { Ok '--edge with an interpreter pipx fetches: the fetch flag and --python are on the probe and the fresh install' }
+  Set-Machine -Installed @("package ms-fabric-cli $old") -Legacy @('ms-fabric-cli') -FailRe '^install --fetch-python=missing --python 3\.12 ms-fabric-cli$' -FailOut $noSpace
+  $r = Invoke-CoopPipxConverge -Package 'ms-fabric-cli' -Pin $pinFab -Edge $true -Python '3.12' -FetchPython $fetch
+  if (@(Get-Calls)[-1] -ne "PIPX install $fetch --python 3.12 ms-fabric-cli==$old" -or $r.ok -or $r.msg -notlike "failed to update ms-fabric-cli with Python 3.12: $refusalFab; the fresh install failed: *; ms-fabric-cli $old was installed again, so it still runs (coop update tries again)" -or ((Get-Installed) -join '|') -ne "package ms-fabric-cli $old") { Ko '--edge with a fetched interpreter: the version the tool had was not installed again with the fetch flag and --python' (Show-Run $r) }
+  else { Ok '--edge with an interpreter pipx fetches: the version the tool had goes back with the same fetch flag and --python' }
 } finally {
   Restore-Env $saved
   Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue

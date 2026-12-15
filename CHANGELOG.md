@@ -16,7 +16,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   fails, coop tries to put the old version back and says whether the tool
   still runs. A tool that cannot move now says why: the message carries the
   line of pipx's output that explains the failure, where it used to show
-  pipx's last line ("Installing to existing venv").
+  pipx's last line ("Installing to existing venv"). The Microsoft Fabric CLI
+  is installed fresh in the same way, also under `coop update --edge`.
 - **A project file indented as a whole reads like one at column zero.** When
   every line of `.coop/project.yml`, root keys included, is shifted by the
   same spaces, the Python reader (`lib/_yaml.py`) now keeps the

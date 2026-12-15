@@ -5534,7 +5534,8 @@ function Get-CoopSourcedWheel($Source, [string]$Pin) {
 # nothing). When pipx refuses the `install --force` over an environment an older
 # pipx made (Test-CoopPipxRefusedForce), the tool is removed and installed fresh
 # instead, its replacement proven first (Invoke-PipxFreshInstall below); every
-# other failed install leaves the tool as it is and reports pipx's reason.
+# other failed install leaves the tool as it is and reports pipx's reason (the
+# two --edge messages name none).
 # Postcondition: outside --edge the installed version must equal the
 # pin afterwards, so an old launcher left on PATH never reads as a converged tool.
 # Libraries a tool needs inside its own pipx environment beyond what it declares:
@@ -5708,7 +5709,15 @@ function Invoke-CoopPipxConvergeTool {
     if ($Edge) {
       # Edge means upstream/latest for EXISTING installs too.
       if ($Python) {
-        if ((Invoke-CoopPipx (New-PipxInstallArgs $true)) -ne 0) { return (Coop-UnitResult $false "failed to update $Package with Python $Python") }
+        if ((Invoke-CoopPipx (New-PipxInstallArgs $true)) -ne 0) {
+          # The same refusal as the pinned paths (the Fabric CLI's environment
+          # can carry an older pipx's record too), the same way round.
+          $failed = "failed to update $Package with Python $Python"
+          if (-not (Test-CoopPipxRefusedForce)) { return (Coop-UnitResult $false $failed) }
+          $failed += Get-CoopPipxFailureSuffix
+          $why = Invoke-PipxFreshInstall
+          if ($why) { return (Coop-UnitResult $false "$failed; $why") }
+        }
       } elseif ((Invoke-CoopPipx @('upgrade', $Package)) -ne 0) { return (Coop-UnitResult $false "failed to upgrade $Package to latest") }
       $now = Get-CoopPipxToolVersion $Package
       return (Coop-UnitResult $true "$Package updated to latest ($(if ($now) { $now } else { '?' }))")
