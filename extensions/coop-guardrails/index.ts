@@ -4781,10 +4781,13 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
     return false;
   };
   if (tails.some((a) => spelled.some((text) => spellsMcp(text, a)))) return true;
-  const profile = key(nearestRealPath(coopProfileDir()));
   const inMcp = (k: string) => agents.some((a) => k === `${a}/mcp` || k.startsWith(`${a}/mcp/`) || k === `${a}/mcp-adapter.json`);
-  // The agent folder, or a folder above it inside the profile folder (~/.coop).
-  const holdsMcp = (k: string) => agents.some((a) => k === a || (a.startsWith(`${k}/`) && (k === profile || k.startsWith(`${profile}/`))));
+  // The agent folder, or a folder above it inside the profile folder (~/.coop)
+  // or, with isolation off, inside the folder that holds the personal Pi's
+  // agent folder (~/.pi): moved away, another one can take its place.
+  const personal = personalPiAgentDir();
+  const holders = [nearestRealPath(coopProfileDir()), dirname(resolve(personal)), dirname(nearestRealPath(personal))].map(key);
+  const holdsMcp = (k: string) => agents.some((a) => k === a || (a.startsWith(`${k}/`) && holders.some((h) => k === h || k.startsWith(`${h}/`))));
   const home = coopHomeDir();
   const expand = (t: string) => t.replace(/^~(?=$|[\\/])/, home).replace(/\$\{(?:HOME|USERPROFILE)\}|\$env:(?:HOME|USERPROFILE)\b|%(?:HOME|USERPROFILE)%|\$(?:HOME|USERPROFILE)\b/gi, home);
   // Could a glob below the folder `head` expand to the config, or (for a command

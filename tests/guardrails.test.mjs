@@ -4217,6 +4217,75 @@ await t("a brace the managed MCP config check does not read can start anywhere w
   });
 });
 
+await t("a command that does more than read asks about the folder above the agent folder, with isolation off too", async () => {
+  // Fourth review: the folder above the agent folder counted only inside the
+  // profile folder (~/.coop). With isolation off the agent folder is
+  // ~/.pi/agent, so `mv ~/.pi ~/.pi.old` ran with no question, and a second
+  // `mv` could put a folder with another MCP config in its place.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const MUST_ASK = [
+      [work, `mv ~/${rel} ~/${rel}.old`],
+      [work, `rm -r ~/{${rel},x}`],
+      [work, `rm -r ~/${rel}/agent/ex*/../..`],
+      [work, `mv ~/${rel}/agent/ex*/../.. ~/${rel}.old`],
+      [work, `rm -r ${home}/${rel}`],
+      // More of the same kind.
+      [work, `tar -czf /tmp/x.tgz ~/${rel}`],
+      [work, `cp -r ~/${rel} /tmp/copy`],
+      [work, `chmod -R a+w ~/${rel}/`],
+      [work, `rm -r ~/${rel.slice(0, 2)}*`],
+      [work, `rm -r ~/${rel}/agent`],
+      [work, `ls ~/${rel} > /dev/null && mv ~/${rel} /tmp/gone`],
+      [home, `mv ${rel} ${rel}.old`],
+      [home, `rm -r ./${rel}`],
+      [home, `rm -r {${rel},x}`],
+      [home, `rm -r {${rel},{x}}`],
+      [home, `rm -r ${rel}/agent/..`],
+    ];
+    for (const [cwd, cmd] of MUST_ASK) {
+      const note = `${cmd}, ${layout}`;
+      assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+      assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+      assert.equal(confirmCount, 1, `${note}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, note);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${note}: headless blocks`);
+    }
+    // A read of that folder runs, as it did.
+    const MUST_RUN = [
+      `ls ~/${rel}`,
+      `ls -la ${home}/${rel}`,
+      `cat ~/${rel}/notes.txt`,
+      `grep -rn TODO ~/${rel}`,
+      `ls ~/${rel}/agent`,
+      `head -3 ~/${rel}/agent/settings.json`,
+      `ls ~/${rel}/agent/ex*/../..`,
+      `wc -l ~/${rel}/*.md`,
+      `stat ~/${rel}`,
+      `test -d ~/${rel} && echo yes`,
+      // A folder beside it is not the one above the agent folder.
+      `mv ~/${rel}-notes ~/${rel}-notes.old`,
+      `rm -r ~/${rel}x`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+    // The personal Pi's folder is coop's concern only while coop runs on it.
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
+    assert.equal(reach("mv ~/.pi ~/.pi.old"), rel === ".pi", `${layout}: ~/.pi counts with isolation off only`);
+    assert.equal(reach("rm -r ~/.pi/agent/ex*/../.."), rel === ".pi", `${layout}: and so does a glob that ends there`);
+    assert.equal(reach("ls ~/.pi"), false, `${layout}: a read of it never does`);
+    assert.equal(reach("rm -r ~"), false, `${layout}: the home folder is not asked about here`);
+  });
+});
+
 await t("a . or .. after a wildcard on the way to the managed MCP config stops (pinned)", async () => {
   // Third review: reported that a `.` or a `..` after a wildcard walked past the
   // managed MCP config check. With the agent folder in its usual place every one
