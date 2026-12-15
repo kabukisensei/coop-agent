@@ -22,11 +22,19 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   `mcp` folder or the variables that say where they are: in any quoting, after
   a `cd` into the folder, inside the string a nested shell or a script runs, or
   as a glob or brace that the shell expands and that is deep enough to reach
-  them. A brace is expanded before the path is split, so
-  `rm -r ~/.coop/{agent/mcp,x}` asks, and a `.` or `..` after a wildcard is
-  followed. A brace coop cannot read asks when it could be the start of the
-  path (`{,{z}}~/.coop/agent/m{c,x}p-adapter.json`), unless the command only
-  reads; a template's `{{.Names}}` is no brace. A command that does more
+  them. A brace is expanded before the path is split, the way bash expands
+  it and a brace in a brace too, so `rm -r ~/.coop/{agent/mcp,x}` and
+  `sed -i … {,{z}}~/.coop/agent/m{c,x}p-adapter.json` ask, and a `.` or `..`
+  after a wildcard is followed. Each spelling is read on its own: a `$` in
+  one alternative hides nothing of the others (`{,$}~/.coop/…`), and an
+  option's letter or a `name=` that a brace puts in front of the path counts
+  (`cp x.json -{v,t<folder>}`, `dd if=x {conv=notrunc,of=<file>}`). A word
+  with more braces than coop reads (4096 steps) asks when it could be the
+  start of the path, unless the command only reads; a template's
+  `{{.Names}}` is no brace, and a nested object in a request body or a
+  program's own text (`curl -d '{"a":{"b":1},"url":"https://…"}' …`) runs.
+  `git log`, `git diff` and `git show` with `--output` write a file and are
+  not taken for a read. A command that does more
   than read and names the agent folder or a folder above it asks too:
   `~/.coop`, and with isolation off (`COOP_NO_ISOLATE=1`) the personal Pi's
   folder (`mv ~/.pi ~/.pi.old`). Or it runs something that writes the file
