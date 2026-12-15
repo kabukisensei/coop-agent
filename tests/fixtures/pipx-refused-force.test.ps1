@@ -190,7 +190,7 @@ try {
   Set-Machine -Installed @("package coop-data-doc $old") -Legacy @('coop-data-doc') -FailRe '^install coop-data-doc==' -FailOut $noSpace
   $r = Invoke-CoopPipxConverge -Package 'coop-data-doc' -Pin $pinDoc
   if ($r.ok -or $r.msg -notlike "failed to converge coop-data-doc to ${pinDoc}: $refusalLine; the fresh install failed: *; coop-data-doc is not installed now (coop update installs it again)") { Ko 'neither install works: the unit does not say the tool is not installed now' (Show-Run $r) }
-  elseif (@(Get-Installed).Count -ne 0 -or (Get-Calls)[-1] -ne "PIPX install coop-data-doc==$old") { Ko 'neither install works: the fixture did not reach the state it describes' (Show-Run $r) }
+  elseif (@(Get-Installed).Count -ne 0 -or @(Get-Calls)[-1] -ne "PIPX install coop-data-doc==$old") { Ko 'neither install works: the fixture did not reach the state it describes' (Show-Run $r) }
   else { Ok 'when the version the tool had cannot be installed again either, the unit says the tool is not installed now' }
 
   Set-Machine -Installed @("package coop-data-doc $old") -Legacy @('coop-data-doc') -FailRe '--suffix' -FailOut $noMatch
@@ -225,7 +225,7 @@ try {
   else { Ok 'a tool on an explicit interpreter (the Fabric CLI) takes the way round with --python on the probe and the fresh install' }
   Set-Machine -Installed @("package ms-fabric-cli $old") -Legacy @('ms-fabric-cli') -FailRe ('^install --python .* ' + [regex]::Escape($specFab) + '$') -FailOut $noSpace
   $r = Invoke-CoopPipxConverge -Package 'ms-fabric-cli' -Pin $pinFab -Python $realPy
-  if ((Get-Calls)[-1] -ne "PIPX install --python $realPy ms-fabric-cli==$old" -or $r.ok -or $r.msg -notlike "*; ms-fabric-cli $old was installed again, so it still runs (coop update tries again)" -or ((Get-Installed) -join '|') -ne "package ms-fabric-cli $old") { Ko 'a tool on an explicit interpreter: the version it had was not installed again on that interpreter' (Show-Run $r) }
+  if (@(Get-Calls)[-1] -ne "PIPX install --python $realPy ms-fabric-cli==$old" -or $r.ok -or $r.msg -notlike "*; ms-fabric-cli $old was installed again, so it still runs (coop update tries again)" -or ((Get-Installed) -join '|') -ne "package ms-fabric-cli $old") { Ko 'a tool on an explicit interpreter: the version it had was not installed again on that interpreter' (Show-Run $r) }
   else { Ok 'the version it had goes back on the same interpreter when the fresh install fails' }
 
   $wheels = Join-Path $t 'wheels'
@@ -252,10 +252,10 @@ try {
   if ($got -ne 'done with nothing to say') { $bad += "nothing explains it (the last line, trimmed): '$got'" }
   $got = Coop-PipxFailureTail "Installing to existing venv 'coop-data-doc'`n"
   if ($got -ne "Installing to existing venv 'coop-data-doc'") { $bad += "one line that explains nothing: '$got'" }
-  $got = Coop-PipxFailureTail "Could not find package coop-data-doc`nERROR: No matching distribution found for coop-data-doc==9.9.9`nError installing coop-data-doc.`n"
-  if ($got -ne 'ERROR: No matching distribution found for coop-data-doc==9.9.9') { $bad += "pip's ERROR line comes first: '$got'" }
-  $got = Coop-PipxFailureTail "resolving...`nNo matching distribution found for coop-data-doc==9.9.9`nPackage cannot be installed`nInstalling to existing venv 'coop-data-doc'`n"
-  if ($got -ne 'No matching distribution found for coop-data-doc==9.9.9') { $bad += "the first line that explains it, not a later one: '$got'" }
+  $got = Coop-PipxFailureTail "Could not find package coop-data-doc`nERROR: No matching distribution found for $specDoc`nError installing coop-data-doc.`n"
+  if ($got -ne "ERROR: No matching distribution found for $specDoc") { $bad += "pip's ERROR line comes first: '$got'" }
+  $got = Coop-PipxFailureTail "resolving...`nNo matching distribution found for $specDoc`nPackage cannot be installed`nInstalling to existing venv 'coop-data-doc'`n"
+  if ($got -ne "No matching distribution found for $specDoc") { $bad += "the first line that explains it, not a later one: '$got'" }
   foreach ($word in @('Fatal error from pip', 'pip FAILED to build', 'Cannot determine the package name', 'could not open the file', 'no matching version', 'coop-data-doc requires Python 3.13', 'pipx refuses this', 'python3.13 was not found', 'Access is denied')) {
     $got = Coop-PipxFailureTail "starting`n$word`nlast line`n"
     if ($got -ne $word) { $bad += "'$word' explains a failure: '$got'" }
