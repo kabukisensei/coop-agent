@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.47.1] — 2026-12-15
+
 ### Changed
 - **New tool pins:** coop-data-doc 1.6.8, coop-schema-compare 0.1.21,
   coop-sql-source-control 1.0.23. The data-doc builder reads more TMDL
