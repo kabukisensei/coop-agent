@@ -4041,7 +4041,9 @@ await t("the managed MCP config check expands a brace on the whole word, so an a
     assert.equal(reach("ls ~/.coop/agent/mcp"), true, "the plain spelling");
     assert.equal(reach("rm -r ~/.coop/{agent,x}"), true, "the agent folder, for a command that does more than read");
     assert.equal(reach("rm -r ~/.coop/'{agent/mcp,x}'"), false, "a quoted brace is a file name");
-    assert.equal(reach(String.raw`rm -r ~/.coop/\{agent/mcp,x\}`), false, "and so is an escaped one");
+    // Escaped braces are a file name in bash. On Windows a backslash may also be a separator, and the check
+    // reads the word that way too (`~/.coop/` then a real brace), so there it asks: the safe side.
+    assert.equal(reach(String.raw`rm -r ~/.coop/\{agent/mcp,x\}`), process.platform === "win32", "and so is an escaped one (on Windows it asks, a backslash may be a separator)");
     // Braces that are not read stop only where the word is deep enough to get
     // from the folder before them down to the config.
     assert.equal(reach("echo {a,{b}}"), false, "a work folder leads nowhere near it");
