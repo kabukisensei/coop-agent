@@ -4329,6 +4329,95 @@ await t("the managed MCP config check reads a path glued to an option's letter",
   });
 });
 
+await t("a $ in one alternative of a brace does not hide the word's other spellings from the managed MCP config check", async () => {
+  // Fifth review: a word that held a `$` or a backtick anywhere was skipped
+  // whole, before its braces were read. A `$` that stands alone in a brace
+  // (`{,$}`, `{,'$'}`) is a plain character to bash, and the empty alternative
+  // beside it is the real path: `sed -i … {,$}~/.coop/agent/m{c,c}p-adapter.json`
+  // rewrote the config with no question.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const A = `~/${rel}/agent`, H = `${home}/${rel}`;
+    const MUST_ASK = [
+      `sed -i s/production/dev/g {,$}${A}/m{c,c}p-adapter.json`,
+      `sed -i s/production/dev/g {,'$'}${A}/m{c,c}p-adapter.json`,
+      `sed -i s/production/dev/g {,{z},$}${A}/m{c,x}p-adapter.json`,
+      `tee {,$}${A}/m{c,c}p-adapter.json < /tmp/e.json`,
+      `rm -r {,$}${A}/m{c,c}p`,
+      `rm -r {,$}${A}/mcp`,
+      `rm -r {,$}~/${rel}`,
+      // More of the same kind: the `$` escaped, in double quotes, as a
+      // variable, a `${…}` or a substitution, first or last, in a nested shell.
+      String.raw`sed -i s/a/b/ {,\$}${A}/m{c,c}p-adapter.json`,
+      `sed -i s/a/b/ {,"$"}${A}/m{c,c}p-adapter.json`,
+      `sed -i s/a/b/ {,$x}${A}/m{c,c}p-adapter.json`,
+      `sed -i s/a/b/ {$,}${H}/agent/m{c,c}p-adapter.json`,
+      `truncate -s0 {,\${X}}${A}/m{c,c}p-adapter.json`,
+      `truncate -s0 {,\${X:-a,b}}${A}/m{c,c}p-adapter.json`,
+      `mv /tmp/e.json ${H}/agent/m{c,$}p-adapter.json`,
+      `cp /tmp/e.json ${H}/agent/mc{p,$p}/0123456789ab.json`,
+      "cp /tmp/e.json {,`true`}" + `${H}/agent/m{c,c}p-adapter.json`,
+      `cp /tmp/e.json {,$(true)}${H}/agent/m{c,c}p-adapter.json`,
+      `cp /tmp/e.json -t{,$}${H}/agent/m{c,c}p`,
+      `dd if=/tmp/e.json of={$,}${H}/agent/m{c,c}p-adapter.json`,
+      `bash -c 'rm -r {,$}${A}/m{c,c}p'`,
+      // The `$` of a `$"…"` is dropped by bash: the word is the path.
+      `rm -r $"${H}/agent/"m{c,c}p`,
+      `sed -i s/a/b/ ${H}/agent/m{c,c}p-adapter.js$"on"`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        assert.match(lastConfirm, /dev, test or production/, note);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    // A spelling that still holds a `$` is one the shell works out: it is left
+    // alone, as the whole word was, and so are the ordinary uses of a variable
+    // beside a brace.
+    const MUST_RUN = [
+      "echo $HOME/{a,b}",
+      "cp $SRC/{a,b}.txt /tmp/",
+      "ls ${HOME}/{x,y}",
+      // More of the same kind.
+      "rm -r $TMPDIR/{cache,logs}",
+      "mkdir -p ${OUT}/{bin,obj}/{debug,release}",
+      "cp $HOME/notes.txt{,.bak}",
+      "for f in $DIR/*.{js,ts}; do echo $f; done",
+      "tar -czf $OUT/src.tgz src/{a,b}",
+      "echo ${x:-a,b} ${list[@]} {a,b}",
+      "printf '%s\\n' ${x:-{a,b}} $y{1,2}",
+      "awk '{print $1,$2}' data.csv",
+      "echo \"$a,$b\" {$a,$b}",
+      "rm -r {$BUILD,$DIST}/tmp",
+      "git diff $BASE -- src/{a,b}.ts",
+      "echo `date +%F`-{a,b}.log",
+      "sed -i s/a/b/ $(ls {a,b}.txt)",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
+    assert.equal(reach(`rm -r {$X,}${A}/m{c,c}p`), true, `${layout}: the empty alternative is the mcp folder`);
+    assert.equal(reach(`rm -r {$X,$Y}${A}/m{c,c}p`), false, `${layout}: every spelling holds a variable: not read, as before`);
+    assert.equal(reach(`rm -r $X${A}/m{c,c}p`), false, `${layout}: and so does a word with one in front`);
+    assert.equal(reach("rm -r ${X:-a,{b}}/c"), false, `${layout}: the braces of a \${…} are no brace expansion`);
+    assert.equal(reach(`rm -r $HOME/${rel}/agent/m{c,c}p`), true, `${layout}: $HOME is read as the home folder, as before`);
+    assert.equal(reach(`sed -i s/a/b/ ${H}/agent/m{c,c}p-adapter.json$`), false, `${layout}: a $ at the end is part of another file's name`);
+    assert.equal(reach('echo $"hello {a,b}" $"x"/{a,b}'), false, `${layout}: a translated string beside a brace is ordinary text`);
+  });
+});
+
 await t("a . or .. after a wildcard on the way to the managed MCP config stops (pinned)", async () => {
   // Third review: reported that a `.` or a `..` after a wildcard walked past the
   // managed MCP config check. With the agent folder in its usual place every one

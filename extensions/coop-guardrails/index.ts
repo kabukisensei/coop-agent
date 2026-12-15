@@ -4610,7 +4610,8 @@ const withoutShellLiterals = (text: string) => text.replace(/[\uE000-\uE006]/g, 
  *  `*`, `?`, `[`, `]`, `{`, `}` and `,` the shell would not expand is swapped for
  *  a stand-in: one inside '…', "…" or $'…', and with `escapes` (bash) one after a
  *  backslash, which is dropped. Without `escapes` a backslash is a plain
- *  character, as in a Windows path. A `${NAME}` is kept as written. So only a
+ *  character, as in a Windows path. A `${NAME}` is kept as written, and the `$`
+ *  of a `$"…"` is dropped, as bash drops it. So only a
  *  character the shell expands still reads as a glob or a brace
  *  (firstShellExpansion); withoutShellLiterals gives the plain text back.
  *  `quotedGlobs` (PowerShell) leaves a quoted `*`, `?`, `[` and `]` as they are:
@@ -4630,6 +4631,8 @@ function shellWordLiterals(raw: string, escapes: boolean, quotedGlobs = false): 
         if (body) { out += [...body.text].map(shellLiteral).join(""); i = body.end; continue; }
         quote = "'"; i++; continue;
       }
+      // `$"…"` is bash's translated string: the text of "…", with the `$` dropped.
+      if (ch === "$" && raw[i + 1] === '"') continue;
       if (ch === "'" || ch === '"') { quote = ch; continue; }
       if (ch === "\\" && escapes && i + 1 < raw.length) { out += shellLiteral(raw[++i]); continue; }
       out += ch;
@@ -4870,14 +4873,19 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
           }
         }
         for (const view of views) {
-          const word = expand(view);
-          if (!word || /[$`]/.test(word)) continue;
+          // The braces of a `${…}` are no brace expansion: it reads as a lone `$`.
+          const word = expand(view).replace(/\$\{[^}]*\}/g, "$");
+          if (!word) continue;
           // A brace is expanded on the whole word, before the path is split: an
           // alternative may hold a separator (`~/.coop/{agent/mcp,x}`), or the
           // `~` bash expands once the brace is gone (`{~/.coop/agent,x}/mcp`).
           const spellings = braceAlternatives(word);
           if ((!spellings || unclosedBrace(word)) && unreadBraceReaches(word, dir, !!spellings, !reads && at > 0)) return true;
           for (const spelling of spellings || []) {
+            // A spelling the shell still works out (a `$`, a backtick) is not
+            // read. That is judged here, one spelling at a time: a `$` in one
+            // alternative (`{,$}~/.coop/…`) hides nothing of the others.
+            if (/[$`]/.test(spelling)) continue;
             const v = expand(spelling);
             const wild = firstShellExpansion(v);
             if (wild >= 0) {
