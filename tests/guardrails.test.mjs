@@ -4402,7 +4402,7 @@ await t("the managed MCP config check finds the agent's mcp folder at every plac
       `python3 -c "a='~/.coop/agent/mcp-servers'; open('~/.coop/agent/mcp/x.json','w')"`,
       `python3 -c "a='${agent}/mcp-servers'; open('${agent}/mcp/x.json','w')"`,
       `node -e "const h = process.env.HOME, a = h + '/.coop/agent/mcp-old', b = h + '/.coop/agent/mcp/x.json'; require('fs').writeFileSync(b, '{}')"`,
-      `python3 -c "import shutil; shutil.copytree('${agent}/mcp', '${agent}/mcp.bak'); shutil.rmtree('${agent}/mcp_old'); shutil.rmtree('${agent}/mcp')"`,
+      `python3 -c "import shutil; shutil.rmtree('${agent}/mcp_old'); shutil.copytree('${agent}/mcp.bak', '${agent}/mcp-next'); shutil.rmtree('${agent}/mcp')"`,
     ];
     for (const cmd of MUST_ASK) {
       assert.equal(cg.touchesManagedMcpConfig(cmd, work, agent), true, `${cmd}: can reach the config`);
