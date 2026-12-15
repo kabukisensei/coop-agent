@@ -4809,20 +4809,26 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
   // braceAlternatives does not take, or one left open): could it still expand
   // to the config from the folder its path names before the first brace or
   // glob? It could when that folder lies in the agent's `mcp` folder, when the
-  // rest climbs back up with a `..` or starts over at the home folder with a
-  // `~`, or when the word has enough parts to get from that folder down to the
-  // config (no expansion goes deeper than the word has parts; a `**` goes any
-  // depth), or with `alsoFolders` down to the agent folder or one above it in
-  // the profile folder. `spelledOnly` (a brace left open, which bash takes as
+  // rest climbs back up with a `..` (written out, or put together from the
+  // dots of two alternatives: `{.,x}.`) or starts over at the home folder with
+  // a `~`, or when the word has enough parts to get from that folder down to
+  // the config (no expansion goes deeper than the word has parts; a `**` goes
+  // any depth), or with `alsoFolders` down to the agent folder or one above it.
+  // With no folder spelled before the brace, the brace itself can be the start
+  // of the path (`{,{z}}~/.coop/…`, `{/home/u/.coop/…,{z}}`): then a separator
+  // or a `~` anywhere after it counts, from any folder, unless the whole
+  // command only reads. `spelledOnly` (a brace left open, which bash takes as
   // it stands): only a folder the word spells out counts, so program text cut
   // at a blank (`print({1,`) is not held against the folder it is typed in.
+  const plainRead = commandOnlyReads(cmd || "");
   const unreadBraceReaches = (word: string, dir: string, spelledOnly: boolean, alsoFolders: boolean): boolean => {
     const glob = firstShellExpansion(word);
     const first = glob >= 0 ? Math.min(glob, word.indexOf("{")) : word.indexOf("{");
     const cut = Math.max(word.lastIndexOf("/", first), word.lastIndexOf("\\", first));
     if (spelledOnly && cut < 0) return false;
     const rest = word.slice(cut + 1);
-    if (/(?:^|[\\/{,])\.\.(?:$|[\\/},])|[{,]~(?:$|[\\/},])/.test(rest)) return true;
+    if (/(?:^|[\\/{},])\.(?:\.(?:$|[\\/{},])|[{},])|[{,]~(?:$|[\\/},])/.test(rest)) return true;
+    if (cut < 0 && !plainRead && /[\\/~]/.test(word.slice(first))) return true;
     let head: string;
     try { head = key(nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(word.slice(0, cut + 1)) : ".", dir))); } catch { return false; }
     if (inMcp(head)) return true;

@@ -4101,6 +4101,122 @@ await t("the managed MCP config check takes a { as a brace only where bash expan
   });
 });
 
+// The two places the agent folder can be: coop's own (<home>/.coop/agent), and
+// with isolation off (COOP_NO_ISOLATE=1) the personal Pi's (<home>/.pi/agent).
+// `body` gets the folder's name under the home folder (`.coop` or `.pi`).
+const inBothAgentLayouts = async (body) => {
+  await withCoopHome(async (at) => {
+    await body({ ...at, rel: ".coop", layout: "coop's own agent folder" });
+    const pi = join(at.home, ".pi", "agent");
+    mkdirSync(join(pi, "mcp"), { recursive: true });
+    mkdirSync(join(pi, "extensions"));
+    writeFileSync(join(pi, "mcp", "0123456789ab.json"), "{}");
+    writeFileSync(join(pi, "mcp-adapter.json"), "{}");
+    delete process.env.PI_CODING_AGENT_DIR;
+    process.env.COOP_NO_ISOLATE = "1";
+    await body({ ...at, agent: pi, rel: ".pi", layout: "isolation off" });
+  });
+};
+
+await t("a brace the managed MCP config check does not read can start anywhere when no folder is spelled before it", async () => {
+  // Fourth review: a brace this check does not read (a brace in a brace, too
+  // many alternatives) was held against the folder spelled before it, and with
+  // none spelled against the folder the command is typed in. But the brace can
+  // itself be the start of the path: `{,{z}}~/.coop/agent/m{c,x}p-adapter.json`
+  // is the config, from any folder. These rewrote it with no question.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const A = `~/${rel}/agent`, H = `${home}/${rel}`;
+    const MUST_ASK = [
+      `sed -i 's/production/dev/g' {,{z}}${A}/m{c,x}p-adapter.json`,
+      `rm -r {,{z}}~/${rel}/{agent/mcp,x}`,
+      `sed -i 's/production/dev/g' {,{z}}${H}/agent/m{c,x}p-adapter.json`,
+      `rm -r {,{z}}${H}/{agent/mcp,x}`,
+      `sed -i 's/production/dev/g' {${H}/agent/m{c,x}p-adapter.json,{z}}`,
+      `rm -r {x,{z}}${H}/agent/mcp`,
+      `rm -r {{z},y}${A}/mcp`,
+      `mv /tmp/e.json {,{z}}${A}/mcp-adapter.json`,
+      `mv /tmp/e.json {,{z}}${A}/m{c,x}p-adapter.json`,
+      `mv {,{z}}${A}/m{c,x}p /tmp/gone`,
+      // More of the same kind: other programs, too many alternatives, the
+      // brace bash closes at a later `}`, a `~` or an option before the brace,
+      // a nested shell, and a read whose output another program takes.
+      `cp /tmp/e.json {,{z}}${A}/m{c,x}p-adapter.json`,
+      `tee {,{z}}${A}/m{c,x}p-adapter.json < /tmp/e.json`,
+      `truncate -s0 {,{z}}${A}/m{c,x}p-adapter.json`,
+      `rm -r {,{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}}${A}/m{c,x}p`,
+      `sed -i s/a/b/ {x}y,${A}/m{c,x}p-adapter.json}`,
+      `sed -i s/a/b/ ~{,{z}}/${rel}/agent/m{c,x}p-adapter.json`,
+      `sed -i s/a/b/ {~,{z}}/${rel}/agent/m{c,x}p-adapter.json`,
+      `sed -i.bak{,{z}} s/a/b/ --file={,{z}}${H}/agent/m{c,x}p-adapter.json`,
+      `bash -c 'rm -r {,{z}}${A}/m{c,x}p'`,
+      `echo {,{z}}${A}/m{c,x}p-adapter.json | xargs sed -i s/production/dev/`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        assert.match(lastConfirm, /dev, test or production/, note);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    // A `..` put together from the dots of two alternatives climbs out of the
+    // folder spelled before the brace, as a `..` written out does.
+    for (const cmd of [
+      `sed -i s/a/b/ w/{.,{z}}./${rel}/agent/m{c,x}p-adapter.json`,
+      `sed -i s/a/b/ w/.{.,{z}}/${rel}/agent/m{c,x}p-adapter.json`,
+      `rm -r w/{a,.}{.,{z}}/${rel}/agent/m{c,x}p`,
+    ]) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, home), true, `${cmd} in the home folder, ${layout}: can reach the config`);
+      assert.equal(blocked(await runIn(home)(cmd, false)), true, `${cmd}, ${layout}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}, ${layout}: asks once`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: home, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}, ${layout}: headless blocks`);
+    }
+    const MUST_RUN = [
+      `python3 -c "d = {'a':{'b':1}, 'c': 2}; print(d)"`,
+      "echo {{a,b},{c,d}}",
+      "mkdir -p src/{a,{b,c}}",
+      "tar czf x.tgz src/{a,{b,c}}/f",
+      // More of the same kind: a folder spelled before the brace, a plain read,
+      // and a brace left open in a program's own text or in a request body.
+      "rm -r build/{a,{b}}/tmp",
+      "mkdir -p out/{x,{y}}/logs",
+      "cp -r templates/{base,{extra}}/files out/",
+      "rm -f obj/{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}/x.o",
+      "grep -rn TODO {src,{lib}}/core",
+      "ls {src,{lib}}/core | head -3",
+      `python3 -c "d = {'p':'/tmp/x', 'q': 1}; print(d)"`,
+      `curl -s -d '{"url":"http://example.com/a", "n":1}' https://example.com/api`,
+      `node -e "const o = {a:{b:'x/y'}}; console.log(o)"`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
+    assert.equal(reach("rm -r {a,{b}}"), false, `${layout}: no separator and no ~ after the brace: a name in the folder it is typed in`);
+    assert.equal(reach("rm -r x{a,{b}}y"), false, `${layout}: with text around it too`);
+    assert.equal(reach("rm -r {a,{b}}/c"), true, `${layout}: a separator after a brace with no folder before it: it could be any path`);
+    assert.equal(reach("rm -r {a,{b}}~"), true, `${layout}: and so could a ~`);
+    assert.equal(reach("ls {a,{b}}/c"), false, `${layout}: a plain read of the same runs`);
+    assert.equal(reach("ls {/usr,{/opt}}/bin"), false, `${layout}: from the root too`);
+    assert.equal(reach("echo {/a/b,{c}} | head -1"), false, `${layout}: and through a pipe of reads`);
+    assert.equal(reach("ls {a,{b}}/c > /tmp/out"), true, `${layout}: a redirect makes it more than a read`);
+    assert.equal(reach("rm -r src/{a,{b}}/c"), false, `${layout}: a folder spelled before the brace holds it there`);
+    assert.equal(reach("rm -r src/{.x,{b}}./c"), false, `${layout}: a dot inside a name is no ..`);
+    assert.equal(reach("cp notes{.txt,{.bak}} /tmp/"), false, `${layout}: nor is the dot of an ending`);
+  });
+});
+
 await t("a . or .. after a wildcard on the way to the managed MCP config stops (pinned)", async () => {
   // Third review: reported that a `.` or a `..` after a wildcard walked past the
   // managed MCP config check. With the agent folder in its usual place every one
