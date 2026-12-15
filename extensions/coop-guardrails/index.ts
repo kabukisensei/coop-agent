@@ -4847,6 +4847,13 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
       return alsoFolders && down.some((_, n) => n < depth && holdsMcp(`${head}/${down.slice(0, n + 1).join("/")}`));
     });
   };
+  // What a word can name: itself, what follows a `name=`, and what follows each
+  // of an option's letters, glued on (`-C/x`, `-t/x`, `-xzC/x`).
+  const wordViews = (whole: string): string[] => {
+    const views = [whole, whole.slice(whole.indexOf("=") + 1)];
+    for (let k = 2; k < whole.length && /^-[A-Za-z0-9]+$/.test(whole.slice(0, k)); k++) views.push(whole.slice(k));
+    return views;
+  };
   // One command line, then each one a word of it may hold: what a `$(…)`, a
   // backtick or a `<(…)` runs, and a quoted string with a blank in it (the string
   // `bash -c`, `eval` or `ssh` runs).
@@ -4861,16 +4868,12 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
       const reads = moves || segmentOnlyReads(segment);
       for (const [at, { raw }] of words.entries()) {
         // The word as bash reads it (a backslash escapes) and as a Windows path
-        // (a backslash is a separator), whole and after a `name=`.
+        // (a backslash is a separator), each with its views.
         const views = new Set<string>();
         for (const escapes of [false, true]) {
           // Without the `(` and `)` of a subshell glued to it: `(cd x && rm -r mcp)`.
           const bare = shellWordLiterals(raw, escapes, powershell).replace(/^\(+/, "").replace(/^\d*[<>&|]+/, "");
-          for (const whole of [bare, bare.replace(/\)+$/, "")]) {
-            views.add(whole).add(whole.slice(whole.indexOf("=") + 1));
-            // A value glued to an option's letters (`-C/x`, `-t/x`, `-xzC/x`): the word after each of them.
-            for (let k = 2; k < whole.length && /^-[A-Za-z0-9]+$/.test(whole.slice(0, k)); k++) views.add(whole.slice(k));
-          }
+          for (const whole of [bare, bare.replace(/\)+$/, "")]) for (const view of wordViews(whole)) views.add(view);
         }
         for (const view of views) {
           // The braces of a `${…}` are no brace expansion: it reads as a lone `$`.
@@ -4881,7 +4884,9 @@ export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: stri
           // `~` bash expands once the brace is gone (`{~/.coop/agent,x}/mcp`).
           const spellings = braceAlternatives(word);
           if ((!spellings || unclosedBrace(word)) && unreadBraceReaches(word, dir, !!spellings, !reads && at > 0)) return true;
-          for (const spelling of spellings || []) {
+          // Each spelling has its views too: a brace can put the option's
+          // letter or the `name=` together (`-{v,t/x}`, `{conv=notrunc,of=/x}`).
+          for (const spelling of new Set((spellings || []).flatMap(wordViews))) {
             // A spelling the shell still works out (a `$`, a backtick) is not
             // read. That is judged here, one spelling at a time: a `$` in one
             // alternative (`{,$}~/.coop/…`) hides nothing of the others.

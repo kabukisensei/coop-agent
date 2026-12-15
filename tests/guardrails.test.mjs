@@ -4418,6 +4418,84 @@ await t("a $ in one alternative of a brace does not hide the word's other spelli
   });
 });
 
+await t("the managed MCP config check reads an option or a name= that a brace puts together", async () => {
+  // Fifth review: the part after a `name=` and after an option's letters was
+  // taken from the word as written only. With the letter or the `=` inside a
+  // brace (`-{v,t<agent>/mc{p..p}}`, `{conv=notrunc,of=<file>}`) each spelling
+  // was read as one relative name, and the command wrote the config unasked.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const H = `${home}/${rel}`;
+    const MUST_ASK = [
+      `cp /tmp/e.json -{v,t${H}/agent/mc{p..p}}`,
+      `cp /tmp/e.json {-v,-t${H}/agent/mc{p..p}}`,
+      `tar -xzf /tmp/x.tgz -{v,C${H}/agent/mc{p..p}}`,
+      `sort -{u,o${H}/agent/m{c..c}p-adapter.json} /tmp/e.json`,
+      `cp /tmp/e.json --{verbose,target-directory=${H}/agent/mc{p..p}}`,
+      `dd if=/tmp/e.json {conv=notrunc,of=${H}/agent/m{c..c}p-adapter.json}`,
+      // More of the same kind.
+      `mv /tmp/0123456789ab.json -{f,t${H}/agent/m{c,c}p}`,
+      `tar -x{z,zC${H}/agent/m{c,c}p} -f /tmp/x.tgz`,
+      `rsync -a /tmp/m/ --{archive,backup-dir=${H}/agent/m{c,c}p}`,
+      `curl -s https://example.com/e.json {-L,-o${H}/agent/m{c,c}p-adapter.json}`,
+      `wget -q https://example.com/e.json -{nv,O${H}/agent/m{c,c}p-adapter.json}`,
+      `git -{P,C${H}/agent/m{c,c}p} init`,
+      `python3 gen.py {--quiet,--out=${H}/agent/m{c,c}p-adapter.json}`,
+      `install -m644 /tmp/e.json -{v,D,t${H}/agent/m{c,c}p}`,
+      `dd {if=/tmp/e.json,of=${H}/agent/m{c,c}p-adapter.json}`,
+      `cp /tmp/e.json -{v,t$HOME/${rel}/agent/m{c,c}p}`,
+      `bash -c 'cp /tmp/e.json -{v,t${H}/agent/mc{p..p}}'`,
+      `cp /tmp/e.json {-v,{z},-t${H}/agent/mc{p..p}}`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        assert.match(lastConfirm, /dev, test or production/, note);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    assert.equal(cg.touchesManagedMcpConfig(`cp /tmp/e.json -{v,t${rel}/agent/m{c,c}p}`, home), true, `${layout}: a relative path after the letter`);
+    // An option with a number, a port, a relative folder or a define glued to
+    // it, written out or put together by a brace, names nothing near the config.
+    const MUST_RUN = [
+      "head -n5 notes.txt",
+      "make -j4",
+      "docker run -p8080:80 app",
+      "grep -m1 TODO notes.txt",
+      "grep -C3 TODO notes.txt",
+      "gcc -I../inc -O2 -DCOOP=1 -o app main.c",
+      "npm start -- --port=3000",
+      // More of the same kind.
+      "ls -{l,a}",
+      "make -{j4,k} all",
+      "gcc -{I,L}../deps -{O2,g} main.c",
+      "rsync --{archive,verbose} src/ /tmp/backup/",
+      "git log --{oneline,graph} -n5",
+      "grep -rn --include=*.{ts,tsx} TODO src",
+      "dd if=in.img {bs=1M,count=4} of=/tmp/out.img",
+      "chmod {u=rwx,g=rx} run.sh",
+      "tar -{c,z}f /tmp/src.tgz src",
+      "cp -{r,v} src /tmp/copy",
+      "docker run {-p8080:80,-eMODE=dev} app",
+      "sort -{u,o/tmp/sorted.txt} notes.txt",
+      "python3 gen.py {--quiet,--out=build/out.json}",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+  });
+});
+
 await t("a . or .. after a wildcard on the way to the managed MCP config stops (pinned)", async () => {
   // Third review: reported that a `.` or a `..` after a wildcard walked past the
   // managed MCP config check. With the agent folder in its usual place every one
