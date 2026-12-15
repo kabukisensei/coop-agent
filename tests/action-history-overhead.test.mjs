@@ -92,6 +92,7 @@ async function one(path, content, reps = 5) {
 }
 
 const BAR_MS = 10;
+const MEDIAN_BAR_MS = 5;
 const ATTEMPTS = 3;
 const attempts = [];
 for (let a = 1; a <= ATTEMPTS; a++) {
@@ -144,4 +145,11 @@ console.log(`    one file just under 5 MB (median of 5): off ${ms(big.off)}, on 
 console.log(`    one excluded path (.csv, median of 5):  off ${ms(excluded.off)}, on ${ms(excluded.on)}, overhead ${ms(excluded.on - excluded.off)}`);
 if (process.env.COOP_HISTORY_PERF_JSON) writeFileSync(process.env.COOP_HISTORY_PERF_JSON, JSON.stringify(report, null, 2));
 assert.ok(best.p95 < BAR_MS, `p95 overhead is under ${BAR_MS} ms in at least one of ${attempts.length} runs (per run: ${attempts.map((x) => ms(x.p95)).join(", ")})`);
+// The retry forgives a stalled runner at the tail, and a quiet "off" side can let
+// one run's p95 difference under the bar by accident. A stall does not move the
+// median, so a write path that really got slower shows there: the smallest
+// median overhead across the runs stays under MEDIAN_BAR_MS.
+const bestMedian = Math.min(...attempts.map((x) => x.median));
+assert.ok(bestMedian < MEDIAN_BAR_MS, `median overhead is under ${MEDIAN_BAR_MS} ms in the best of ${attempts.length} run(s) (per run: ${attempts.map((x) => ms(x.median)).join(", ")})`);
 console.log(`  ✓ change history adds under ${BAR_MS} ms per write at p95`);
+console.log(`  ✓ and under ${MEDIAN_BAR_MS} ms at the median (${ms(bestMedian)} in the best run)`);

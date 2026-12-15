@@ -143,6 +143,14 @@ class _forwarding_termination:
         os._exit(128 + int(signum))
 
 
+def _package_environment() -> dict[str, str]:
+    """The environment the package runs in: coop's own without the Fabric launch
+    token. The launch identity is coop's alone; a caller passes SQL_ACCESS_TOKEN."""
+    inherited = dict(os.environ)
+    inherited.pop(FABRIC_TOKEN_ENV, None)
+    return inherited
+
+
 def run_tool(args: list[str], *, env: dict[str, str] | None = None) -> dict[str, Any]:
     """Run `coop-schema-compare <args> --json` and return its result object.
 
@@ -153,9 +161,7 @@ def run_tool(args: list[str], *, env: dict[str, str] | None = None) -> dict[str,
     tool = find_tool()
     if not tool:
         return result("tool_unavailable", tool=TOOL)
-    inherited = dict(os.environ)
-    inherited.pop(FABRIC_TOKEN_ENV, None)  # the launch identity is coop's alone; a caller passes SQL_ACCESS_TOKEN
-    merged = {**inherited, **(env or {}), "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    merged = {**_package_environment(), **(env or {}), "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     try:
         with _forwarding_termination(), subprocess.Popen(
             [tool, *args, "--json"],
@@ -196,7 +202,9 @@ def version() -> str:
     if not tool:
         return ""
     try:
-        completed = subprocess.run([tool, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=False)
+        completed = subprocess.run(
+            [tool, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=False, env=_package_environment()
+        )
     except (OSError, subprocess.SubprocessError):
         return ""
     words = (completed.stdout or "").split()

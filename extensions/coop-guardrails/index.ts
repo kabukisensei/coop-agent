@@ -149,6 +149,13 @@ function segmentOnlyReads(segment: string): boolean {
     const sub = git?.subcommand || "";
     if (sub === "reset") return !git!.args.some((a) => ["--hard", "--merge", "--keep"].includes(a));
     if (sub === "restore") return git!.args.some((a) => a === "--staged" || /^-[A-Za-z]*S[A-Za-z]*$/.test(a)) && !git!.args.some((a) => a === "--worktree" || /^-[A-Za-z]*W[A-Za-z]*$/.test(a));
+    // `--output` sends what log, show, diff, blame or shortlog would print to a
+    // file: a write. It is looked for in every spelling of a word (quotes and
+    // escapes resolved, braces expanded); a brace that is not read could hold it.
+    if (shellWords(segment.trim()).some(({ raw }) => {
+      const spellings = braceAlternatives(shellWordLiterals(raw, true));
+      return !spellings || spellings.some((spelling) => /^--output(?:=|$)/.test(spelling));
+    })) return false;
     return GIT_KEEPS_WORKTREE.has(sub);
   }
   return READ_ONLY_PROGRAMS.has(word.name);
@@ -2267,6 +2274,16 @@ function extractSqlText(input: any): string {
 
 export type SqlOperation = "read" | "mutation" | "ambiguous";
 
+/** A line that ends a batch for sqlcmd: GO alone, or GO, a blank and a count
+ *  (`GO 5`) on the same line; `go1` is a name. Tested on text whose comments
+ *  are blanked, a `GO -- note` line is one too. The one pattern for the read
+ *  test and for a script file. */
+const SQL_GO_LINE = /^\s*GO(?:[^\S\r\n]+\d+)?[^\S\r\n]*$/im;
+/** A line that starts with GO and goes on after a blank, whatever follows. The
+ *  Go-based sqlcmd ends a batch at `GO 1x`, `GO +1` and `GO 1 2` as it does at
+ *  `GO 1`, so SQL that holds such a line is not called a read. */
+const SQL_GO_AND_MORE_LINE = /^\s*GO[^\S\r\n]+\S/im;
+
 /** Classify one SQL statement without treating quoted/comment text as executable SQL.
  * Only SELECT/CTE reads are recognized. EXEC, write verbs, SELECT/COPY INTO, and
  * multi-statement batches stay on the separate per-call gate; malformed or unfamiliar
@@ -2300,7 +2317,7 @@ export function classifySqlOperation(sql: string): SqlOperation {
   if (state === "line") state = "normal";
   if (state !== "normal") return "ambiguous";
   if (SQL_MUTATION_VERB.test(masked) || SQL_MUTATING_INTO.test(masked)) return "mutation";
-  if (/^\s*GO\s*$/im.test(masked)) return "ambiguous";
+  if (SQL_GO_LINE.test(masked) || SQL_GO_AND_MORE_LINE.test(masked)) return "ambiguous";
   const withoutTrailingTerminator = masked.trim().replace(/;\s*$/, "");
   if (withoutTrailingTerminator.includes(";")) return "mutation";
   if (!/^\s*(?:SELECT|WITH)\b/i.test(withoutTrailingTerminator)) return "ambiguous";
@@ -3143,8 +3160,10 @@ function restoreDiscardsWorktree(args: string[]): boolean {
   return !staged || worktree;
 }
 
+const DROP_TRUNCATE_TEXT = /\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i;
+
 /** Label a destructive bash command, or null. Conservative — only clearly risky ops. */
-function dangerLabel(cmd: string): string | null {
+function dangerLabel(cmd: string, sqlApproved = false): string | null {
   for (const git of parseGitCommands(cmd)) {
     const args = git.args;
     const operands = args.filter((a) => !a.startsWith("-"));
@@ -3198,69 +3217,338 @@ function dangerLabel(cmd: string): string | null {
   // search for the words and run nothing. A command substitution, a backtick or a
   // process substitution can run SQL out of view, so it still asks, as does any
   // segment that writes, redirects or runs a program (`echo "DROP …" | sqlcmd`).
-  // A SQL client's own SQL is judged by the sql-shell rule, which asks once, so only
-  // the parts of the line that are not SQL client calls are searched here: a read
-  // by `sqlcmd` must not hide a DROP that `psql` or a redirect carries on the same line.
-  const dropText = /\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA|VIEW|PROCEDURE|FUNCTION|INDEX|TRIGGER|SEQUENCE|TYPE)\b/i;
-  if (dropText.test(cmd) && !commandOnlyReads(cmd)) {
-    const outsideSqlClients = splitShellSegments(cmd)
-      .filter(({ segment }) => !shellSqlCalls(segment).length && !commandOnlyReads(segment))
-      .map(({ segment }) => segment).join("\n");
+  // A SQL client's own SQL is judged by the sql-shell rule, which asks once, so a
+  // pipeline that rule judges whole is not searched here: one with a SQL client
+  // call, where every other part only reads (`echo "DROP …" | sqlcmd`) and no part
+  // holds a substitution. Every other pipeline is searched, a read included when
+  // its output feeds another program (`echo "DROP …" | psql`): a read by `sqlcmd`
+  // must not hide a DROP that `psql`, a redirect or a `$(…)` carries on the same line.
+  // A line the sql-shell rule already asked about (it names the DROP/TRUNCATE
+  // text in its question) is not asked about a second time.
+  const dropText = DROP_TRUNCATE_TEXT;
+  if (!sqlApproved && dropText.test(cmd) && !commandOnlyReads(cmd)) {
+    const outsideSqlClients = shellPipelines(cmd).filter((pipeline) => !judgedBySqlClientRule(pipeline)).flat().join("\n");
     if (dropText.test(outsideSqlClients)) return "destructive SQL (DROP/TRUNCATE)";
   }
   return null;
 }
 
-/** Shell words with quotes resolved: `-Q"DELETE FROM t"` is one word, `-Q DELETE`
- *  two. `dynamic` marks a word whose text the shell would still expand (an
- *  unquoted or double-quoted `$` or a backtick), so its SQL cannot be read. */
-export function sqlShellWords(segment: string): { text: string; dynamic: boolean }[] {
-  const out: { text: string; dynamic: boolean }[] = [];
-  let text = "", dynamic = false, inWord = false;
-  const s = segment;
+/** The segments of a shell command grouped into pipelines (`a | b` and `a |& b`
+ *  are one pipeline; `;`, `&&`, `||`, `&` and a line break start the next). */
+function shellPipelines(cmd: string): string[][] {
+  const segs = splitShellSegments(cmd);
+  const sepBefore = (i: number) => (i > 0 ? cmd.slice(segs[i - 1].start + segs[i - 1].segment.length, segs[i].start) : "");
+  const pipelines: string[][] = [];
+  segs.forEach(({ segment }, i) => {
+    const piped = sepBefore(i) === "|" || (sepBefore(i) === "&" && segs[i - 1].segment === "" && sepBefore(i - 1) === "|");
+    if (piped && pipelines.length) pipelines[pipelines.length - 1].push(segment);
+    else pipelines.push([segment]);
+  });
+  return pipelines;
+}
+
+/** Is this pipeline judged whole by the sql-shell rule? It holds a SQL client
+ *  call, every other part only reads, and no part has a `$(…)`, a backtick or a
+ *  `<(…)` / `>(…)` that could run something else. */
+function judgedBySqlClientRule(pipeline: string[]): boolean {
+  let clientCalls = 0;
+  for (const segment of pipeline) {
+    if (/\$\(|`|[<>]\(/.test(segment)) return false;
+    if (shellSqlCalls(segment).length) clientCalls++;
+    else if (!commandOnlyReads(segment)) return false;
+  }
+  return clientCalls > 0;
+}
+
+/** A shell word with its quotes resolved. `dynamic` marks a word whose final
+ *  text the shell still decides: a variable, a glob, a brace or `~user`
+ *  expansion, or an escape this reader does not decode. */
+export type ShellWord = { text: string; dynamic: boolean };
+
+/** One simple command of a shell line: its words, the `NAME=value` words before
+ *  them, its redirects, and whether a `|` joins it to the command before it. */
+type SimpleShellCommand = { words: ShellWord[]; assigns: ShellWord[]; redirects: { op: string; target: ShellWord }[]; piped: boolean };
+
+const SHELL_RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac", "function", "select", "time", "coproc", "!", "[[", "]]", "{", "}"]);
+const ANSI_C_ESCAPES: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+
+/** The body of a `$'…'` string decoded as bash decodes it (`\xHH`, octal, `\u`,
+ *  `\U`, `\cX`, `\e`, `\a` …), from `from` (the character after the opening
+ *  quote) to its closing quote at `end`. `unsure` marks a NUL or a byte over
+ *  0x7F. Null when the quote never closes. */
+function decodeAnsiC(s: string, from: number): { text: string; end: number; unsure: boolean } | null {
+  let text = "", unsure = false;
+  for (let i = from; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'") return { text, end: i, unsure };
+    if (c !== "\\") { text += c; continue; }
+    const e = s[++i];
+    if (e === undefined) return null;
+    if (e in ANSI_C_ESCAPES) { text += ANSI_C_ESCAPES[e]; continue; }
+    const rest = s.slice(i, i + 9);
+    let m: RegExpExecArray | null;
+    let code = -1, bytes = false;
+    if ((m = /^[0-7]{1,3}/.exec(rest))) { code = parseInt(m[0], 8); bytes = true; }
+    else if ((m = /^x[0-9A-Fa-f]{1,2}/.exec(rest))) { code = parseInt(m[0].slice(1), 16); bytes = true; }
+    else if ((m = /^u[0-9A-Fa-f]{1,4}/.exec(rest)) || (m = /^U[0-9A-Fa-f]{1,8}/.exec(rest))) code = parseInt(m[0].slice(1), 16);
+    else if (e === "c" && s[i + 1] !== undefined) { code = s.charCodeAt(i + 1) & 0x1f; i++; }
+    else { text += `\\${e}`; continue; }
+    if (m) i += m[0].length - 1;
+    if (code <= 0 || code > 0x10ffff || (bytes && code > 0x7f)) unsure = true;
+    else text += String.fromCodePoint(code);
+  }
+  return null;
+}
+
+/** A shell command read the way bash reads it, or null when it holds anything
+ *  this reader does not read in full: a `$(…)`, a backtick, a `<(…)` or `>(…)`,
+ *  a here-document or here-string, a subshell or group, a reserved word (`if`,
+ *  `time`, `!` …), a `${…}` beyond a plain name, a quote that never closes, or a
+ *  comment that names a SQL client. Backslash-newline joins lines in and out of
+ *  double quotes, `$'…'` is decoded, a `~/` bash would not expand to the home
+ *  folder makes its word dynamic, and `separators` counts every `;`, `&&`,
+ *  `||`, `&`, `|` and line break. PowerShell keeps `\` as a plain character and
+ *  reads a doubled quote inside the same kind of quote as one quote character. */
+function readShellStrictly(cmd: string, powershell = false): { commands: SimpleShellCommand[]; separators: number } | null {
+  const s = cmd;
+  const commands: SimpleShellCommand[] = [];
+  let cur: SimpleShellCommand = { words: [], assigns: [], redirects: [], piped: false };
+  let separators = 0;
+  let text = "", dynamic = false, inWord = false, quoted = false, glob = false, brace = false, assign = false, homeTilde = false;
+  let pendingRedirect = "";
+  const resetWord = () => { text = ""; dynamic = false; inWord = false; quoted = false; glob = false; brace = false; assign = false; homeTilde = false; };
+  const endWord = (): boolean => {
+    if (!inWord) return true;
+    // `~/…` is the home folder only where bash expands it: unquoted, at the start
+    // of a word. Quoted, escaped, glued after other text (`-i~/x`, `--file=~/x`)
+    // or in PowerShell, which program gets which path is not for this reader to say.
+    for (const m of text.matchAll(/~[\\/]/g)) { if (m.index !== 0 || !homeTilde) dynamic = true; }
+    // `-?` and `/?` (a client's help flag) and a lone `[` or `{}` stay as written.
+    const word: ShellWord = { text, dynamic: dynamic || (glob && !["-?", "/?", "["].includes(text)) || (brace && !["{", "}", "{}"].includes(text)) };
+    const plain = !quoted && !word.dynamic;
+    const isAssign = assign;
+    resetWord();
+    if (pendingRedirect) { cur.redirects.push({ op: pendingRedirect, target: word }); pendingRedirect = ""; return true; }
+    if (isAssign && !cur.words.length) { cur.assigns.push(word); return true; }
+    if (!cur.words.length && plain && SHELL_RESERVED.has(word.text)) return false;
+    cur.words.push(word);
+    return true;
+  };
+  const endCommand = (piped: boolean): boolean => {
+    if (!endWord() || pendingRedirect) return false;
+    if (cur.words.length || cur.assigns.length || cur.redirects.length) commands.push(cur);
+    cur = { words: [], assigns: [], redirects: [], piped };
+    separators++;
+    return true;
+  };
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
-    if (/\s/.test(ch)) { if (inWord) out.push({ text, dynamic }); text = ""; dynamic = false; inWord = false; continue; }
-    inWord = true;
-    if (ch === "\\" && i + 1 < s.length) { text += s[++i]; continue; }
-    if (ch === "$" && s[i + 1] === "'") {
-      // ANSI-C quoting: the common escapes only.
-      i += 2;
-      for (; i < s.length && s[i] !== "'"; i++) {
-        if (s[i] === "\\" && i + 1 < s.length) {
-          const e = s[++i];
-          text += e === "n" ? "\n" : e === "t" ? "\t" : e === "r" ? "\r" : e;
-        } else text += s[i];
-      }
+    const next = s[i + 1] || "";
+    if (ch === "\\" && !powershell) {
+      if (next === "\n") { i++; continue; }
+      if (next === "\r" && s[i + 2] === "\n") { i += 2; continue; }
+      if (i + 1 >= s.length) return null;
+      text += next; i++; inWord = true; quoted = true;
       continue;
     }
-    if (ch === "'") { const end = s.indexOf("'", i + 1); if (end < 0) { text += s.slice(i + 1); dynamic = true; break; } text += s.slice(i + 1, end); i = end; continue; }
-    if (ch === '"') {
-      for (i++; i < s.length && s[i] !== '"'; i++) {
-        if (s[i] === "\\" && /["\\$`]/.test(s[i + 1] || "")) text += s[++i];
-        else { if (s[i] === "$" || s[i] === "`") dynamic = true; text += s[i]; }
+    if (ch === " " || ch === "\t") { if (!endWord()) return null; continue; }
+    if (ch === "\n" || ch === "\r") { if (!endCommand(false)) return null; continue; }
+    if (ch === ";") { if (next === ";" || !endCommand(false)) return null; continue; }
+    if (ch === "&") {
+      if (next === ">") {
+        if (!endWord() || pendingRedirect) return null;
+        pendingRedirect = "&>"; i++;
+        if (s[i + 1] === ">") { pendingRedirect = "&>>"; i++; }
+        continue;
       }
-      if (i >= s.length) dynamic = true;
+      if (next === "&") i++;
+      if (!endCommand(false)) return null;
       continue;
     }
-    if (ch === "$" || ch === "`") dynamic = true;
-    text += ch;
+    if (ch === "|") {
+      let piped = true;
+      if (next === "|") { i++; piped = false; } else if (next === "&") i++;
+      if (!endCommand(piped)) return null;
+      continue;
+    }
+    if (ch === "(" || ch === ")" || ch === "`") return null;
+    if (ch === "<" || ch === ">") {
+      // `2>` and `1>&2`: digits glued before the operator are its file descriptor.
+      if (inWord && !quoted && /^\d+$/.test(text)) resetWord();
+      else if (!endWord()) return null;
+      if (pendingRedirect || (ch === "<" && next === "<") || next === "(") return null;
+      let op = ch;
+      if (ch === ">" && (next === ">" || next === "|" || next === "&")) { op += next; i++; }
+      else if (ch === "<" && (next === "&" || next === ">")) { op += next; i++; }
+      pendingRedirect = op;
+      continue;
+    }
+    if (ch === "#" && !inWord) {
+      let stop = s.indexOf("\n", i);
+      if (stop < 0) stop = s.length;
+      if (SQL_CLIENT_WORD.test(s.slice(i, stop))) return null;
+      i = stop - 1;
+      continue;
+    }
+    if (ch === "'") {
+      let close = s.indexOf("'", i + 1);
+      if (close < 0) return null;
+      text += s.slice(i + 1, close);
+      // PowerShell: '' inside '…' is one quote character, and the string goes on.
+      while (powershell && s[close + 1] === "'") {
+        const more = s.indexOf("'", close + 2);
+        if (more < 0) return null;
+        text += `'${s.slice(close + 2, more)}`;
+        close = more;
+      }
+      i = close; inWord = true; quoted = true;
+      continue;
+    }
+    if (ch === "$" && next === "'") {
+      // ANSI-C quoting, decoded as bash decodes it. A NUL or a byte over 0x7F is
+      // not text this reader can be sure of, so the word is dynamic.
+      const body = decodeAnsiC(s, i + 2);
+      if (!body) return null;
+      text += body.text; i = body.end; inWord = true; quoted = true;
+      if (body.unsure) dynamic = true;
+      continue;
+    }
+    if (ch === '"' || (ch === "$" && next === '"')) {
+      if (ch === "$") { dynamic = true; i++; } // $"…": a translated string
+      inWord = true; quoted = true;
+      let closed = false;
+      for (i++; i < s.length; i++) {
+        const c = s[i], n = s[i + 1] || "";
+        // PowerShell: "" inside "…" is one quote character, and the string goes on.
+        if (c === '"' && powershell && n === '"') { text += '"'; i++; continue; }
+        if (c === '"') { closed = true; break; }
+        if (c === "\\" && !powershell) {
+          if (n === "\n") { i++; continue; }
+          if (n === "\r" && s[i + 2] === "\n") { i += 2; continue; }
+          if (/["\\$`]/.test(n)) { text += n; i++; continue; }
+        }
+        if (c === "`") return null;
+        if (c === "$") {
+          if (n === "(") return null;
+          if (n === "{" && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(s.slice(i))) return null;
+          dynamic = true;
+        }
+        text += c;
+      }
+      if (!closed) return null;
+      continue;
+    }
+    if (ch === "$") {
+      if (next === "(") return null;
+      if (next === "{" && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(s.slice(i))) return null;
+      dynamic = true;
+    }
+    if (ch === "*" || ch === "?" || ch === "[") glob = true;
+    if (ch === "{" || ch === "}") brace = true;
+    if (ch === "~" && !inWord && next && !/[\s/\;|&<>]/.test(next)) dynamic = true; // ~user, ~+
+    else if (ch === "~" && !inWord && !powershell) homeTilde = true;
+    if (ch === "=" && inWord && !quoted && !dynamic && !cur.words.length && /^[A-Za-z_][A-Za-z0-9_]*\+?$/.test(text)) assign = true;
+    text += ch; inWord = true;
   }
-  if (inWord) out.push({ text, dynamic });
-  return out;
+  if (!endCommand(false)) return null;
+  return { commands, separators: separators - 1 };
+}
+
+/** The words of ONE shell command with quotes resolved (`-Q"DELETE FROM t"` is one
+ *  word, `-Q DELETE` two). A line this reader cannot read in full (see
+ *  readShellStrictly) comes back as one dynamic word. */
+export function sqlShellWords(segment: string, powershell = false): ShellWord[] {
+  const read = readShellStrictly(segment, powershell);
+  if (!read) return [{ text: segment, dynamic: true }];
+  return read.commands.flatMap((c) => [...c.assigns, ...c.words]);
 }
 
 /** SQL command-line clients a shell can run. Each sends SQL to a server with
  *  none of the MCP checks: the production gate, the read-only default. */
 const SQL_CLIENTS = new Set(["sqlcmd", "osql", "isql", "mssql-cli", "bcp", "sqlpackage"]);
 const SQL_FILE_CAP = 1024 * 1024;
-const SQL_RUNNERS = new Set(["docker", "podman", "kubectl", "xargs", "ssh", "wsl", "bash", "sh", "zsh", "pwsh", "powershell", "cmd", "parallel", "watch"]);
-const SQL_CLIENT_WORD = /(^|[\s/\\'"])(sqlcmd|osql|isql|mssql-cli|bcp|sqlpackage)(\.exe)?(?=$|[\s'"])/i;
+/** A client's name wherever a shell line can hold it: after a path, inside a
+ *  string a nested shell runs, glued to `(` or `;`. Also PowerShell's Invoke-Sqlcmd. */
+const SQL_CLIENT_WORD = /(?<![A-Za-z0-9_-])(sqlcmd|osql|isql|mssql-cli|bcp|sqlpackage)(\.(exe|cmd|bat|ps1))?(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_])(invoke-sqlcmd)(?![A-Za-z0-9_-])/i;
+/** A sqlcmd variable (SQLCMDINI, SQLCMDSERVER …): it changes what a call runs or reaches. */
+const SQLCMD_VARIABLE = /(?<![A-Za-z0-9_])SQLCMD[A-Z_]+/i;
+/** Programs beside the read-only ones that only look a name up or pass text on. */
+const SQL_PROSE_PROGRAMS = new Set(["which", "whereis", "where", "apropos", "whatis", "sort", "uniq", "cut", "tr", "nl", "tac", "rev", "column"]);
+/** Statements a read may not carry: the MCP read path's own list (plainDevRead)
+ *  plus what changes a server without a write verb. */
+const SQL_SHELL_NOT_READ = /\b(SHUTDOWN|BACKUP|RESTORE|WAITFOR|OPENROWSET|OPENQUERY|OPENDATASOURCE|BULK|CHECKPOINT|DBCC|KILL|RECONFIGURE|WRITETEXT|UPDATETEXT|REVERT|DUMP|LOAD)\b/i;
+const SQL_HELP_ONLY = new Set(["-?", "/?", "--help", "--version"]);
+
+/** A shell command as its words read once quotes, backslash escapes, line
+ *  continuations, PowerShell backticks and cmd carets are dropped (`s\qlcmd`,
+ *  `sql""cmd`, `pr"o"d-sql`): where a client's or a server's name is looked for. */
+function shellTextUnquoted(cmd: string): string {
+  return (cmd || "").replace(/\\\r?\n/g, "").replace(/['"\\`^]/g, "");
+}
+
+/** A shell text with every `$'…'` in it decoded, whatever is around it: the
+ *  string a nested shell runs, or a line the strict reader does not read. */
+function ansiCDecodedAnywhere(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const body = text[i] === "$" && text[i + 1] === "'" ? decodeAnsiC(text, i + 2) : null;
+    if (body) { out += body.text; i = body.end; } else out += text[i];
+  }
+  return out;
+}
+
+/** Every word of a line the strict reader read: the `NAME=value` words, the
+ *  command's words and the redirect targets. */
+function strictWords(read: { commands: SimpleShellCommand[] }): ShellWord[] {
+  return read.commands.flatMap((c) => [...c.assigns, ...c.words, ...c.redirects.map((r) => r.target)]);
+}
+
+/** The words of a line the strict reader read and, under each word that may be
+ *  a command line itself (the string `bash -c`, `eval` or `ssh` runs), that
+ *  line's words too, three levels down. */
+function strictWordsDeep(read: { commands: SimpleShellCommand[] }, depth = 0): string[] {
+  const out: string[] = [];
+  for (const w of strictWords(read)) {
+    out.push(w.text);
+    if (depth >= 3 || !/[\s'"\\$]/.test(w.text)) continue;
+    const inner = readShellStrictly(w.text);
+    if (inner && !(inner.commands.length === 1 && strictWords(inner).length === 1 && strictWords(inner)[0].text === w.text)) out.push(...strictWordsDeep(inner, depth + 1));
+  }
+  return out;
+}
+
+/** Where `name` (a program's name) matches a shell text in any reading of it:
+ *  with its quotes, backslash escapes, carets and line continuations dropped
+ *  (`s\qlcmd`, `sql""cmd`, `s^qlcmd`), and with each `$'…'` decoded, also one and
+ *  two levels of escaping down (`bash -c "\$'s\\x71lcmd' …"`). A word bash has
+ *  already read (`word`) is also matched as it stands and, because it may be a
+ *  command line itself (the string `bash -c`, `eval` or `ssh` runs), in its own
+ *  words, three levels down. Null when no reading holds the name. */
+function namedInShellText(name: RegExp, text: string, word = false, depth = 0): RegExpExecArray | null {
+  let m = word ? name.exec(text) : null;
+  if (m || (m = name.exec(shellTextUnquoted(text)))) return m;
+  if (text.includes("$'")) {
+    let level = text;
+    for (let i = 0; i < 3; i++) {
+      if ((m = name.exec(shellTextUnquoted(ansiCDecodedAnywhere(level))))) return m;
+      const next = level.replace(/\\([\\"$`'])/g, "$1");
+      if (next === level) break;
+      level = next;
+    }
+  }
+  if (!word || depth >= 3 || !/[\s'"\\$]/.test(text)) return null;
+  const read = readShellStrictly(text);
+  if (!read) return null;
+  for (const w of strictWords(read)) {
+    if (w.text !== text && (m = namedInShellText(name, w.text, true, depth + 1))) return m;
+  }
+  return null;
+}
 
 /** One SQL client call from the shell: the client, what it does to the database
- *  ("read", "mutation", or "ambiguous" when coop cannot read the SQL), and the
- *  servers it names. */
-export type ShellSqlCall = { client: string; operation: SqlOperation; servers: string[] };
+ *  ("read", "mutation", or "ambiguous" when coop cannot read the SQL), the
+ *  servers it names, and every word coop read (for the production check). */
+export type ShellSqlCall = { client: string; operation: SqlOperation; servers: string[]; words?: string[] };
 
 function worstSqlOperation(ops: SqlOperation[]): SqlOperation {
   if (!ops.length) return "ambiguous";
@@ -3269,107 +3557,299 @@ function worstSqlOperation(ops: SqlOperation[]): SqlOperation {
   return "read";
 }
 
-function readSqlFile(path: string, cwd: string): string | null {
+/** A file a SQL client is told to read, up to the size cap, or null. `home`:
+ *  the path is a whole word of the command, so a leading `~/` is the home folder
+ *  (the strict reader marks every other `~/` dynamic); a path named after a
+ *  `:` or an `@`, or inside a response file, is taken as written. */
+function readSqlFile(path: string, cwd: string, home = true): string | null {
   try {
-    const full = resolve(cwd || ".", expandHomePath(path));
+    const full = resolve(cwd || ".", home ? expandHomePath(path) : path);
     const st = statSync(full);
     if (!st.isFile() || st.size > SQL_FILE_CAP) return null;
     return readFileSync(full, "utf8");
   } catch { return null; }
 }
 
-/** The SQL a sqlcmd-style client runs (-Q/-q text, -i files), or null when it
- *  reads standard input or a word the shell still expands. */
-function sqlcmdCall(client: string, words: { text: string; dynamic: boolean }[], cwd: string): ShellSqlCall {
-  const sql: SqlOperation[] = [];
-  const servers: string[] = [];
-  let sawSource = false;
-  const valueAt = (i: number, flag: string): { value: string; dynamic: boolean; next: number } | null => {
-    const w = words[i];
-    if (w.text.length > flag.length && !w.text.startsWith("--")) return { value: w.text.slice(flag.length), dynamic: w.dynamic, next: i };
-    if (w.text.startsWith("--") && w.text.includes("=")) return { value: w.text.slice(w.text.indexOf("=") + 1), dynamic: w.dynamic, next: i };
-    const v = words[i + 1];
-    return v ? { value: v.text, dynamic: v.dynamic, next: i + 1 } : null;
-  };
-  for (let i = 1; i < words.length; i++) {
-    const t = words[i].text;
-    const flag = /^(--query|--input-file|--server)(=|$)/.test(t) ? t.split("=")[0] : /^-[QqiS]/.test(t) ? t.slice(0, 2) : "";
-    if (!flag) continue;
-    const got = valueAt(i, flag);
-    if (!got) { sql.push("ambiguous"); continue; }
-    i = got.next;
-    if (flag === "-S" || flag === "--server") { servers.push(got.value); continue; }
-    sawSource = true;
-    if (got.dynamic) { sql.push("ambiguous"); continue; }
-    if (flag === "-Q" || flag === "-q" || flag === "--query") {
-      sql.push(/\$\(/.test(got.value) ? "ambiguous" : classifySqlOperation(got.value));
-      continue;
-    }
-    for (const file of got.value.split(",").map((f) => f.trim()).filter(Boolean)) {
-      const text = readSqlFile(file, cwd);
-      // A script file usually holds several batches split by GO: judge each one.
-      sql.push(text === null ? "ambiguous" : worstSqlOperation(text.split(/^\s*GO\s*(?:\d+\s*)?$/im).filter((b) => sqlWithoutComments(b).trim()).map((b) => (/\$\(/.test(b) ? "ambiguous" : classifySqlOperation(b)))));
-    }
-  }
-  // `sqlcmd -?` and `--version` only print help.
-  if (!sawSource && words.slice(1).some((w) => w.text === "-?" || w.text === "--version" || w.text === "--help")) return { client, operation: "read", servers };
-  return { client, operation: sawSource ? worstSqlOperation(sql) : "ambiguous", servers };
+/** What one batch of SQL does when a shell client runs it. A read is what the MCP
+ *  read path calls a plain read (one SELECT, plainDevRead) with none of
+ *  SQL_SHELL_NOT_READ. A sqlcmd variable `$(…)`, a sqlcmd command (a line that
+ *  starts with `:` or `!!`, or ED, EXIT, QUIT, RESET) and a NUL are not read. */
+function shellSqlOperation(sql: string): SqlOperation {
+  const operation = classifySqlOperation(sql);
+  if (operation === "mutation") return "mutation";
+  if (/\$\(|\0/.test(sql) || /^[ \t]*(?::|!!|(?:ED|EXIT|QUIT|RESET)\b)/im.test(sql)) return "ambiguous";
+  if (operation !== "read" || !plainDevRead(sql, true) || SQL_SHELL_NOT_READ.test(sqlWithoutComments(sql))) return "ambiguous";
+  return "read";
 }
 
-function bcpCall(words: { text: string; dynamic: boolean }[]): ShellSqlCall {
+/** A script file, batch by batch (split on GO). One file only: a comma list is not read. */
+function sqlFileOperation(file: string, cwd: string): SqlOperation {
+  if (!file || file.includes(",")) return "ambiguous";
+  const text = readSqlFile(file, cwd);
+  if (text === null) return "ambiguous";
+  return worstSqlOperation(text.split(SQL_GO_LINE).filter((b) => sqlWithoutComments(b).trim()).map(shellSqlOperation));
+}
+
+/** The flags a call may carry and still be read (Microsoft's sqlcmd reference):
+ *  "" takes no value, "v" a value, "n" a number, "sql" the SQL text or file,
+ *  "vars" `name=value` pairs, and a pattern is an optional value glued to the
+ *  letter. Any other flag (`-q`, `-c`, `-z`, `-Z`, `-a`, `-f`, `-L` …) is not read. */
+const SQLCMD_FLAGS: Record<string, string | RegExp> = {
+  S: "v", d: "v", U: "v", P: "v", s: "v", o: "v", H: "v",
+  l: "n", t: "n", h: "n", w: "n", V: "n", y: "n", Y: "n", m: "n",
+  E: "", C: "", W: "", b: "", e: "", I: "", R: "", u: "", x: "", G: "", A: "", j: "",
+  X: /^1?$/, k: /^[12]?$/, r: /^[01]?$/, p: /^1?$/, N: /^[smo]?$/,
+  Q: "sql", i: "sql", v: "vars",
+};
+/** The long forms coop read before this allowlist (go-sqlcmd's own help lists
+ *  them; Microsoft's reference page documents the letters only). */
+const SQLCMD_LONG_FLAGS: Record<string, string> = { "--server": "S", "--query": "Q", "--input-file": "i" };
+/** osql, isql and mssql-cli: the few flags they share with sqlcmd. */
+const OTHER_SQL_CLIENT_FLAGS: Record<string, string | RegExp> = { S: "v", d: "v", U: "v", P: "v", o: "v", E: "", b: "", Q: "sql", i: "sql" };
+
+/** A sqlcmd-style call: a read only when every flag is one coop reads, the SQL
+ *  comes from exactly one `-Q` text or one `-i` file, and that SQL is a read. */
+function sqlcmdCall(client: string, words: ShellWord[], cwd: string, env: NodeJS.ProcessEnv = process.env): ShellSqlCall {
   const servers: string[] = [];
-  for (let i = 1; i < words.length; i++) {
-    if (/^-S/.test(words[i].text)) servers.push(words[i].text.length > 2 ? words[i].text.slice(2) : words[i + 1]?.text || "");
+  const sources: SqlOperation[] = [];
+  const args = words.slice(1);
+  // `sqlcmd -?` and `--version` only print help.
+  if (args.length === 1 && !args[0].dynamic && SQL_HELP_ONLY.has(args[0].text.toLowerCase())) return { client, operation: "read", servers };
+  const flags = client === "sqlcmd" ? SQLCMD_FLAGS : OTHER_SQL_CLIENT_FLAGS;
+  let unread = false;
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    if (w.dynamic) { unread = true; continue; }
+    let letter = "", glued = "", hasGlued = false;
+    const long = client === "sqlcmd" ? /^(--[a-z-]+)(?:=([\s\S]*))?$/.exec(w.text) : null;
+    if (long && SQLCMD_LONG_FLAGS[long[1]]) { letter = SQLCMD_LONG_FLAGS[long[1]]; glued = long[2] ?? ""; hasGlued = long[2] !== undefined; }
+    else if (/^-[A-Za-z]/.test(w.text)) { letter = w.text[1]; glued = w.text.slice(2); hasGlued = glued !== ""; }
+    else { unread = true; continue; } // a word that is no flag: another file, a subcommand
+    const kind = Object.prototype.hasOwnProperty.call(flags, letter) ? flags[letter] : undefined;
+    if (kind === undefined) { unread = true; continue; }
+    if (kind === "") { if (hasGlued) unread = true; continue; }
+    if (kind instanceof RegExp) { if (!kind.test(glued)) unread = true; continue; }
+    let value = glued;
+    if (!hasGlued) {
+      const following = args[i + 1];
+      // A value that starts with `-` may be the next flag to one sqlcmd and this
+      // flag's value to another; only a number (`-h -1`) is read.
+      if (!following || following.dynamic || (following.text.startsWith("-") && !(kind === "n" && /^-\d+$/.test(following.text)))) { unread = true; continue; }
+      value = following.text; i++;
+    }
+    if (kind === "n") { if (!/^-?\d+$/.test(value)) unread = true; continue; }
+    if (kind === "v") { if (letter === "S") servers.push(value); continue; }
+    if (kind === "vars") {
+      const pairs = [value];
+      while (args[i + 1] && !args[i + 1].dynamic && /^[A-Za-z_]\w*=/.test(args[i + 1].text)) pairs.push(args[++i].text);
+      if (!pairs.every((pair) => /^[A-Za-z_]\w*=[^$]*$/.test(pair))) unread = true;
+      continue;
+    }
+    sources.push(letter === "Q" ? shellSqlOperation(value) : sqlFileOperation(value, cwd));
   }
-  const direction = (words[2]?.text || "").toLowerCase();
+  // sqlcmd's own environment: a startup script runs first, and a default server
+  // is the one a call with no -S reaches.
+  if (client === "sqlcmd" && env.SQLCMDINI) unread = true;
+  if (client === "sqlcmd" && !servers.length && env.SQLCMDSERVER) servers.push(env.SQLCMDSERVER);
+  if (sources.length !== 1) unread = true; // none: standard input; several: not read
+  return { client, operation: worstSqlOperation(unread ? [...sources, "ambiguous"] : sources), servers };
+}
+
+/** bcp flags a read (`out`, `queryout`, `format`) may carry: "v" takes a value. */
+const BCP_FLAGS: Record<string, string> = {
+  S: "v", d: "v", U: "v", P: "v", t: "v", r: "v", F: "v", L: "v", b: "v", m: "v", e: "v", f: "v", o: "v", a: "v", C: "v", l: "v", K: "v", V: "v",
+  c: "", n: "", N: "", w: "", T: "", k: "", q: "", R: "", u: "", G: "", x: "", E: "", D: "",
+};
+
+/** `bcp <table|query> <in|out|queryout|format> <file> [flags]`: `in` writes; the
+ *  rest read when every word is plain and every flag is one coop reads. */
+function bcpCall(words: ShellWord[]): ShellSqlCall {
+  const servers: string[] = [];
+  const args = words.slice(1);
+  if (args.length === 1 && !args[0].dynamic && (SQL_HELP_ONLY.has(args[0].text.toLowerCase()) || args[0].text === "-v")) return { client: "bcp", operation: "read", servers };
+  let unread = args.length < 3 || args.some((w) => w.dynamic) || args.slice(0, 3).some((w) => w.text.startsWith("-"));
+  for (let i = 3; i < args.length; i++) {
+    const t = args[i].text;
+    const kind = /^-[A-Za-z]/.test(t) && Object.prototype.hasOwnProperty.call(BCP_FLAGS, t[1]) ? BCP_FLAGS[t[1]] : undefined;
+    if (kind === undefined) { unread = true; continue; }
+    const glued = t.slice(2);
+    if (kind === "") { if (glued) unread = true; continue; }
+    let value = glued;
+    if (!glued) {
+      const following = args[i + 1];
+      if (!following || following.text.startsWith("-")) { unread = true; continue; }
+      value = following.text; i++;
+    }
+    if (t[1] === "S") servers.push(value);
+  }
+  const direction = (args[1]?.text || "").toLowerCase();
   let operation: SqlOperation = "ambiguous";
-  if (direction === "in") operation = "mutation";
-  else if (direction === "out" || direction === "format") operation = "read";
-  else if (direction === "queryout") operation = words[1]?.dynamic ? "ambiguous" : classifySqlOperation(words[1]?.text || "");
+  if (direction === "in" && !args[1].dynamic) operation = "mutation";
+  else if (!unread && (direction === "out" || direction === "format")) operation = "read";
+  else if (!unread && direction === "queryout") operation = shellSqlOperation(args[0].text);
   return { client: "bcp", operation, servers };
 }
 
-function sqlpackageCall(words: { text: string; dynamic: boolean }[]): ShellSqlCall {
-  const servers: string[] = [];
-  let action = "";
-  for (const { text } of words.slice(1)) {
-    const m = /^[/-]([A-Za-z]+):(.*)$/.exec(text);
-    if (!m) continue;
-    const key = m[1].toLowerCase();
-    if (key === "action" || key === "a") action = m[2].toLowerCase();
-    if (["targetservername", "tsn", "sourceservername", "ssn", "targetconnectionstring", "tcs", "sourceconnectionstring", "scs"].includes(key)) servers.push(m[2]);
-  }
-  const reads = new Set(["extract", "export", "script", "deployreport", "driftreport"]);
-  const operation: SqlOperation = action === "publish" || action === "import" ? "mutation" : reads.has(action) ? "read" : "ambiguous";
-  return { client: "sqlpackage", operation, servers };
+/** sqlpackage parameters a read action may carry (long and short names, lower case). */
+const SQLPACKAGE_PARAMS = new Set(("action a accesstoken at azurecloudconfig acc azurekeyvaultauthmethod akv clientid cid deployreportpath drp deployscriptpath dsp " +
+  "diagnostics d diagnosticsfile df diagnosticslevel dl diagnosticspackagefile dpf maxparallelism mp modelfilepath mfp outputpath op overwritefiles of profile pr properties p quiet q " +
+  "referencepaths rp secret secr sourceconnectionstring scs sourcedatabasename sdn sourceencryptconnection sec sourcefile sf sourcehostnameincertificate shnic sourcepassword sp " +
+  "sourceservername ssn sourcetimeout st sourcetrustservercertificate stsc sourceuser su targetconnectionstring tcs targetdatabasename tdn targetencryptconnection tec targetfile tf " +
+  "targethostnameincertificate thnic targetpassword tp targetservername tsn targettimeout tt targettrustservercertificate ttsc targetuser tu tenantid tid threadmaxstacksize tmss " +
+  "universalauthentication ua variables v").split(" "));
+const SQLPACKAGE_SERVER_PARAMS = new Set(["targetservername", "tsn", "sourceservername", "ssn", "targetconnectionstring", "tcs", "sourceconnectionstring", "scs"]);
+const SQLPACKAGE_READS = new Set(["extract", "export", "script", "deployreport", "driftreport"]);
+
+/** The servers and databases a connection string or a publish profile names. */
+function connectionTargets(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/(?:Data Source|Server|Address|Addr|Network Address|Initial Catalog|Database)\s*=\s*([^;"'<>\r\n]+)/gi)) out.push(m[1].trim());
+  for (const m of text.matchAll(/<(?:Target|Source)?(?:ServerName|DatabaseName|ConnectionString)>([^<]*)</gi)) out.push(m[1].trim());
+  return out.filter(Boolean);
 }
 
-/** Every SQL client call in a shell command (#review Dec 11: `sqlcmd -Q "DELETE …"`
- *  skipped the production and delete gates that the MCP path has). A client
- *  that is not at the command position (`docker exec db sqlcmd …`, `xargs
- *  sqlcmd`) and PowerShell's Invoke-Sqlcmd (from pwsh or powershell) are counted
- *  with SQL coop cannot read. */
-export function shellSqlCalls(cmd: string, cwd = ""): ShellSqlCall[] {
-  const calls: ShellSqlCall[] = [];
-  for (const { segment } of splitShellSegments(cmd || "")) {
-    const word = resolveCommandWord(segment);
-    if (!word) continue;
-    const words = sqlShellWords(segment.slice(word.charOffset));
-    const name = word.name.replace(/\.exe$/, "");
-    if (SQL_CLIENTS.has(name)) {
-      if (name === "bcp") calls.push(bcpCall(words));
-      else if (name === "sqlpackage") calls.push(sqlpackageCall(words));
-      else calls.push(sqlcmdCall(name, words, cwd));
-      continue;
+/** `sqlpackage /Action:<x> …`: Publish and Import write; Extract, Export, Script,
+ *  DeployReport and DriftReport read when every parameter is one coop knows. A
+ *  publish profile (`/Profile:`, `/pr:`) and a response file (`@file`) are read,
+ *  up to the same size cap, for the action and the servers they name. */
+function sqlpackageCall(words: ShellWord[], cwd: string): ShellSqlCall {
+  const servers: string[] = [];
+  const actions: string[] = [];
+  const texts: string[] = [];
+  const args = words.slice(1);
+  if (args.length === 1 && !args[0].dynamic && /^(?:[/-]\?|[/-]help|--help|[/-]version|--version)$/i.test(args[0].text)) return { client: "sqlpackage", operation: "read", servers };
+  let unread = !args.length || args.some((w) => w.dynamic);
+  const take = (text: string, nested: boolean): void => {
+    if (text.startsWith("@")) {
+      const body = nested ? null : readSqlFile(text.slice(1), cwd, false);
+      if (body === null) { unread = true; return; }
+      texts.push(body);
+      for (const tok of tokenizeArgs(body)) take(tok, true);
+      return;
     }
-    // A client another program runs for it (a container, a remote shell, a
-    // nested shell): coop cannot judge its SQL. Prose (`grep sqlcmd README`) is not.
-    if (!SQL_RUNNERS.has(name)) continue;
-    if ((name === "pwsh" || name === "powershell") && /\binvoke-sqlcmd\b/i.test(segment)) { calls.push({ client: "Invoke-Sqlcmd", operation: "ambiguous", servers: [] }); continue; }
-    const nested = words.slice(1).map((w) => SQL_CLIENT_WORD.exec(w.text)).find(Boolean);
-    if (nested) calls.push({ client: nested[2].toLowerCase(), operation: "ambiguous", servers: [] });
+    const m = /^[/-]([A-Za-z]+)(?::([\s\S]*))?$/.exec(text);
+    if (!m || !SQLPACKAGE_PARAMS.has(m[1].toLowerCase())) { unread = true; return; }
+    const key = m[1].toLowerCase();
+    const value = m[2] ?? "";
+    if (key === "action" || key === "a") actions.push(value.toLowerCase());
+    if (SQLPACKAGE_SERVER_PARAMS.has(key)) servers.push(value, ...connectionTargets(value));
+    if (key === "profile" || key === "pr") {
+      const body = readSqlFile(value, cwd, false);
+      if (body === null) unread = true;
+      else { texts.push(body); servers.push(...connectionTargets(body)); }
+    }
+  };
+  for (const w of args) take(w.text, false);
+  const writes = actions.some((a) => a === "publish" || a === "import");
+  const operation: SqlOperation = writes ? "mutation" : !unread && actions.length === 1 && SQLPACKAGE_READS.has(actions[0]) ? "read" : "ambiguous";
+  return { client: "sqlpackage", operation, servers, words: texts };
+}
+
+/** Does this word name a SQL client, as it stands, with its quotes and escapes
+ *  dropped, or in the command line it may itself be (namedInShellText)? */
+const namesSqlClient = (word: ShellWord) => namedInShellText(SQL_CLIENT_WORD, word.text, true) !== null;
+
+/** Does this simple command only read, with nothing that could run its text?
+ *  A read-only program (READ_ONLY_PROGRAMS), a git verb that keeps the work tree
+ *  with no option before it, a name lookup or a plain text filter, with no
+ *  `NAME=value` before it and no redirect but input, `/dev/null` or `2>&1`
+ *  (`toFile` lets a redirect to a file through: text written there is not run). */
+function simpleCommandOnlyReads(c: SimpleShellCommand, toFile = false): boolean {
+  const head = c.words[0];
+  if (!head || head.dynamic || c.assigns.length) return false;
+  if (!toFile && c.redirects.some((r) => !(r.op === "<" || (r.target.text === "/dev/null" && !r.target.dynamic) || (/^[<>]&$/.test(r.op) && /^(\d+|-)$/.test(r.target.text))))) return false;
+  const name = programName(head.text);
+  const args = c.words.slice(1).map((w) => w.text);
+  if (name === "git") return GIT_KEEPS_WORKTREE.has(args[0] || "");
+  if (name === "command") return args[0] === "-v" || args[0] === "-V";
+  if (name === "rg") return !args.some((a) => /^--(?:pre|hostname-bin)(?:=|$)/.test(a)); // rg runs these
+  if (name === "man") return !args.some((a) => a.startsWith("-")); // -P and -H run a program
+  if (name === "sort") return !args.some((a) => /^-[A-Za-z]*o|^--output|^--compress-program/.test(a));
+  if (name === "uniq") return args.every((a) => a.startsWith("-")); // a second file name is written
+  return READ_ONLY_PROGRAMS.has(name) || SQL_PROSE_PROGRAMS.has(name);
+}
+
+/** Is a client's name here only prose? It is a plain argument (not the command
+ *  word, not an option or its glued value, not a redirect target or a variable)
+ *  of a command that only reads, in a pipeline where every command only reads
+ *  (`grep -rn sqlcmd docs | sort`, `man sqlcmd`, `which bcp`). */
+function shellNameIsProse(c: SimpleShellCommand, pipeline: SimpleShellCommand[], names: (word: ShellWord) => boolean = namesSqlClient, toFile = false): boolean {
+  if (!pipeline.every((part) => simpleCommandOnlyReads(part, toFile))) return false;
+  if (c.assigns.some(names) || c.redirects.some((r) => names(r.target))) return false;
+  return c.words.every((w, i) => !names(w) || (i > 0 && !/^[-+]/.test(w.text)));
+}
+
+/** The commands a `|` joins to the one at `at`, itself included; with `onward`
+ *  only the one at `at` and those its output goes on to. */
+function pipelineAt(commands: SimpleShellCommand[], at: number, onward = false): SimpleShellCommand[] {
+  let from = at, to = at;
+  while (!onward && from > 0 && commands[from].piped) from--;
+  while (to + 1 < commands.length && commands[to + 1].piped) to++;
+  return commands.slice(from, to + 1);
+}
+
+/** How a line the strict reader read holds a name: "prose" when at least one
+ *  command names it and every command that does only reads and holds it as a
+ *  plain argument; "runs" when one that names it could run it; "none" when no
+ *  word of any command names it (the name sits where the reader holds no word:
+ *  a comment, or a spelling only the flat text shows). */
+function shellNameUse(commands: SimpleShellCommand[], names: (word: ShellWord) => boolean): "none" | "prose" | "runs" {
+  let named = false;
+  for (const [i, c] of commands.entries()) {
+    if (!strictWords({ commands: [c] }).some(names)) continue;
+    named = true;
+    if (!shellNameIsProse(c, pipelineAt(commands, i), names)) return "runs";
   }
-  return calls;
+  return named ? "prose" : "none";
+}
+
+/** Every SQL client call in a shell command (Dec 11 review: `sqlcmd -Q "DELETE …"`
+ *  skipped the production and delete gates that the MCP path has). An allowlist:
+ *  a call is a "read" only when the whole command is ONE simple command whose
+ *  command word is a known client (no pipe, `;`, `&&`, redirect, variable before
+ *  it, or word the shell still expands), every flag is one coop reads, and the SQL
+ *  is a read. Any other line that names a client (in a pipeline, a substitution,
+ *  a nested shell's string, after `sudo` or `xargs`, PowerShell's Invoke-Sqlcmd)
+ *  is one call with SQL coop cannot read, and the name is looked for in every
+ *  reading of the line (namedInShellText: `bash -c 's\qlcmd …'`, `cmd /c s^qlcmd`).
+ *  A client's name as a plain argument of a read-only command (`grep -rn sqlcmd
+ *  docs`, `man sqlcmd`) is no call at all; a name no command holds that way asks. */
+export function shellSqlCalls(cmd: string, cwd = "", powershell = false): ShellSqlCall[] {
+  const line = (cmd || "").trim();
+  const flat = shellTextUnquoted(line);
+  const read = readShellStrictly(line, powershell);
+  const words = read ? strictWordsDeep(read) : [];
+  const named = namedInShellText(SQL_CLIENT_WORD, line) || (read ? strictWords(read) : []).map((w) => namedInShellText(SQL_CLIENT_WORD, w.text, true)).find(Boolean);
+  if (!named) return [];
+  const client = named[4] ? "Invoke-Sqlcmd" : named[1].toLowerCase();
+  const unread: ShellSqlCall = { client, operation: "ambiguous", servers: [], words };
+  if (!read) return [unread];
+  const only = read.commands.length === 1 && read.separators === 0 ? read.commands[0] : null;
+  const head = only?.words[0];
+  if (only && head && !head.dynamic && SQL_CLIENTS.has(cliName(head.text))) {
+    const name = cliName(head.text);
+    // A sqlcmd variable anywhere on the line, as written or as bash decodes it (`$'\x53QLCMDINI'`).
+    if (only.assigns.length || only.redirects.length || SQLCMD_VARIABLE.test(flat) || words.some((w) => SQLCMD_VARIABLE.test(w))) return [{ ...unread, client: name }];
+    const call = name === "bcp" ? bcpCall(only.words) : name === "sqlpackage" ? sqlpackageCall(only.words, cwd) : sqlcmdCall(name, only.words, cwd);
+    return [{ ...call, words: [...words, ...(call.words || [])] }];
+  }
+  // No call only when a command really holds the name as prose. A name no word
+  // holds (a comment, a spelling the reader did not turn into a word) is not prose.
+  return shellNameUse(read.commands, namesSqlClient) === "prose" ? [] : [unread];
+}
+
+/** What the sql-shell rule asks about, or null when the command runs no SQL
+ *  client call that needs a person: the label, the servers named, and whether
+ *  the call names production (the word, or a name the project file labels prod)
+ *  in the command as written, with its quotes resolved, or in a file it reads. */
+function sqlClientRisk(command: string, cwd: string, productionNames: string[], powershell = false): { label: string; servers: string[]; production: boolean } | null {
+  const calls = shellSqlCalls(command, cwd, powershell).filter((c) => c.operation !== "read");
+  if (!calls.length) return null;
+  const label = `${calls[0].client} ${calls.some((c) => c.operation === "mutation") ? "write" : "(SQL coop cannot read)"}`;
+  const servers = calls.flatMap((c) => c.servers);
+  const seen = [command, shellTextUnquoted(command), shellTextUnquoted(ansiCDecodedAnywhere(command)), ...servers, ...calls.flatMap((c) => c.words || [])];
+  const production = seen.some((text) => PRODUCTION_WORD.test(text)) || namesContractProduction([...commandValues(command), ...seen], productionNames);
+  return { label, servers, production };
 }
 
 /** coop-sql-source-control from the shell (SQ12). `sqlsc commit` and `sqlsc
@@ -4012,8 +4492,9 @@ export function writesProdUnlock(p: string, cwd: string): boolean {
  *  rewrote one could relabel production as dev and skip the production gate. */
 function isManagedMcpConfigPath(p: string, agentDir: string, platform: string = process.platform): boolean {
   const norm = (s: string) => { const r = resolve(s); return platform === "win32" ? r.toLowerCase() : r; };
-  if (norm(p) === norm(join(agentDir, "mcp-adapter.json"))) return true;
-  return /\.json$/i.test(p) && norm(dirname(p)) === norm(join(agentDir, "mcp"));
+  // The agent dir as named and with its links followed: a linked agent dir is the same folder.
+  return [...new Set([agentDir, nearestRealPath(agentDir)])].some((dir) =>
+    norm(p) === norm(join(dir, "mcp-adapter.json")) || (/\.json$/i.test(p) && norm(dirname(p)) === norm(join(dir, "mcp"))));
 }
 
 /** True when a write to `p` would land on a managed MCP config: by its path, any
@@ -4036,17 +4517,462 @@ export function writesManagedMcpConfig(p: string, cwd: string, agentDir: string 
   return false;
 }
 
-/** A shell command that names a managed MCP config, by file name or by a path
- *  (or link) that resolves to one. Reading it is fine with the read tool; from
- *  the shell the command could just as well rewrite it, so it asks. */
-export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: string = coopAgentDir()): boolean {
-  if (/mcp-adapter\.json/i.test(cmd) || /(^|[\/\\])mcp[\/\\][0-9a-f]{12}\.json/i.test(cmd)) return true;
-  for (let t of tokenizeArgs(cmd)) {
-    t = t.replace(/^\d*[<>&]+/, "");
-    if (!t || !(/[\/\\]/.test(t) || /\.json$/i.test(t))) continue;
-    if (writesManagedMcpConfig(t, cwd, agentDir)) return true;
+/** What names the managed MCP config in any shell text: the shared file, a launch
+ *  copy (`<12 hex>.json`), the variables that say where the agent dir and the
+ *  launch copy are, a COOP_DIR-based agent path, and the generator itself. */
+const MANAGED_MCP_NAMED = /mcp-adapter\.json|(?<![0-9A-Za-z_-])[0-9a-f]{12}\.json|COOP_MCP_CONFIG|PI_CODING_AGENT_DIR|COOP_AGENT_DIR|COOP_DIR[^\s;|&]*agent|mcp_config\.py/i;
+/** coop's launcher wherever a shell text can hold it: the bare name or a path to
+ *  it, with or without its Windows suffix. Not a folder on the way somewhere
+ *  (`coop/src`), another file (`coop.md`) or a longer name (`.coop`, `coop-agent`). */
+const COOP_PROGRAM = /(?<![A-Za-z0-9_.-])coop(?:\.(?:cmd|ps1|exe|bat))?(?![A-Za-z0-9_.:\\/-])/i;
+/** What writes the config when run directly, past the launcher that keeps a
+ *  session from rewriting it: the two scripts behind `coop sync` and `coop
+ *  onboard`, coop's own scripts that run the first of them (`scripts/update.ps1`,
+ *  `scripts/install.ps1`, `scripts/doctor.ps1`), and the two functions that do
+ *  the writing. */
+const MCP_CONFIG_SCRIPT = /(?<![A-Za-z0-9_-])(?:sync\.ps1|onboard\.py|scripts[\\/]+(?:update|install|doctor)\.ps1|Update-CoopManagedMcpConfig|refresh_mcp)(?![A-Za-z0-9_-])/i;
+/** coop subcommands that are no launch and leave the config as it is (the
+ *  dispatch table at the end of bin/coop.ps1). Every other first word, and no
+ *  word at all, starts Pi, and a launch writes the config again from
+ *  `.coop/project.yml`, which a session can edit; so do `sync`, `onboard`,
+ *  `desktop` and `launch-spec` as far as this check goes. */
+const COOP_KEEPS_MCP_CONFIG = new Set(["--no-launch", "doctor", "update", "install", "web", "profile", "teamai", "context-budget", "unlock-prod", "init", "project", "folders", "startup", "cleanup", "settings", "new-skill", "new-prompt", "release", "data-doc", "catalog", "schema", "support", "feedback", "fabric", "fab", "add", "remove", "uninstall", "list", "config", "pi", "version", "--version", "-V", "help", "--help", "-h"]);
+
+/** Is this simple command coop itself with a subcommand that leaves the config
+ *  as it is? `coop dev <x>` is `<x>`, as bin/coop.ps1 unwraps it (`coop dev` alone
+ *  prints the maintainer commands). A subcommand the shell still expands is not
+ *  read, and neither is a call with a `NAME=value` before it (PATH, COOP_DIR …
+ *  change which coop runs, or where). */
+function coopCallKeepsMcpConfig(c: SimpleShellCommand): boolean {
+  const head = c.words[0];
+  if (!head || head.dynamic || c.assigns.length || cliName(head.text) !== "coop") return false;
+  let args = c.words.slice(1);
+  if (args[0] && !args[0].dynamic && args[0].text === "dev") {
+    if (!args[1] || (!args[1].dynamic && ["help", "--help", "-h"].includes(args[1].text))) return true;
+    args = args.slice(1);
+  }
+  return !!args[0] && !args[0].dynamic && COOP_KEEPS_MCP_CONFIG.has(args[0].text);
+}
+
+/** Does a shell line run something that writes the managed MCP config again:
+ *  coop in any way but a subcommand that keeps it, or one of the two scripts
+ *  behind `coop sync` and `coop onboard`? The same reading as the SQL client
+ *  rule: the name is looked for in every reading of the line (namedInShellText),
+ *  wherever it sits (after `if` or `time`, behind a redirect, in `$(…)`, in the
+ *  string `bash -c`, `eval` or `ssh` runs). A line that holds it runs unasked only
+ *  when the strict reader reads the line in full and every command that names it
+ *  is one of these: a command that only reads, holds the name as a plain
+ *  argument and pipes into nothing that could run it (`cat scripts/onboard.py`,
+ *  `grep -rn "coop sync" docs`, `ps aux | grep coop`), for the word coop also one
+ *  that only writes text to a file (`echo "coop notes" >> notes.md`); a `gh pr`
+ *  or `gh issue` command
+ *  (its title and body go to GitHub); a `cd`; or, for coop, the launcher itself
+ *  at the command position with a subcommand that keeps the config (`coop
+ *  doctor`, `coop dev version`), also inside a word that is a command line
+ *  itself. The text of a here-document that cat, tee or git take is not read
+ *  when nothing on the line can run it. */
+function runsMcpConfigWriter(cmd: string, powershell: boolean): boolean {
+  const line = (/\$\(|`/.test(cmd) ? cmd : blankDataHereDocs(cmd)).trim();
+  const read = readShellStrictly(line, powershell);
+  for (const name of [COOP_PROGRAM, MCP_CONFIG_SCRIPT]) {
+    const names = (word: ShellWord) => namedInShellText(name, word.text, true) !== null;
+    if (!namedInShellText(name, line) && !(read && strictWords(read).some(names))) continue;
+    // Does this line run it? A line that is not read in full, or where no word holds the name, does.
+    const runs = (commands: SimpleShellCommand[] | null, depth: number): boolean => {
+      if (!commands) return true;
+      let held = false;
+      for (const [i, c] of commands.entries()) {
+        const holding = strictWords({ commands: [c] }).filter(names);
+        if (!holding.length) continue;
+        held = true;
+        // What feeds a reading command cannot run that command's own arguments
+        // (`ps aux | grep coop`); what its output goes on to could (`echo coop | sh`).
+        if (shellNameIsProse(c, pipelineAt(commands, i, true), names, name === COOP_PROGRAM)) continue;
+        const head = c.words[0];
+        const program = head && !head.dynamic && !c.assigns.length ? programName(head.text) : "";
+        if (program === "gh" && /^(?:pr|issue)$/.test(c.words.slice(1).find((w) => !w.text.startsWith("-"))?.text || "")) continue;
+        if (name !== COOP_PROGRAM) return true;
+        if (program === "cd" || program === "pushd" || program === "popd") continue;
+        for (const word of holding) {
+          // The launcher itself: fine as the command word with a subcommand that keeps the config.
+          if (!word.dynamic && cliName(word.text) === "coop") { if (word === head && coopCallKeepsMcpConfig(c)) continue; return true; }
+          // Any other word that holds the name may be a command line: read it the same way.
+          const inner = depth < 3 ? readShellStrictly(word.text) : null;
+          if (!inner || (strictWords(inner).length === 1 && strictWords(inner)[0].text === word.text) || runs(inner.commands, depth + 1)) return true;
+        }
+      }
+      return !held;
+    };
+    if (runs(read ? read.commands : null, 0)) return true;
   }
   return false;
+}
+
+/** Stand-ins for the characters of a shell word that the shell takes as they
+ *  stand (see shellWordLiterals). */
+const SHELL_LITERAL_CHARS = "*?[]{},.";
+const withoutShellLiterals = (text: string) => text.replace(/[\uE000-\uE007]/g, (c) => SHELL_LITERAL_CHARS[c.charCodeAt(0) - 0xe000]);
+/** The same for the `.` alone: a quoted or escaped `.` is marked only so that
+ *  the brace reader does not take it for half of a `..` range (`{a'.'.b}` is
+ *  no range to bash), and is a plain `.` everywhere else. */
+const withoutLiteralDots = (text: string) => text.replace(/\uE007/g, ".");
+
+/** One shell word (as shellWords splits it) with its quotes removed, where each
+ *  `*`, `?`, `[`, `]`, `{`, `}`, `,` and `.` the shell would not expand is swapped for
+ *  a stand-in: one inside '…', "…" or $'…', and with `escapes` (bash) one after a
+ *  backslash, which is dropped. Without `escapes` a backslash is a plain
+ *  character, as in a Windows path. A `${NAME}` is kept as written, and the `$`
+ *  of a `$"…"` is dropped, as bash drops it. So only a
+ *  character the shell expands still reads as a glob or a brace
+ *  (firstShellExpansion); withoutShellLiterals gives the plain text back.
+ *  `quotedGlobs` (PowerShell) leaves a quoted `*`, `?`, `[` and `]` as they are:
+ *  there the command expands a wildcard itself, quoted or not. */
+function shellWordLiterals(raw: string, escapes: boolean, quotedGlobs = false): string {
+  let out = "", quote = "";
+  const shellLiteral = (ch: string) => (quotedGlobs && "*?[]".includes(ch) ? ch : SHELL_LITERAL_CHARS.includes(ch) ? String.fromCharCode(0xe000 + SHELL_LITERAL_CHARS.indexOf(ch)) : ch);
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "$" && raw[i + 1] === "{" && quote !== "'") {
+      const end = raw.indexOf("}", i);
+      if (end > 0) { out += raw.slice(i, end + 1); i = end; continue; }
+    }
+    if (!quote) {
+      if (ch === "$" && raw[i + 1] === "'") {
+        const body = decodeAnsiC(raw, i + 2);
+        if (body) { out += [...body.text].map(shellLiteral).join(""); i = body.end; continue; }
+        quote = "'"; i++; continue;
+      }
+      // `$"…"` is bash's translated string: the text of "…", with the `$` dropped.
+      if (ch === "$" && raw[i + 1] === '"') continue;
+      if (ch === "'" || ch === '"') { quote = ch; continue; }
+      if (ch === "\\" && escapes && i + 1 < raw.length) { out += shellLiteral(raw[++i]); continue; }
+      out += ch;
+      continue;
+    }
+    if (ch === quote) { quote = ""; continue; }
+    if (ch === "\\" && escapes && quote === '"' && /["\\$`]/.test(raw[i + 1] || "")) { out += shellLiteral(raw[++i]); continue; }
+    out += shellLiteral(ch);
+  }
+  return out;
+}
+
+/** Where the brace expansion that the `{` at `at` opens ends, as bash reads
+ *  one, or -1 when it opens none: at the first `}` of its own level that has a
+ *  `,` or a `..` of that level before it (a `..` right before a `}` does not
+ *  count: `{..}`). A `}` with no `,` before it closes
+ *  nothing (`{a}b,c}` is `a}b` and `c`), and a `{` that only holds other braces
+ *  expands to nothing itself (`{{.Names}}`, `{a:{b:1}}`). */
+function braceClose(word: string, at: number): number {
+  let level = 0, splits = false;
+  for (let i = at + 1; i < word.length; i++) {
+    const ch = word[i];
+    if (ch === "{") level++;
+    else if (ch === "}") { if (level) level--; else if (splits) return i; }
+    else if (!level && (ch === "," || (ch === "." && word[i + 1] === "." && word[i + 2] !== "}"))) splits = true;
+  }
+  return -1;
+}
+
+/** Where the first character the shell expands sits in a word read by
+ *  shellWordLiterals, or -1: `*`, `?`, a `[…]` set, or a brace expansion
+ *  (`{a,b}`, `{1..3}`). A lone `{`, `{}`, `{a}`, `{{a}}` and `HEAD@{1}` expand to nothing. */
+function firstShellExpansion(word: string): number {
+  for (let i = 0; i < word.length; i++) {
+    const ch = word[i];
+    if (ch === "*" || ch === "?") return i;
+    if (ch === "[" && word.indexOf("]", i + 2) > 0) return i;
+    if (ch === "{" && braceClose(word, i) >= 0) return i;
+  }
+  return -1;
+}
+
+/** The spellings a word's brace expansions stand for, read the way bash
+ *  expands them: the first `{` that opens one (braceClose), each alternative
+ *  between the `,` of its own level read in turn, then the rest of the word. So
+ *  `a.{b,c}` is `a.b` and `a.c`, a brace in a brace is read (`{a,{b,c}}`), and
+ *  one that opens nothing stays as written (`{a,{b}}` is `a` and `{b}`). A
+ *  brace with no `,` is a range and becomes `*`. Null when the word stands for
+ *  more spellings than the budget holds, or starts with a `{}` that could open
+ *  a brace: the caller then takes it that any name could match. */
+function braceAlternatives(pattern: string, budget = { left: 4096 }): string[] | null {
+  let open = pattern.indexOf("{"), close = -1;
+  while (open >= 0 && (close = braceClose(pattern, open)) < 0) open = pattern.indexOf("{", open + 1);
+  if (open < 0) return [pattern];
+  // Bash leaves a `{}` at the start alone and expands a `{''}`; with the quotes
+  // gone the two read the same here, so neither is read.
+  if ((!open && pattern[1] === "}") || --budget.left < 0) return null;
+  const inside = pattern.slice(open + 1, close);
+  let alternatives = ["*"];
+  if (inside.includes(",")) {
+    alternatives = [];
+    for (let i = 0, from = 0, level = 0; i <= inside.length; i++) {
+      const ch = inside[i];
+      if (ch === "{") level++;
+      else if (ch === "}" && level) level--;
+      else if (i === inside.length || (ch === "," && !level)) {
+        const read = braceAlternatives(inside.slice(from, i), budget);
+        if (!read) return null;
+        alternatives.push(...read);
+        from = i + 1;
+      }
+    }
+  }
+  const rest = braceAlternatives(pattern.slice(close + 1), budget);
+  if (!rest || (budget.left -= alternatives.length * rest.length) < 0) return null;
+  return alternatives.flatMap((alternative) => rest.map((after) => pattern.slice(0, open) + alternative + after));
+}
+
+/** Does a word (read by shellWordLiterals) hold a `{` that is never closed, with
+ *  a `,` or a `..` after it? Bash takes such a word as it stands; this check
+ *  does not rely on having cut the word where bash does, and counts it as a
+ *  brace it cannot read. A lone `{`, `{}` and `HEAD@{1}` are not one. */
+function unclosedBrace(word: string): boolean {
+  const open: number[] = [];
+  for (let i = 0; i < word.length; i++) {
+    if (word[i] === "{") open.push(i);
+    else if (word[i] === "}") open.pop();
+  }
+  return open.some((at) => /,|\.\./.test(word.slice(at)));
+}
+
+/** Could one part of a glob (the text between two path separators, read by
+ *  shellWordLiterals) match this file or folder name? In bash `*` and `?` skip a
+ *  dot name unless the pattern starts with a dot; with `dots` (PowerShell) they
+ *  match one. */
+type GlobRules = { ignoreCase: boolean; dots: boolean };
+function globPartCouldMatch(part: string, name: string, rules: GlobRules): boolean {
+  const patterns = braceAlternatives(part);
+  if (!patterns) return true;
+  return patterns.some((pattern) => {
+    if (!rules.dots && name.startsWith(".") && !pattern.startsWith(".")) return false;
+    let rx = "";
+    for (let i = 0; i < pattern.length; i++) {
+      const ch = pattern[i];
+      const close = ch === "[" ? pattern.indexOf("]", i + 2) : -1;
+      if (ch === "*") rx += ".*";
+      else if (ch === "?") rx += ".";
+      else if (close > 0) { rx += `[${withoutShellLiterals(pattern.slice(i + 1, close)).replace(/^!/, "^").replace(/[\\\]]/g, "\\$&")}]`; i = close; }
+      else rx += withoutShellLiterals(ch).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+    try { return new RegExp(`^${rx}$`, rules.ignoreCase ? "i" : "").test(name); } catch { return true; }
+  });
+}
+
+/** Can a glob, as its parts below one folder, expand to the path `target` (the
+ *  folder names from that same folder down), or with `below` to anything under
+ *  it? A glob stands for paths of exactly as many parts as it has, so `/*`
+ *  reaches nothing four folders down; a `**` part stands for no folder or any
+ *  number of them, dot names left out unless `rules.dots`. */
+function globCouldReach(parts: string[], target: string[], below: boolean, rules: GlobRules): boolean {
+  const from = (p: number, t: number): boolean => {
+    if (t === target.length) return below || p === parts.length;
+    if (p === parts.length) return false;
+    if (parts[p].includes("**")) {
+      for (let skip = t; skip <= target.length; skip++) {
+        if (from(p + 1, skip)) return true;
+        if (skip < target.length && target[skip].startsWith(".") && !rules.dots) break;
+      }
+      return false;
+    }
+    return globPartCouldMatch(parts[p], target[t], rules) && from(p + 1, t + 1);
+  };
+  return from(0, 0);
+}
+
+/** A shell command that can reach a managed MCP config. Fail closed: it names
+ *  the file, a launch copy, the agent dir's variables or the generator in any
+ *  spelling (quotes and backslash escapes dropped first); it runs coop in a way
+ *  that writes the config again, or one of the scripts that do (runsMcpConfigWriter);
+ *  a word resolves to the file, the agent's `mcp` folder or anything in it (after
+ *  a literal `cd`, along links, or as a glob or brace the shell expands and that
+ *  can reach them); or a command that does more than read names the agent folder
+ *  itself. A word that may be a command line itself (the string `bash -c` runs,
+ *  a `$(…)`) is read the same way, two levels down. Reading the config is fine
+ *  with the read tool; from the shell the command could just as well rewrite it,
+ *  so it asks. */
+export function touchesManagedMcpConfig(cmd: string, cwd: string, agentDir: string = coopAgentDir(), powershell = false): boolean {
+  const unquoted = (cmd || "").replace(/\\\r?\n/g, "").replace(/['"`^]/g, "");
+  const texts = [cmd || "", unquoted, unquoted.replace(/\\/g, "")];
+  if (texts.some((text) => MANAGED_MCP_NAMED.test(text))) return true;
+  if (runsMcpConfigWriter(cmd || "", powershell)) return true;
+  const win = process.platform === "win32";
+  const key = (p: string) => { const k = p.replace(/\\/g, "/").replace(/\/+$/, ""); return win ? k.toLowerCase() : k; };
+  const agents = [...new Set([key(resolve(agentDir)), key(nearestRealPath(agentDir))])];
+  // The agent's `mcp` folder spelled out anywhere in the text, a home spelling
+  // expanded: inside a program's own string too (`python3 -c "open('…/mcp/x.json', 'w')"`).
+  const spelled = texts.map((text) => key(text.replace(/(?<![\w\\/.~-])~(?=[\\/])|\$\{(?:HOME|USERPROFILE)\}|\$env:(?:HOME|USERPROFILE)\b|%(?:HOME|USERPROFILE)%|\$(?:HOME|USERPROFILE)\b/gi, coopHomeDir())));
+  // … or by its path below the home folder alone, for a program that puts the
+  // two together itself (`process.env.HOME + '/.coop/agent/mcp/x.json'`).
+  const homeKey = key(nearestRealPath(coopHomeDir()));
+  const tails = agents.flatMap((a) => [a, ...(a.startsWith(`${homeKey}/`) ? [a.slice(homeKey.length)] : [])]);
+  // At every place the text spells it: a folder beside it named first (`mcp-servers`) hides nothing.
+  const spellsMcp = (text: string, a: string) => {
+    for (let at = text.indexOf(`${a}/mcp`); at >= 0; at = text.indexOf(`${a}/mcp`, at + 1)) {
+      if (!/[A-Za-z0-9_.-]/.test(text.charAt(at + a.length + 4))) return true;
+    }
+    return false;
+  };
+  if (tails.some((a) => spelled.some((text) => spellsMcp(text, a)))) return true;
+  const inMcp = (k: string) => agents.some((a) => k === `${a}/mcp` || k.startsWith(`${a}/mcp/`) || k === `${a}/mcp-adapter.json`);
+  // The agent folder, or a folder above it inside the profile folder (~/.coop)
+  // or, with isolation off, inside the folder that holds the personal Pi's
+  // agent folder (~/.pi): moved away, another one can take its place.
+  const personal = personalPiAgentDir();
+  const holders = [nearestRealPath(coopProfileDir()), dirname(resolve(personal)), dirname(nearestRealPath(personal))].map(key);
+  const holdsMcp = (k: string) => agents.some((a) => k === a || (a.startsWith(`${k}/`) && holders.some((h) => k === h || k.startsWith(`${h}/`))));
+  const home = coopHomeDir();
+  // `~name` is a home folder bash looks up: taken for this one, the safe side.
+  const expand = (t: string) => t.replace(/^~[A-Za-z0-9._-]*(?=$|[\\/])/, home).replace(/\$\{(?:HOME|USERPROFILE)\}|\$env:(?:HOME|USERPROFILE)\b|%(?:HOME|USERPROFILE)%|\$(?:HOME|USERPROFILE)\b/gi, home);
+  // Could a glob below the folder `head` expand to the config, or (for a command
+  // that does more than read) to the agent folder or a folder above it inside the
+  // profile folder? The same paths a plain word is checked against, below.
+  const globRules: GlobRules = { ignoreCase: win, dots: powershell };
+  const globReaches = (head: string, parts: string[], alsoFolders: boolean): boolean => {
+    // No part left: a `..` took the path back to `head` itself (`agent/ex*/..`).
+    if (inMcp(head) || (alsoFolders && !parts.length && holdsMcp(head))) return true;
+    for (const a of agents) {
+      if (head !== a && !a.startsWith(`${head}/`)) continue;
+      const down = head === a ? [] : a.slice(head.length + 1).split("/");
+      if (globCouldReach(parts, [...down, "mcp"], true, globRules) || globCouldReach(parts, [...down, "mcp-adapter.json"], false, globRules)) return true;
+      if (!alsoFolders) continue;
+      for (let n = 1; n <= down.length; n++) {
+        if (holdsMcp(`${head}/${down.slice(0, n).join("/")}`) && globCouldReach(parts, down.slice(0, n), false, globRules)) return true;
+      }
+    }
+    return false;
+  };
+  // A word whose braces are not read (more spellings than braceAlternatives
+  // takes, a `{}` at the start that could open one, or one left open): could it
+  // still expand to the config from the folder its path names before the first
+  // brace or glob? It could when that folder lies in the agent's `mcp` folder, when the
+  // rest climbs back up with a `..` (written out, or put together from the
+  // dots of two alternatives: `{.,x}.`) or starts over at the home folder with
+  // a `~`, or when the word has enough parts to get from that folder down to
+  // the config (no expansion goes deeper than the word has parts; a `**` goes
+  // any depth), or with `alsoFolders` down to the agent folder or one above it.
+  // With no folder spelled before the brace, the brace itself can be the start
+  // of the path, or hold the option's letter or the `name=` the path follows:
+  // then a separator or a `~` anywhere after it counts, from any folder, unless
+  // the whole command only reads. `spelledOnly` (a brace left open, which bash takes as
+  // it stands): only a folder the word spells out counts, so program text cut
+  // at a blank (`print({1,`) is not held against the folder it is typed in.
+  const plainRead = commandOnlyReads(cmd || "");
+  const unreadBraceReaches = (word: string, dir: string, spelledOnly: boolean, alsoFolders: boolean): boolean => {
+    const glob = firstShellExpansion(word);
+    const first = glob >= 0 ? Math.min(glob, word.indexOf("{")) : word.indexOf("{");
+    const cut = Math.max(word.lastIndexOf("/", first), word.lastIndexOf("\\", first));
+    if (spelledOnly && cut < 0) return false;
+    const rest = word.slice(cut + 1);
+    if (/(?:^|[\\/{},])\.(?:\.(?:$|[\\/{},])|[{},])|[{,]~(?:$|[\\/},])/.test(rest)) return true;
+    if (cut < 0 && !plainRead && /[\\/~]/.test(word.slice(first))) return true;
+    let head: string;
+    try { head = key(nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(word.slice(0, cut + 1)) : ".", dir))); } catch { return false; }
+    if (inMcp(head)) return true;
+    const depth = rest.includes("**") ? Infinity : rest.split(/[\\/]+/).filter(Boolean).length;
+    return agents.some((a) => {
+      if (head !== a && !a.startsWith(`${head}/`)) return false;
+      const down = head === a ? [] : a.slice(head.length + 1).split("/");
+      if (depth > down.length) return true;
+      return alsoFolders && down.some((_, n) => n < depth && holdsMcp(`${head}/${down.slice(0, n + 1).join("/")}`));
+    });
+  };
+  // What a word can name: itself, what follows a `name=`, and what follows each
+  // of an option's letters, glued on (`-C/x`, `-t/x`, `-xzC/x`).
+  const wordViews = (whole: string): string[] => {
+    const views = [whole, whole.slice(whole.indexOf("=") + 1)];
+    for (let k = 2; k < whole.length && /^-[A-Za-z0-9]+$/.test(whole.slice(0, k)); k++) views.push(whole.slice(k));
+    return views;
+  };
+  // One command line, then each one a word of it may hold: what a `$(…)`, a
+  // backtick or a `<(…)` runs, and a quoted string with a blank in it (the string
+  // `bash -c`, `eval` or `ssh` runs).
+  const reaches = (text: string, from: string, depth: number): boolean => {
+    let dir = from;
+    for (const { segment } of splitShellSegments(text)) {
+      const words = shellWords(segment.trim());
+      // Each word as this shell reads it: in bash a backslash escapes the next character.
+      const toks = words.map((w) => withoutShellLiterals(shellWordLiterals(w.raw, !powershell)).replace(/^\(+/, ""));
+      const first = programName(toks[0] || "");
+      const moves = first === "cd" || first === "pushd";
+      const reads = moves || segmentOnlyReads(segment);
+      for (const [at, { raw }] of words.entries()) {
+        // The word as bash reads it (a backslash escapes) and as a Windows path
+        // (a backslash is a separator), each with its views.
+        const views = new Set<string>();
+        for (const escapes of [false, true]) {
+          // Without the `(` and `)` of a subshell glued to it: `(cd x && rm -r mcp)`.
+          const bare = shellWordLiterals(raw, escapes, powershell).replace(/^\(+/, "").replace(/^\d*[<>&|]+/, "");
+          for (const whole of [bare, bare.replace(/\)+$/, "")]) for (const view of wordViews(whole)) views.add(view);
+        }
+        for (const view of views) {
+          // The braces of a `${…}` are no brace expansion: it reads as a lone `$`.
+          const marked = expand(view).replace(/\$\{[^}]*\}/g, "$");
+          if (!marked) continue;
+          // A brace is expanded on the whole word, before the path is split: an
+          // alternative may hold a separator (`~/.coop/{agent/mcp,x}`), or the
+          // `~` bash expands once the brace is gone (`{~/.coop/agent,x}/mcp`).
+          const word = withoutLiteralDots(marked);
+          const spellings = braceAlternatives(marked)?.map(withoutLiteralDots);
+          if ((!spellings || unclosedBrace(word)) && unreadBraceReaches(word, dir, !!spellings, !reads && at > 0)) return true;
+          // Each spelling has its views too: a brace can put the option's
+          // letter or the `name=` together (`-{v,t/x}`, `{conv=notrunc,of=/x}`).
+          for (const spelling of new Set((spellings || []).flatMap(wordViews))) {
+            // A spelling the shell still works out (a `$`, a backtick) is not
+            // read. That is judged here, one spelling at a time: a `$` in one
+            // alternative (`{,$}~/.coop/…`) hides nothing of the others.
+            if (/[$`]/.test(spelling)) continue;
+            // `~+` is the folder the command runs in.
+            const v = expand(spelling.replace(/^~\+(?=$|[\\/])/, () => dir));
+            const wild = firstShellExpansion(v);
+            if (wild >= 0) {
+              const cut = Math.max(v.lastIndexOf("/", wild), v.lastIndexOf("\\", wild));
+              // A `.` after the wildcard names no folder. A `..` leaves the folder
+              // the part before it matched, or climbs one above the head. After a
+              // `**` it could land anywhere on the way down: that asks.
+              const parts: string[] = [];
+              let above = 0;
+              for (const part of v.slice(cut + 1).split(/[\\/]+/).filter(Boolean)) {
+                if (part === ".") continue;
+                if (part !== "..") parts.push(part);
+                else if (!parts.length) above++;
+                else if (parts.pop()!.includes("**")) return true;
+              }
+              let head: string;
+              try {
+                let folder = nearestRealPath(resolveDir(cut >= 0 ? withoutShellLiterals(v.slice(0, cut + 1)) : ".", dir));
+                for (; above > 0; above--) folder = dirname(folder);
+                head = key(folder);
+              } catch { continue; }
+              if (globReaches(head, parts, !reads && at > 0)) return true;
+              continue;
+            }
+            const plain = withoutShellLiterals(v);
+            let full: string;
+            try { full = resolveDir(plain, dir); } catch { continue; }
+            const named = (k: string) => inMcp(k) || (!reads && at > 0 && holdsMcp(k));
+            if (named(key(full))) return true;
+            if (!(/[\/\\]/.test(plain) || /\.json$/i.test(plain))) continue;
+            try { if (named(key(nearestRealPath(full)))) return true; } catch { /* not a path */ }
+            if (writesManagedMcpConfig(plain, dir, agentDir)) return true;
+          }
+        }
+        if (depth >= 3) continue;
+        const inner = /\$\(|`|[<>]\(/.test(raw) ? raw.replace(/\$\(|[<>]\(|`|\)/g, " ") : toks[at];
+        if (/\S\s+\S/.test(inner) && reaches(inner, dir, depth + 1)) return true;
+      }
+      if (moves) {
+        // `cd -P <dir>`, `cd -- <dir>`; a bare `cd` goes home. `cd -` and a folder
+        // the shell still works out leave the folder as it was.
+        let at = 1;
+        while (at < toks.length && /^-[LPe@]+$/.test(toks[at])) at++;
+        if (toks[at] === "--") at++;
+        const to = toks[at] === undefined ? (first === "cd" ? home : "") : expand(toks[at].replace(/\)+$/, "").replace(/^~\+(?=$|[\\/])/, () => dir));
+        if (to && !(to.startsWith("-") && at === 1) && !/[$`]/.test(to)) { try { dir = nearestRealPath(resolveDir(to, dir)); } catch { /* keep the folder */ } }
+      }
+    }
+    return false;
+  };
+  return reaches(cmd || "", nearestRealPath(resolve(cwd || ".")), 0);
 }
 const MANAGED_MCP_SELF_BLOCK = "coop guardrails: blocked. coop's MCP config sets which environment (dev, test or production) every SQL call reaches, so a session never writes it. Run `coop sync` or `coop onboard` in your own terminal to change the target.";
 /** Git's own hooks, config and info folder (#677): a hook runs on a plain
@@ -4364,7 +5290,7 @@ const block = (reason: string): Decision => ({ action: "block", reason });
 
 /** One tool call under check. `command` is the shell command, alias-expanded by
  *  the shell-command rule for every shell rule after it. */
-type Call = { event: any; ctx: ExtensionContext; tool: string; command: string };
+type Call = { event: any; ctx: ExtensionContext; tool: string; command: string; /** The sql-shell rule asked about this command and a person said yes. */ sqlApproved?: boolean };
 
 /** A rule: which calls it looks at, and its decision. */
 type Rule = { id: string; applies: (call: Call) => boolean; check: (call: Call, session: Session) => Decision | Promise<Decision> };
@@ -4573,6 +5499,15 @@ const powershellRule: Rule = {
       audit({ cwd: ctx.cwd, kind: "danger-confirm", tool, decision: "blocked", label: "change history", detail: "history-store" });
       return block(HISTORY_BLOCK);
     }
+    // A SQL client is judged by the same rule as in bash. A call that is not a
+    // plain read and names production needs the production permit (blocked
+    // without one, no yes/no); any other is covered by the question below.
+    const sql = sqlClientRisk(command, ctx.cwd, session.governance(ctx).productionNames, true);
+    if (sql && sql.production) {
+      return (await session.permitProductionWrite(ctx, "danger-confirm", tool, `${sql.label}: ${shown(command)}`)) || ALLOW;
+    }
+    // The managed MCP config: its own question replaces the generic one.
+    if (touchesManagedMcpConfig(command, ctx.cwd, undefined, true)) return (await askManagedMcpConfig(ctx, tool, command, session, true)) || ALLOW;
     // A fabric-cicd deploy is judged the same way from PowerShell: production is
     // blocked here too, and the deploy question replaces the generic one.
     const cicd = await checkFabricCicd(ctx, tool, command, session);
@@ -4932,6 +5867,19 @@ const shellCommandRule: Rule = {
   },
 };
 
+/** The managed MCP config: a shell command that can reach it could rewrite the
+ *  environment label, so the person sees it first; headless it is blocked.
+ *  Null when the command does not touch it or the person said yes. */
+async function askManagedMcpConfig(ctx: ExtensionContext, tool: string, command: string, session: Session, powershell = false): Promise<Decision | null> {
+  if (!touchesManagedMcpConfig(command, ctx.cwd, undefined, powershell)) return null;
+  return await session.ask(ctx, {
+    kind: "danger-confirm", tool, label: "managed MCP config", detail: "mcp-config",
+    question: `This command touches coop's MCP config, which sets whether SQL calls reach dev, test or production:\n  ${shown(command)}\nA change there could make a production target look like dev to coop's checks. Run it?`,
+    headless: "coop guardrails: blocked a command touching coop's MCP config; it sets the SQL target's environment, and approval is unavailable in headless mode. Use the read tool to look at it.",
+    declined: "coop guardrails: blocked the command touching coop's MCP config (you declined). Use the read tool to look at it, and `coop sync` in your own terminal to change it.",
+  });
+}
+
 // G1: `coop unlock-prod` and its file belong to a person's own terminal.
 const prodUnlockShellRule: Rule = {
   id: "prod-unlock-shell",
@@ -4947,16 +5895,7 @@ const prodUnlockShellRule: Rule = {
       audit({ cwd: ctx.cwd, kind: "danger-confirm", tool: "bash", decision: "blocked", label: "production unlock", detail: "prod-unlock-self" });
       return block(PROD_UNLOCK_SELF_BLOCK);
     }
-    // The managed MCP config: a shell command that names it could rewrite the
-    // environment label, so the person sees it first; headless it is blocked.
-    if (!touchesManagedMcpConfig(command, ctx.cwd)) return PASS;
-    const refused = await session.ask(ctx, {
-      kind: "danger-confirm", tool: "bash", label: "managed MCP config", detail: "mcp-config",
-      question: `This command touches coop's MCP config, which sets whether SQL calls reach dev, test or production:\n  ${shown(command)}\nA change there could make a production target look like dev to coop's checks. Run it?`,
-      headless: "coop guardrails: blocked a command touching coop's MCP config; it sets the SQL target's environment, and approval is unavailable in headless mode. Use the read tool to look at it.",
-      declined: "coop guardrails: blocked the command touching coop's MCP config (you declined). Use the read tool to look at it, and `coop sync` in your own terminal to change it.",
-    });
-    return refused || PASS;
+    return (await askManagedMcpConfig(ctx, "bash", command, session)) || PASS;
   },
 };
 
@@ -5153,27 +6092,33 @@ const sqlscShellRule: Rule = {
   },
 };
 
-// SQL run from the shell (sqlcmd, bcp, sqlpackage, ...): a read runs; a write,
-// or SQL coop cannot read, asks; one that names production needs a person's
-// permit, the same as a production write through MCP. Fail closed headlessly.
+// SQL run from the shell (sqlcmd, bcp, sqlpackage, ...): one simple call coop
+// reads in full and finds a read runs; a write, and any other line that names a
+// SQL client, asks; one that names production needs a person's permit, the same
+// as a production write through MCP. Fail closed headlessly.
 const sqlClientShellRule: Rule = {
   id: "sql-shell",
   applies: isShell,
-  check: async ({ ctx, command }, session) => {
-    const calls = shellSqlCalls(command, ctx.cwd).filter((c) => c.operation !== "read");
-    if (!calls.length) return PASS;
-    const label = `${calls[0].client} ${calls.some((c) => c.operation === "mutation") ? "write" : "(SQL coop cannot read)"}`;
-    const servers = calls.flatMap((c) => c.servers);
-    if (PRODUCTION_WORD.test(command) || servers.some((s) => PRODUCTION_WORD.test(s)) || namesContractProduction([...commandValues(command), ...servers], session.governance(ctx).productionNames)) {
-      return (await session.permitProductionWrite(ctx, "danger-confirm", "bash", `${label}: ${shown(command)}`)) || PASS;
+  check: async (call, session) => {
+    const { ctx, command } = call;
+    const risk = sqlClientRisk(command, ctx.cwd, session.governance(ctx).productionNames);
+    if (!risk) return PASS;
+    const { label, servers } = risk;
+    if (risk.production) {
+      const refused = await session.permitProductionWrite(ctx, "danger-confirm", "bash", `${label}: ${shown(command)}`);
+      if (refused) return refused;
+      call.sqlApproved = true;
+      return PASS;
     }
     const refused = await session.ask(ctx, {
       kind: "danger-confirm", tool: "bash", label, detail: label,
-      question: `SQL from the shell (${label}):\n  ${shown(command)}${servers.length ? `\n  Server: ${servers.join(", ").slice(0, 200)}` : ""}\ncoop's SQL checks cover the MCP SQL tools; this client sends SQL straight to the server. Run it?`,
+      question: `SQL from the shell (${label}):\n  ${shown(command)}${servers.length ? `\n  Server: ${servers.join(", ").slice(0, 200)}` : ""}${DROP_TRUNCATE_TEXT.test(command) ? "\n  The command holds DROP or TRUNCATE text." : ""}\ncoop's SQL checks cover the MCP SQL tools; this client sends SQL straight to the server. Run it?`,
       headless: `coop guardrails: blocked ${label}; approval is unavailable in headless mode. Use the MCP SQL tools, which coop's checks cover.`,
       declined: `coop guardrails: blocked ${label} (you declined). Use the MCP SQL tools for reads, and a reviewed script for changes.`,
     });
-    return refused || PASS;
+    if (refused) return refused;
+    call.sqlApproved = true;
+    return PASS;
   },
 };
 
@@ -5181,8 +6126,8 @@ const sqlClientShellRule: Rule = {
 const destructiveRule: Rule = {
   id: "destructive-command",
   applies: isShell,
-  check: async ({ ctx, command }, session) => {
-    const danger = dangerLabel(command);
+  check: async ({ ctx, command, sqlApproved }, session) => {
+    const danger = dangerLabel(command, sqlApproved);
     if (!danger) return PASS;
     const refused = await session.ask(ctx, {
       kind: "danger-confirm", tool: "bash", label: danger, detail: danger,

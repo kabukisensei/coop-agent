@@ -3756,6 +3756,11 @@ function Get-CoopDocsRefreshState {
 # folder pointed at the global endpoint ("target_mismatch", no execute_query tool;
 # seen 2026-10-05). Returns 'ok', 'no_python' or 'failed'; -Quiet keeps the
 # generator's stderr off the console (the launch prints its own one-line warning).
+# The file also says which environment (dev, test or production) every SQL call
+# reaches, and a coop session can edit the .coop/project.yml it is generated
+# from, so a command run from a session never rewrites it: bin/coop.ps1 sets
+# COOP_KEEP_MCP_CONFIG for those (Invoke-CoopKeepingMcpConfig), and this returns
+# 'kept' with the file as it was.
 function Update-CoopManagedMcpConfig {
   param(
     [string]$OutputPath = (Join-Path (Get-CoopEffectiveAgentDir) 'mcp-adapter.json'),
@@ -3767,6 +3772,7 @@ function Update-CoopManagedMcpConfig {
     [string]$AlsoOutputPath = '',
     [switch]$Quiet
   )
+  if ($env:COOP_KEEP_MCP_CONFIG -eq '1') { return 'kept' }
   $py = Get-CoopPython
   if (-not $py) { return 'no_python' }
   $generator = Join-Path $script:CoopRoot 'lib\mcp_config.py'

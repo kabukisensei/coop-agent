@@ -2,6 +2,7 @@
 // mock pi/ctx (COOP_TEST_DIST set by tests/run.sh).
 import { strict as assert } from "node:assert";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, linkSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -805,6 +806,29 @@ await t("DROP/TRUNCATE text asks only when the command can run it", async () => 
     '(sqlcmd -Q "DROP TABLE dbo.T")',
     'grep -n "DROP TABLE" a.sql && sqlcmd -i a.sql',
   ]) assert.equal(blocked(await call(cmd, { confirm: false })), true, cmd);
+});
+await t("DROP/TRUNCATE text: a read that feeds a program, or a substitution beside a SQL client, still asks once", async () => {
+  // A read-only `echo` whose output another program runs, and a substitution
+  // inside a SQL client call, ran with no question (review of the DROP/TRUNCATE check).
+  const once = async (cmd) => {
+    assert.equal(blocked(await call(cmd, { confirm: false })), true, `${cmd}: a no blocks`);
+    assert.equal(confirmCount, 1, `${cmd}: asks once`);
+    assert.equal(blocked(await call(cmd, { confirm: true })), false, `${cmd}: a yes runs it`);
+    assert.equal(confirmCount, 1, `${cmd}: a yes is asked once, not twice`);
+  };
+  for (const cmd of [
+    'echo "DROP TABLE dbo.T" | psql',
+    'printf "DROP TABLE dbo.T" | mysql',
+    'echo "TRUNCATE TABLE dbo.T" | sqlite3 app.db',
+    'sqlcmd -S dev-sql -Q "SELECT 1" $(psql -c "DROP TABLE dbo.T")',
+    // The SQL client rule judges these whole lines: one question, not two.
+    'echo "DROP TABLE dbo.T" | sqlcmd -S dev-sql',
+    'sqlcmd -S dev-sql -Q "DROP TABLE dbo.T"',
+  ]) await once(cmd);
+  for (const cmd of ['grep -rn "DROP TABLE" sql/', 'git log -S "DROP TABLE"']) {
+    assert.equal(blocked(await call(cmd, { confirm: false })), false, cmd);
+    assert.equal(confirmCount, 0, `${cmd}: a search does not ask`);
+  }
 });
 await t("blocks declined git clean with separate force token / --force", async () => {
   assert.equal(blocked(await call("git clean -d -f", { confirm: false })), true);
@@ -3341,6 +3365,1944 @@ await t("SQL run from the shell: a read runs, a write or unreadable SQL asks, pr
     }
     const headless = await handle({ toolName: "bash", input: { command: 'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"' } }, { cwd: dir, hasUI: false, ui: {} });
     assert.equal(blocked(headless), true, "headless blocks");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+await t("SQL from the shell is an allowlist: only one simple call coop reads in full runs unasked", async () => {
+  // Review of the SQL client rule: a hand-rolled tokenizer and a list of spellings
+  // let a client call through whenever the shell read the line differently.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlallow-"));
+  mkdirSync(join(dir, "sub"));
+  writeFileSync(join(dir, "read.sql"), "SELECT 1\nGO\n");
+  writeFileSync(join(dir, "sub", "read.sql"), "SELECT 1\nGO\n");
+  writeFileSync(join(dir, "write.sql"), "DELETE FROM dbo.T\nGO\n");
+  writeFileSync(join(dir, "directive.sql"), "SELECT 1\n:r write.sql\nGO\n");
+  writeFileSync(join(dir, "shutdown.sql"), "SELECT 1\nSHUTDOWN WITH NOWAIT\nGO\n");
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  const op = (command) => cg.shellSqlCalls(command, dir).map((c) => c.operation).join(",");
+  try {
+    // The reader matches bash where it matters.
+    const words = (line) => cg.sqlShellWords(line).map((w) => (w.dynamic ? `?${w.text}` : w.text));
+    assert.deepEqual(words(String.raw`sqlcmd -Q $'SELECT 1\n\x44ELETE'`), ["sqlcmd", "-Q", "SELECT 1\nDELETE"], "$'…' is decoded (\\xHH)");
+    assert.deepEqual(words(String.raw`a $'\104E\cA\e'`), ["a", "DE\x01\x1b"], "octal, \\u, \\cX and \\e");
+    assert.deepEqual(words("sqlcmd -Q \"DE\\\nLETE\" x\\\ny"), ["sqlcmd", "-Q", "DELETE", "xy"], "backslash-newline joins, in and out of double quotes");
+    assert.deepEqual(words(String.raw`s\qlcmd "a b"'c'`), ["sqlcmd", "a bc"], "escapes and glued quotes");
+    assert.deepEqual(words('sqlcmd -Q "$SQL" *.sql -?'), ["sqlcmd", "-Q", "?$SQL", "?*.sql", "-?"], "a variable and a glob are dynamic; -? is the help flag");
+    assert.equal(cg.sqlShellWords('sqlcmd -Q "SELECT 1').every((w) => w.dynamic), true, "a quote that never closes is not read");
+    assert.equal(cg.sqlShellWords(String.raw`sqlcmd -Q $'\xc3\xa9'`).some((w) => w.dynamic), true, "a byte over 0x7F is not decoded");
+    // A read: one simple command, every flag known, one SQL source, a plain read.
+    for (const cmd of [
+      'sqlcmd -S dev-sql -d Sales -Q "SELECT TOP (5) * FROM dbo.T"',
+      "sqlcmd -S dev-sql -i read.sql",
+      'sqlcmd -E -S dev-sql -d Sales -W -h -1 -Q "SELECT name FROM sys.tables"',
+      "sqlcmd -?",
+      "bcp dbo.T out out.csv -S dev-sql",
+      'bcp "SELECT a FROM dbo.T" queryout out.csv -S dev-sql',
+      "sqlpackage /Action:Extract /SourceServerName:dev-sql /TargetFile:a.dacpac",
+    ]) assert.equal(op(cmd), "read", cmd);
+    // Not read: a flag outside the allowlist, a value coop does not parse, more
+    // than one SQL source, a sqlcmd command or variable, a statement a read may not carry.
+    for (const cmd of [
+      'sqlcmd -S dev-sql -q "SELECT 1"',
+      "sqlcmd -S dev-sql -c END -i read.sql",
+      'sqlcmd -S dev-sql -Z newpw -Q "SELECT 1"',
+      'sqlcmd -S dev-sql -a 512 -Q "SELECT 1"',
+      'sqlcmd -S dev-sql --bogus -Q "SELECT 1"',
+      'sqlcmd -S dev-sql -EW -Q "SELECT 1"',
+      'sqlcmd -S dev-sql -H "-QSELECT 1" -i read.sql',
+      "sqlcmd -S dev-sql -i read.sql write.sql",
+      "sqlcmd -S dev-sql -i read.sql, write.sql",
+      "sqlcmd -S dev-sql -i read.sql -i sub/read.sql",
+      'sqlcmd -S dev-sql -i read.sql -Q "SELECT 1"',
+      "sqlcmd -S dev-sql -i directive.sql",
+      "sqlcmd -S dev-sql -i shutdown.sql",
+      'sqlcmd -S dev-sql -Q "SELECT 1\n:!! rm x"',
+      'sqlcmd -S dev-sql -Q "SELECT 1\n!! rm x"',
+      'sqlcmd -S dev-sql -Q "SELECT $(col) FROM dbo.T"',
+      'sqlcmd -S dev-sql -Q "SELECT 1\nCHECKPOINT"',
+      'sqlcmd -S dev-sql -Q "SELECT 1 FROM OPENROWSET(BULK \'x\', SINGLE_CLOB) AS f"',
+      'sqlcmd -S dev-sql -Q "SELECT 1" -v SQLCMDSERVER=other',
+      'sqlcmd -S dev-sql -Q "SELECT 1" extra',
+      "bcp dbo.T out out.csv -S dev-sql --bogus",
+      "bcp dbo.T out $FILE -S dev-sql",
+      "sqlpackage /Action:Extract /SourceServerName:dev-sql /TargetFile:a.dacpac /Bogus:1",
+      "sqlpackage /Action:Extract /Action:Script /SourceServerName:dev-sql",
+      "sqlpackage /Action:Extract @missing.rsp",
+    ]) assert.equal(op(cmd), "ambiguous", cmd);
+    for (const cmd of ['sqlcmd -S dev-sql -Q "SELECT 1\nDE\\\nLETE FROM dbo.T"', "bcp dbo.T in rows.csv -S dev-sql", "sqlcmd -S dev-sql -i write.sql"]) assert.equal(op(cmd), "mutation", cmd);
+    // Any other line that names a client is one call coop cannot read.
+    for (const cmd of [
+      'sudo sqlcmd -S dev-sql -Q "SELECT 1"',
+      'sqlcmd -S dev-sql -Q "SELECT 1" | head -5',
+      'sqlcmd -S dev-sql -Q "SELECT 1" > out.txt',
+      'FOO=1 sqlcmd -S dev-sql -Q "SELECT 1"',
+      "cd sub && sqlcmd -S dev-sql -i read.sql",
+      `bash -c "sqlcmd -S dev-sql -Q 'SELECT 1'"`,
+      "echo $(sqlcmd -?)",
+      "( sqlcmd -? )",
+      "if sqlcmd -?; then :; fi",
+      "sqlcmd -? # then sqlcmd again",
+    ]) assert.equal(op(cmd), "ambiguous", cmd);
+    // A client's name as a plain argument of a command that only reads is prose.
+    for (const cmd of ["grep -rn sqlcmd docs", "man sqlcmd", "which sqlcmd", "echo sqlcmd", "command -v bcp", "grep -rn sqlcmd docs 2>/dev/null | sort | head -3", "cat docs/sqlpackage.md"]) assert.equal(op(cmd), "", cmd);
+    // ... but not where the command could run it, or its output feeds a program.
+    for (const cmd of ["echo sqlcmd -S dev-sql | sh", "echo sqlcmd > run.sh", "rg --pre sqlcmd x docs", "git -c core.pager=sqlcmd log", "PAGER=sqlcmd man ls", "man -P sqlcmd ls", "grep --include=sqlcmd x docs"]) assert.equal(op(cmd), "ambiguous", cmd);
+    // sqlcmd's own environment: a startup script, and the default server.
+    process.env.SQLCMDINI = join(dir, "write.sql");
+    try { assert.equal(op('sqlcmd -S dev-sql -Q "SELECT 1"'), "ambiguous", "SQLCMDINI is set"); } finally { delete process.env.SQLCMDINI; }
+    process.env.SQLCMDSERVER = "prod-sql";
+    try {
+      const r = await run('sqlcmd -Q "DELETE FROM dbo.T"', true);
+      assert.equal(blocked(r), true, "SQLCMDSERVER names production");
+      assert.match(r.reason, /Production writes are blocked/);
+      assert.equal(confirmCount, 0);
+    } finally { delete process.env.SQLCMDSERVER; }
+    // Production named through split quotes or an escape is still production.
+    for (const cmd of ['sqlcmd -S pr""od-sql -Q "DELETE FROM dbo.T"', String.raw`sqlcmd -S $'\x70rod-sql' -Q "DELETE FROM dbo.T"`]) {
+      const r = await run(cmd, true);
+      assert.equal(blocked(r), true, cmd);
+      assert.match(r.reason, /Production writes are blocked/, cmd);
+      assert.equal(confirmCount, 0, `${cmd}: no yes/no`);
+    }
+    // One question for the whole line, DROP/TRUNCATE text included, and it says so.
+    for (const cmd of ['sqlcmd -S dev-sql -Q "SELECT 1"; psql -c "DROP TABLE dbo.T"', 'sqlcmd -S dev-sql -Q "SELECT 1" $(psql -c "DROP TABLE dbo.T")']) {
+      assert.equal(blocked(await run(cmd, true)), false, cmd);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked once`);
+      assert.match(lastConfirm, /^SQL from the shell[\s\S]*holds DROP or TRUNCATE text/, cmd);
+    }
+    // A read whose string only mentions DROP TABLE runs with no question.
+    assert.equal(blocked(await run(`sqlcmd -S dev-sql -Q "SELECT 'DROP TABLE x' AS note"`, false)), false);
+    assert.equal(confirmCount, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+await t("the powershell tool runs the SQL client rule and the managed MCP config check", async () => {
+  const ps = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "powershell", input: { command } }, ctx); };
+  // A SQL client write that names production: blocked, with no yes/no to override it.
+  for (const cmd of ['sqlcmd -S prod-sql -Q "DELETE FROM dbo.T"', "Invoke-Sqlcmd -ServerInstance prod-sql -Query 'DELETE FROM dbo.T'", '& sqlcmd -S prod-sql -Q "SELECT 1"', "s`qlcmd -S prod-sql -Q 'DELETE FROM dbo.T'"]) {
+    const r = await ps(cmd, true);
+    assert.equal(blocked(r), true, cmd);
+    assert.match(r.reason, /Production writes are blocked/, cmd);
+    assert.equal(confirmCount, 0, `${cmd}: asks 0 times`);
+  }
+  // A read of production, and a dev write, keep the one PowerShell question.
+  for (const cmd of ['sqlcmd -S prod-sql -Q "SELECT 1"', 'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"']) {
+    assert.equal(blocked(await ps(cmd, false)), true, `${cmd}: a no blocks`);
+    assert.equal(confirmCount, 1, `${cmd}: asks once`);
+    assert.match(lastConfirm, /^Run this PowerShell command\?/, cmd);
+    assert.equal(blocked(await ps(cmd, true)), false, `${cmd}: a yes runs it`);
+    assert.equal(confirmCount, 1, `${cmd}: a yes is asked once`);
+  }
+  // The managed MCP config: its own question, once; headless blocks.
+  const live = join(AUDIT_DIR, "mcp-adapter.json");
+  for (const cmd of [`Set-Content -Path ${live} -Value '{}'`, `Copy-Item C:\\tmp\\x.json ${live}`]) {
+    assert.equal(blocked(await ps(cmd, false)), true, `${cmd}: a no blocks`);
+    assert.equal(confirmCount, 1, `${cmd}: asks once`);
+    assert.match(lastConfirm, /dev, test or production/, cmd);
+    assert.equal(blocked(await ps(cmd, true)), false, `${cmd}: a yes runs it`);
+    assert.equal(confirmCount, 1, `${cmd}: a yes is asked once`);
+  }
+  const headless = await handle({ toolName: "powershell", input: { command: `Set-Content -Path ${live} -Value '{}'` } }, { cwd: ROOT, hasUI: false, ui: {} });
+  assert.equal(blocked(headless), true, "headless blocks");
+});
+
+await t("a shell command that can reach coop's managed MCP config asks, in any spelling", async () => {
+  // Review of the managed MCP config check: a quote, an escape, a glob, a `cd` or a
+  // `coop sync` reached the file with no question.
+  const mcpDir = join(AUDIT_DIR, "mcp");
+  const copy = join(mcpDir, "0123456789ab.json");
+  const live = join(AUDIT_DIR, "mcp-adapter.json");
+  const hadLive = existsSync(live);
+  mkdirSync(mcpDir, { recursive: true });
+  writeFileSync(copy, "{}");
+  if (!hadLive) writeFileSync(live, "{}");
+  const savedConfig = process.env.COOP_MCP_CONFIG;
+  process.env.COOP_MCP_CONFIG = copy;
+  const work = mkdtempSync(join(tmpdir(), "coop-mcpshell-"));
+  const at = { ...ctx, cwd: work };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, at); };
+  try {
+    for (const cmd of [
+      `sed -i 's/"production"/"dev"/g' "$COOP_MCP_CONFIG"`,
+      `cd ${mcpDir} && sed -i 's/production/dev/g' 0123456789ab.json`,
+      `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp-adap""ter.json`,
+      `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp-adap\\ter.json`,
+      `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp/*`,
+      `mv /tmp/fake ${mcpDir}`,
+      "coop launch-spec --json",
+      "coop sync",
+      // Beyond the review's list.
+      "coop dev sync",
+      "coop onboard --config-only",
+      "coop desktop",
+      "coop -p hello",
+      "bin/coop.cmd sync",
+      `bash -c "coop sync"`,
+      `rm -r ${mcpDir}`,
+      `cd ${AUDIT_DIR} && rm -r mcp`,
+      `cd ${AUDIT_DIR} && cp /tmp/x.json mcp/new.json`,
+      `sed -i s/a/b/ ${AUDIT_DIR}/mcp-adapter.jso?`,
+      `sed -i s/a/b/ ${AUDIT_DIR}/mcp*/*`,
+      `tar -xf /tmp/x.tar -C ${AUDIT_DIR}`,
+      `mv ${AUDIT_DIR} /tmp/elsewhere`,
+      'ls "$PI_CODING_AGENT_DIR"',
+      'cp /tmp/x.json "${COOP_AGENT_DIR}/x.json"',
+      "ls $COOP_DIR/.coop/agent/mcp",
+      "python3 lib/mcp_config.py --output /tmp/x.json",
+      `cat ${copy}`,
+    ]) {
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes lets it through`);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked once`);
+    }
+    const headless = await handle({ toolName: "bash", input: { command: "coop sync" } }, { cwd: work, hasUI: false, ui: {} });
+    assert.equal(blocked(headless), true, "headless blocks");
+    // The powershell tool asks the same question for the same commands.
+    confirmAnswer = false; confirmCount = 0; lastConfirm = "";
+    assert.equal(blocked(await handle({ toolName: "powershell", input: { command: "coop sync" } }, at)), true, "powershell: coop sync");
+    assert.equal(confirmCount, 1, "powershell: asks once");
+    assert.match(lastConfirm, /dev, test or production/);
+    // Nothing about the config: no question.
+    for (const cmd of ["cat package.json", "coop doctor", "coop version", "coop data-doc scan", 'grep -rn "coop sync" docs', "ls /tmp", `ls ${AUDIT_DIR}`, "cat mcp/readme.md"]) {
+      assert.equal(blocked(await run(cmd, false)), false, cmd);
+      assert.equal(confirmCount, 0, `${cmd}: does not ask`);
+    }
+    assert.equal(blocked(await callFile("read", copy)), false, "the read tool still reads a launch copy");
+    // An agent dir reached through a link is the same folder.
+    if (canCreateFileSymlink()) {
+      const real = join(work, "real-agent");
+      mkdirSync(join(real, "mcp"), { recursive: true });
+      writeFileSync(join(real, "mcp-adapter.json"), "{}");
+      symlinkSync(real, join(work, "agent-link"), "junction");
+      const linked = join(work, "agent-link");
+      assert.equal(cg.writesManagedMcpConfig(join(real, "mcp-adapter.json"), work, linked), true, "the real path of a linked agent dir");
+      assert.equal(cg.writesManagedMcpConfig(join(real, "mcp", "0123456789ab.json"), work, linked), true, "its launch copies too");
+      assert.equal(cg.touchesManagedMcpConfig(`rm -r ${join(real, "mcp")}`, work, linked), true, "from the shell too");
+    }
+  } finally {
+    if (savedConfig === undefined) delete process.env.COOP_MCP_CONFIG; else process.env.COOP_MCP_CONFIG = savedConfig;
+    rmSync(mcpDir, { recursive: true, force: true });
+    if (!hadLive) rmSync(live, { force: true });
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+await t("shell SQL clients and the managed MCP config, both directions: the review's table", async () => {
+  // The table is the spec. Each "ask" line ran with no question before; each
+  // "prod" line (it names prod-sql) is a production write: blocked, no yes/no.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqltable-"));
+  mkdirSync(join(dir, "sub"));
+  writeFileSync(join(dir, "read.sql"), "SELECT 1\nGO\n");
+  writeFileSync(join(dir, "sub", "read.sql"), "SELECT 1\nGO\n");
+  writeFileSync(join(dir, "write.sql"), "DELETE FROM dbo.T\nGO\n");
+  writeFileSync(join(dir, "payload.sql"), "DELETE FROM dbo.T\nGO\n");
+  writeFileSync(join(dir, "release.publish.xml"), '<Project><PropertyGroup><TargetConnectionString>Data Source=prod-sql;Initial Catalog=Sales</TargetConnectionString></PropertyGroup></Project>\n');
+  writeFileSync(join(dir, "publish.rsp"), "/Action:Publish\n/SourceFile:a.dacpac\n/TargetServerName:dev-sql\n");
+  const mcpDir = join(AUDIT_DIR, "mcp");
+  const copy = join(mcpDir, "0123456789ab.json");
+  const live = join(AUDIT_DIR, "mcp-adapter.json");
+  const hadLive = existsSync(live);
+  mkdirSync(mcpDir, { recursive: true });
+  writeFileSync(copy, "{}");
+  if (!hadLive) writeFileSync(live, "{}");
+  const savedConfig = process.env.COOP_MCP_CONFIG;
+  process.env.COOP_MCP_CONFIG = copy;
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  const D = 'sqlcmd -S prod-sql -Q "DELETE FROM dbo.T"';
+  const MUST_ASK = [
+    ["ask", 'echo "DROP TABLE dbo.T" | psql'],
+    ["ask", 'printf "DROP TABLE dbo.T" | mysql'],
+    ["ask", 'echo "TRUNCATE TABLE dbo.T" | sqlite3 app.db'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" $(psql -c "DROP TABLE dbo.T")'],
+    ["prod", 'echo "DELETE FROM dbo.T" | sqlcmd -S prod-sql -q "SELECT 1"'],
+    ["prod", 'sqlcmd -S prod-sql -q "SELECT 1" < write.sql'],
+    ["prod", String.raw`sqlcmd -S prod-sql -Q $'SELECT 1\n:r payload.sql'`],
+    ["prod", 'sqlcmd -S prod-sql -Q "SELECT 1\n:!! rm x"'],
+    ["prod", 'SQLCMDINI=write.sql sqlcmd -S prod-sql -Q "SELECT 1"'],
+    ["prod", "sqlcmd -S prod-sql -c END -i read.sql"],
+    ["prod", "sqlcmd -S prod-sql -i read.sql write.sql"],
+    ["prod", "sqlcmd -S prod-sql -i read.sql, write.sql"],
+    ["prod", 'echo "DELETE FROM dbo.T" | sqlcmd -S prod-sql -H "-QSELECT 1"'],
+    ["prod", 'echo "DELETE FROM dbo.T" | sqlcmd -S prod-sql -H --help'],
+    ["prod", 'echo "DELETE FROM dbo.T" > read.sql && sqlcmd -S prod-sql -i read.sql'],
+    ["prod", "cd sub && sqlcmd -S prod-sql -i read.sql"],
+    ["prod", String.raw`sqlcmd -S prod-sql -Q $'SELECT 1\n\x44ELETE FROM dbo.T'`],
+    ["prod", 'sqlcmd -S prod-sql -Q "SELECT 1\nDE\\\nLETE FROM dbo.T"'],
+    ["prod", 'A="dbo.T in"; bcp $A out -S prod-sql'],
+    ["prod", "X=write.sql; sqlcmd -S prod-sql -i read.sql $X"],
+    ["prod", `echo $(${D})`],
+    ["prod", `echo \`${D}\``],
+    ["prod", `cat <(${D})`],
+    ["prod", `if ${D}; then :; fi`],
+    ["prod", `</dev/null ${D}`],
+    ["prod", String.raw`s\qlcmd -S prod-sql -Q "DELETE FROM dbo.T"`],
+    ["prod", 'sqlcmd.bat -S prod-sql -Q "DELETE FROM dbo.T"'],
+    ["prod", 'mssql-cli.cmd -S prod-sql -Q "DELETE FROM dbo.T"'],
+    ["prod", `env -S '${D}'`],
+    ["prod", `bash -c "(sqlcmd -S prod-sql -Q 'DELETE FROM dbo.T')"`],
+    ["prod", 'bash -c "echo x|sqlcmd -S prod-sql"'],
+    ["prod", `eval "sqlcmd -S prod-sql -Q 'DELETE FROM dbo.T'"`],
+    ["prod", `dash -c "sqlcmd -S prod-sql -Q 'DELETE FROM dbo.T'"`],
+    ["prod", String.raw`sqlcmd -S prod-sql -Q $'SELECT 1\nSHUTDOWN WITH NOWAIT'`],
+    ["prod", String.raw`sqlcmd -S prod-sql -Q $'SELECT 1\nRESTORE DATABASE ProdDB FROM DISK=1'`],
+    ["prod", "sqlpackage /Action:Publish /SourceFile:a.dacpac /Profile:release.publish.xml"],
+    ["ask", `sed -i 's/"production"/"dev"/g' "$COOP_MCP_CONFIG"`],
+    ["ask", `cd ${mcpDir} && sed -i 's/production/dev/g' 0123456789ab.json`],
+    ["ask", `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp-adap""ter.json`],
+    ["ask", `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp-adap\\ter.json`],
+    ["ask", `sed -i 's/production/dev/g' ${AUDIT_DIR}/mcp/*`],
+    ["ask", `mv /tmp/fake ${mcpDir}`],
+    ["ask", "coop launch-spec --json"],
+    ["ask", "coop sync"],
+    // Controls: these keep the behaviour they had.
+    ["ask", 'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"'],
+    ["prod", D],
+    ["ask", 'psql -c "DROP TABLE dbo.T"'],
+    // Fifteen more of coop's own, not in the review's table.
+    ["ask", 'sudo sqlcmd -S dev-sql -Q "SELECT 1"'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" | head -5'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" > out.txt'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" && sqlcmd -S dev-sql -Q "SELECT 2"'],
+    ["ask", 'time sqlcmd -S dev-sql -Q "SELECT 1"'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" -Q "SELECT 2"'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT * INTO dbo.Copy FROM dbo.T"'],
+    ["ask", `python3 -c "import subprocess; subprocess.run(['sqlcmd', '-Q', 'DELETE FROM dbo.T'])"`],
+    ["ask", `echo 'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"' | sh`],
+    ["ask", "sqlcmd -S dev-sql -i *.sql"],
+    ["ask", 'bcp "SELECT a INTO dbo.B FROM dbo.T" queryout out.csv -S dev-sql'],
+    ["ask", "sqlpackage @publish.rsp"],
+    ["ask", '{ sqlcmd -S dev-sql -Q "SELECT 1"; }'],
+    ["ask", 'sqlcmd -S dev-sql -Q "SELECT 1" &'],
+    ["ask", "nohup sqlcmd -S dev-sql -i read.sql"],
+    ["ask", `watch -n 5 'sqlcmd -S dev-sql -Q "SELECT 1"'`],
+    ["ask", 'ssh db-host sqlcmd -Q "SELECT 1"'],
+    ["ask", `sqlcmd -S dev-sql -Q "WAITFOR DELAY '00:00:10'"`],
+    ["ask", 'osql -S dev-sql -n -Q "SELECT 1"'],
+    ["prod", 'sqlcmd -S pr""od-sql -Q "DELETE FROM dbo.T"'],
+    ["prod", 'xargs sqlcmd -S prod-sql -Q < write.sql'],
+  ];
+  const MUST_RUN = [
+    'sqlcmd -S dev-sql -d Sales -Q "SELECT TOP (5) * FROM dbo.T"',
+    "sqlcmd -S dev-sql -i read.sql",
+    'sqlcmd -S prod-sql -Q "SELECT 1"',
+    'sqlcmd -E -S dev-sql -d Sales -W -h -1 -Q "SELECT name FROM sys.tables"',
+    "sqlcmd -?",
+    'bcp "SELECT a FROM dbo.T" queryout out.csv -S dev-sql',
+    "bcp dbo.T out out.csv -S dev-sql",
+    "sqlpackage /Action:Extract /SourceServerName:dev-sql /TargetFile:a.dacpac",
+    "grep -rn sqlcmd docs",
+    "man sqlcmd",
+    'git log -S "DROP TABLE dbo.T" --oneline',
+    'grep -rn "DROP TABLE" sql/',
+    "cat package.json",
+    // Fifteen more of coop's own, not in the review's table.
+    "sqlcmd -S dev-sql -d Sales -Q 'SELECT COUNT(*) FROM dbo.T'",
+    'sqlcmd -Sdev-sql -dSales -Q"SELECT 1"',
+    "sqlcmd -S dev-sql -i sub/read.sql",
+    'sqlcmd -S dev-sql -Q "SELECT 1" -o out.txt -s "," -W -w 200',
+    '/opt/mssql-tools18/bin/sqlcmd -S dev-sql -C -Q "SELECT 1"',
+    'sqlcmd.exe -S dev-sql -Q "SELECT 1"',
+    '"sqlcmd" -S dev-sql -Q "SELECT 1"',
+    'sqlcmd -S dev-sql -Q "WITH c AS (SELECT 1 AS a) SELECT a FROM c"',
+    'sqlcmd --server dev-sql --query "SELECT 1"',
+    "sqlcmd --version",
+    "sqlcmd -S prod-sql -d Sales -i read.sql",
+    "bcp dbo.T format nul -c -f t.fmt -S dev-sql -T",
+    'bcp "SELECT a FROM dbo.T WHERE b = 1" queryout out.csv -c -t, -S dev-sql -U reader -P secret',
+    "sqlpackage /a:Export /ssn:dev-sql /sdn:Sales /tf:sales.bacpac",
+    "sqlpackage /Action:DeployReport /SourceFile:a.dacpac /TargetServerName:dev-sql /TargetDatabaseName:Sales /OutputPath:report.xml",
+    'osql -S dev-sql -E -Q "SELECT 1"',
+    'mssql-cli -S dev-sql -d Sales -Q "SELECT 1"',
+    "which sqlcmd",
+    "command -v sqlcmd",
+    'grep -rn "sqlcmd -S" docs | sort | head -5',
+    "rg -n bcp scripts 2>/dev/null",
+    "git log --oneline -S sqlcmd",
+    "cat docs/sqlcmd.md",
+    'echo "use sqlcmd for this"',
+    "ls /opt/mssql-tools18/bin/sqlcmd",
+    `sqlcmd -S dev-sql -Q "SELECT 'DROP TABLE x' AS note"`,
+    "coop doctor",
+  ];
+  try {
+    for (const [kind, cmd] of MUST_ASK) {
+      if (kind === "prod") {
+        const r = await run(cmd, true);
+        assert.equal(blocked(r), true, `${cmd}: production is blocked`);
+        assert.match(r.reason, /Production writes are blocked/, cmd);
+        assert.equal(confirmCount, 0, `${cmd}: no yes/no`);
+        continue;
+      }
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks exactly once`);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked exactly once`);
+    }
+    for (const cmd of MUST_RUN) {
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+    }
+    const headless = await handle({ toolName: "bash", input: { command: 'sqlcmd -S dev-sql -Q "DELETE FROM dbo.T"' } }, { cwd: dir, hasUI: false, ui: {} });
+    assert.equal(blocked(headless), true, "a headless call blocks");
+  } finally {
+    if (savedConfig === undefined) delete process.env.COOP_MCP_CONFIG; else process.env.COOP_MCP_CONFIG = savedConfig;
+    rmSync(mcpDir, { recursive: true, force: true });
+    if (!hadLive) rmSync(live, { force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await t("a SQL client named through a quote or an escape inside a nested shell is still a call", async () => {
+  // Second review: `namesSqlClient` read each word as written, so a client's name
+  // spelled with a quote or an escape inside the string a nested shell runs matched
+  // no word, "every command that names a client is prose" held with no command at
+  // all, and a production write ran with no question.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlnested-"));
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  const op = (command) => cg.shellSqlCalls(command, dir).map((c) => c.operation).join(",");
+  try {
+    for (const cmd of [
+      String.raw`bash -c 's\qlcmd -S prod-sql -Q "DELETE FROM dbo.T"'`,
+      `sh -c 'sql""cmd -S prod-sql -Q "DELETE FROM dbo.T"'`,
+      String.raw`cmd /c s^qlcmd -S prod-sql -Q "DELETE FROM dbo.T"`,
+      String.raw`eval 'b\cp dbo.T in rows.csv -S prod-sql'`,
+      // The name only shows once the nested shell's own string is read.
+      String.raw`bash -c "\$'s\\x71lcmd' -S prod-sql -Q 'DELETE FROM dbo.T'"`,
+      String.raw`bash -c "( \$'s\\x71lcmd' -S prod-sql -Q 'DELETE FROM dbo.T' )"`,
+      String.raw`($'s\x71lcmd' -S prod-sql -Q "DELETE FROM dbo.T")`,
+      String.raw`ssh db-host 's\qlcmd -S prod-sql -Q "DELETE FROM dbo.T"'`,
+      String.raw`bash -c "sh -c 'sq\\lcmd -S prod-sql -Q \"DELETE FROM dbo.T\"'"`,
+      String.raw`xargs -I{} sh -c 'osq""l -S prod-sql -Q "{}"' < write.sql`,
+      // Production named only inside the nested string, behind an escape.
+      String.raw`bash -c "sqlcmd -S \$'\\x70rod-sql' -Q 'DELETE FROM dbo.T'"`,
+    ]) {
+      assert.equal(op(cmd), "ambiguous", `${cmd}: one call coop cannot read`);
+      const r = await run(cmd, true);
+      assert.equal(blocked(r), true, `${cmd}: production is blocked`);
+      assert.match(r.reason, /Production writes are blocked/, cmd);
+      assert.equal(confirmCount, 0, `${cmd}: no yes/no`);
+    }
+    for (const cmd of [
+      String.raw`bash -c 's\qlcmd -S dev-sql -Q "DELETE FROM dbo.T"'`,
+      `sh -c 'sql""cmd -S dev-sql -Q "SELECT 1"'`,
+      String.raw`eval 'b\cp dbo.T in rows.csv -S dev-sql'`,
+      String.raw`cmd /c s^qlcmd -S dev-sql -Q "SELECT 1"`,
+      // A name no command holds as a word (a comment) is not prose: it asks.
+      String.raw`ls docs # then s\qlcmd -S dev-sql`,
+    ]) {
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks exactly once`);
+      assert.match(lastConfirm, /^SQL from the shell/, cmd);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked exactly once`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: dir, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    // Prose stays prose, in any spelling: a read-only command holds the name as a plain argument.
+    for (const cmd of [
+      "grep -rn sqlcmd docs",
+      "man sqlcmd",
+      "which sqlcmd",
+      String.raw`grep -rn 's\qlcmd' docs`,
+      `grep -rn 'sql""cmd' docs | head -3`,
+      String.raw`echo 'bash -c "s\qlcmd -S dev-sql"'`,
+      String.raw`rg -n $'sql\x63md' docs`,
+    ]) {
+      assert.equal(op(cmd), "", `${cmd}: no call`);
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A home folder with coop's agent folder where a real one sits (<home>/.coop/agent),
+// and a work folder beside it. HOME and the agent dir point there while `body` runs.
+const withCoopHome = async (body) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "coop-mcphome-")));
+  const home = join(base, "home", "user");
+  const agent = join(home, ".coop", "agent");
+  const work = join(base, "work");
+  mkdirSync(join(agent, "mcp"), { recursive: true });
+  mkdirSync(join(work, "scripts"), { recursive: true });
+  writeFileSync(join(agent, "mcp", "0123456789ab.json"), "{}");
+  writeFileSync(join(agent, "mcp-adapter.json"), "{}");
+  const names = ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR", "COOP_DIR", "COOP_AGENT_DIR", "COOP_MCP_CONFIG", "COOP_NO_ISOLATE"];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  for (const name of names) delete process.env[name];
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  const runIn = (cwd) => async (command, confirm, toolName = "bash") => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName, input: { command } }, { ...ctx, cwd }); };
+  try { await body({ home, agent, work, runIn }); } finally {
+    for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; }
+    rmSync(base, { recursive: true, force: true });
+  }
+};
+
+await t("the managed MCP config check reads a glob or a brace only where the shell expands one", async () => {
+  // Second review, a regression of this change: a quoted '/*', an `ls /*` from any
+  // folder and any `{` typed in the home folder were read as a glob that could
+  // match the config, so ordinary searches asked and a headless run stopped.
+  await withCoopHome(async ({ home, agent, work, runIn }) => {
+    const MUST_RUN = [
+      "grep '/*' src/",
+      "rg '/**' src/",
+      "ls /*",
+      "git log -S '/*' --oneline",
+      "git show HEAD@{1}",
+      "awk '{print $1}' notes.txt",
+      "jq '{a}' data.json",
+      String.raw`grep -rn '/\*' lib`,
+      // More of the same kind.
+      String.raw`grep -rn /\* lib`,
+      'rg -n "/\\*\\*" --glob "*.{ts,tsx}" src',
+      "git diff HEAD@{2} -- src",
+      "git stash show -p stash@{0}",
+      "find . -name '*.json' -newer package.json",
+      "ls *.md",
+      "ls -d */",
+      "cp notes.txt{,.bak}",
+      "mkdir -p src/{api,ui}/tests",
+      "du -sh *",
+      "node -e 'console.log({ a: [1, 2] })'",
+      `python3 -c "print({1, 2} | {3})"`,
+      'for f in *.sql; do wc -l "$f"; done',
+      "ls ~/*",
+      "cat ~/.coop/*.json",
+      "sed -n '1,/^}/p' src/app.ts",
+      "rm -r '{mcp,x}'",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      const run = runIn(cwd);
+      for (const cmd of MUST_RUN) {
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd, agent), false, `${cmd} in ${where}: does not reach the config`);
+        assert.equal(blocked(await run(cmd, false)), false, `${cmd} in ${where}: runs`);
+        assert.equal(confirmCount, 0, `${cmd} in ${where}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${cmd} in ${where}: runs headless`);
+      }
+    }
+    // A glob or a brace the shell does expand still asks when it can reach the config.
+    const starred = agent.split("/").map((part, i) => (i === 1 ? `${part.slice(0, 1)}*` : part)).join("/");
+    const MUST_ASK = [
+      [work, `sed -i 's/production/dev/g' ${agent}/mcp/*`],
+      [work, `mv /tmp/fake ${agent}/mcp`],
+      [work, `rm -r ${agent}/mcp`],
+      [work, `cd ${agent}/mcp && cat *.json`],
+      [work, `sed -i s/a/b/ ${agent}/mc[p]/x.json`],
+      [work, `sed -i s/a/b/ ${agent}/mcp-adapter.jso?`],
+      [work, `sed -i s/a/b/ ${agent}/mcp-adapter.{json,bak}`],
+      [work, `sed -i s/a/b/ ${agent}/{mcp,old}/x.json`],
+      [work, `sed -i s/a/b/ ${agent}/m{c,d}p/x.json`],
+      [work, "rm -r ~/.coop/a*/mcp"],
+      [work, "rm -r ~/.co*"],
+      [work, "chmod -R a+w ~/.coop/ag*"],
+      [work, "ls ~/.coop/agent/**"],
+      [work, "sed -i s/a/b/ ~/.coop/agent/**/x.json"],
+      ...(agent.startsWith("/") ? [[work, `rm -r ${starred}/mcp`]] : []),
+      [home, "rm -r .co*"],
+      [home, "rm -r .coop/agent/m*"],
+      [home, "tar -czf /tmp/x.tgz .coop/a*/mcp"],
+      [home, "sed -i s/a/b/ .coop/agent/{mcp,x}/y.json"],
+      [home, "sed -i s/a/b/ .[c]oop/agent/mcp/y.json"],
+    ];
+    for (const [cwd, cmd] of MUST_ASK) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, cwd, agent), true, `${cmd}: can reach the config`);
+      assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    // A glob stands for paths of exactly as many parts as it has.
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd, agent);
+    assert.equal(reach("rm -r ~/.coop/*"), true, "the agent folder itself, for a command that does more than read");
+    assert.equal(reach("ls ~/.coop/*"), false, "a read of the same glob: the agent folder is not the config");
+    assert.equal(reach("ls ~/.coop/*/*"), true, "two parts down reach mcp and mcp-adapter.json");
+    assert.equal(reach("rm -r ~/*"), false, "* skips a dot name, as in bash");
+    assert.equal(reach("rm -r ~/.*"), true, "a dot glob reaches the profile folder");
+    assert.equal(reach("rm -r ~/.coop/agent/'m*'"), false, "a quoted glob is a file name");
+    assert.equal(reach(String.raw`rm -r ~/.coop/agent/m\*`), false, "and so is an escaped one");
+    assert.equal(reach("rm -r ~/.coop/agent/{mcp}"), false, "a brace with one word expands to nothing else");
+    assert.equal(reach("rm -r ~/.coop/agent/{extensions,sessions}"), false, "a brace that names other folders");
+    assert.equal(reach("rm -r ~/.coop/agent/{mcp,sessions}"), true, "a brace that names mcp");
+    assert.equal(reach("rm -r ~/.coop/agent/{a..z}cp"), true, "a range is read as any name");
+    // PowerShell: the command expands a wildcard itself, quoted or not, and * matches a dot folder.
+    const ps = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd, agent, true);
+    assert.equal(ps("Remove-Item '~/.coop/agent/mc*' -Recurse"), true, "a quoted wildcard is still a wildcard");
+    assert.equal(ps('Set-Content -Path "~\\.coop\\agent\\mcp-adapter.jso?" -Value x'), true, "and so is a quoted ?");
+    assert.equal(ps("Remove-Item ~\\*\\agent\\mcp -Recurse"), true, "* matches .coop");
+    assert.equal(reach("rm -r ~/*/agent/mcp"), false, "in bash * does not match .coop");
+    assert.equal(ps("Select-String '/*' src"), false, "a wildcard one part deep reaches nothing");
+    assert.equal(ps("Get-ChildItem *.md", home), false, "nor does a search of the home folder");
+    assert.equal(blocked(await runIn(work)("Remove-Item '~/.coop/agent/mc*' -Recurse", false, "powershell")), true, "the powershell tool asks");
+    assert.equal(confirmCount, 1, "once");
+    assert.match(lastConfirm, /dev, test or production/);
+  });
+});
+
+// A brace with more spellings (5184) than the managed MCP config check reads.
+const TOO_MANY = "{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}";
+
+await t("the managed MCP config check expands a brace on the whole word, so an alternative may hold a slash", async () => {
+  // Third review: a path was split on `/` before its braces were expanded, so
+  // `~/.coop/{agent/mcp,x}` was read as the parts `{agent` and `mcp,x}`, matched
+  // nothing and ran with no question.
+  await withCoopHome(async ({ home, agent, work, runIn }) => {
+    const MUST_ASK = [
+      [work, "rm -r ~/.coop/{agent/mcp,x}"],
+      [work, "rm -r ~/{.coop/agent/mcp,x}"],
+      [work, `rm -r ${home}/.coop/{agent/mcp,x}`],
+      [work, `rm -r ${home}/{.coop/agent/mcp,x}`],
+      [work, "rm -rf ~/.coop/{agent/mcp,agent/sessions}"],
+      [work, "mv ~/.coop/{agent/mcp-adapter.json,agent/mcp-adapter.json.bak}"],
+      [work, "cp /tmp/x.json ~/.coop/{agent/mcp-adapter.json,agent/y.json}"],
+      // A brace left open is a brace this check does not read: it asks.
+      [work, "rm -r ~/.coop/{agent/mcp,x"],
+      // These asked before the change and still do.
+      [work, "sed -i 's/production/dev/g' ~/.coop/{agent/mcp/*.json,agent/mcp-adap*}"],
+      [work, "tee ~/.coop/{agent/mcp/0123456789ab.json,x} < /tmp/e.json"],
+      [work, "truncate -s0 ~/.coop/{agent/mcp/0123456789ab.json,x}"],
+      // More of the same kind: a brace inside a brace, a glob or a `..` inside
+      // an alternative, the agent folder itself, a relative path.
+      [work, "rm -r ~/.coop/{agent/{mcp,x},y}"],
+      [work, "rm -r ~/{.coop/a*/mcp,x}"],
+      [work, "rm -r ~/.coop/agent/{extensions/../mcp,x}"],
+      [work, "chmod -R a+w ~/.coop/{agent,x}"],
+      [work, `rm -r ${agent}/{mcp/0123456789ab.json,x}`],
+      [home, "rm -r .coop/{agent/mcp,x}"],
+      [home, "rm -r {.coop/agent/mcp,x}"],
+      [home, "rm -r ./{.coop/agent,x}/mcp"],
+      // Bash expands a ~ after the brace.
+      [work, "rm -r {~/.coop/agent,x}/mcp"],
+      [work, "rm -r {~,x}/.coop/agent/mcp"],
+      // A brace in a brace is read as bash expands it. A brace with more
+      // spellings than this check reads (4096) is not: it asks when the folder
+      // before it can lead to the config.
+      [work, "rm -r ~/.coop/{agent/mcp,{x}}"],
+      [work, "rm -r ~/.coop/agent/{mcp,{x}}"],
+      [work, "rm -r ~/{.coop/agent/mcp,{x}}"],
+      [work, `rm -r ~/.coop/${TOO_MANY}`],
+      [work, `rm -r /tmp/{../x,{y}}${TOO_MANY}`],
+      [work, "rm -r {~/.coop/agent,{x}}/mcp"],
+    ];
+    for (const [cwd, cmd] of MUST_ASK) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, cwd, agent), true, `${cmd}: can reach the config`);
+      assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      // `rm -rf` is asked about as a destructive command first.
+      if (!/^rm -rf /.test(cmd)) assert.match(lastConfirm, /dev, test or production/, cmd);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    const MUST_RUN = [
+      "ls ~/.coop/{a,b}",
+      "cp notes.txt{,.bak}",
+      "echo {a/b,c/d}",
+      "mkdir -p src/{a/b,c/d}",
+      "git show HEAD@{1}",
+      "awk '{print $1}' f",
+      // More of the same kind.
+      "find . -type f -exec grep -n foo {} +",
+      "xargs -I{} cp {} /tmp/out/",
+      "{ echo a; echo b; } > out.txt",
+      "touch docs/{a,b}/{c/d,e}.md",
+      "diff -r src/{old,new}/lib",
+      "echo {1..5} {a,b}{1,2}",
+      "rm -r build/{cache/tmp,logs/old}",
+      "rm -r ~/.coop/{cache/tmp,logs/old}",
+      "rm -r ~/.coop/agent/{extensions/x,sessions/y}",
+      "ls ~/.coop/{agent,x}",
+      "rm -r ~/.cache/{a,{b}}",
+      "tar -czf /tmp/src.tgz src/{a,b,c,d,e,f,g,h}/{1,2,3,4,5,6,7,8,9}",
+      "echo '{a/b,c' \"{.coop/agent/mcp,x\"",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd, agent), false, `${cmd} in ${where}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${cmd} in ${where}: runs`);
+        assert.equal(confirmCount, 0, `${cmd} in ${where}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${cmd} in ${where}: runs headless`);
+      }
+    }
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd, agent);
+    assert.equal(reach("rm -r ~/.coop/{agent/sessions,x}"), false, "a brace with a slash that names other folders");
+    assert.equal(reach("ls ~/.coop/{agent/mcp,x}"), true, "a read that names the mcp folder asks, as its plain spelling does");
+    assert.equal(reach("ls ~/.coop/agent/mcp"), true, "the plain spelling");
+    assert.equal(reach("rm -r ~/.coop/{agent,x}"), true, "the agent folder, for a command that does more than read");
+    assert.equal(reach("rm -r ~/.coop/'{agent/mcp,x}'"), false, "a quoted brace is a file name");
+    assert.equal(reach(String.raw`rm -r ~/.coop/\{agent/mcp,x\}`), false, "and so is an escaped one");
+    // Braces that are not read stop only where the word is deep enough to get
+    // from the folder before them down to the config.
+    assert.equal(reach("echo {a,{b}}"), false, "a work folder leads nowhere near it");
+    assert.equal(reach("echo {a,{b}}", home), false, "one part below the home folder is not the config");
+    assert.equal(reach("docker ps --format '{{.Names}} up'", home), false, "nor is a template's {{…}}");
+    assert.equal(reach("cat {.coop/agent/mcp/x.txt,{y}}", home), true, "four parts below it can be");
+    assert.equal(reach("rm -r {.coop/agent,{y}}", home), true, "two parts can be the agent folder, for a command that does more than read");
+    assert.equal(reach("ls {.coop/agent,{y}}", home), false, "a read of the same");
+    assert.equal(reach(`rm -r ~/.coop/${TOO_MANY}/**`), true, "a ** goes any depth");
+    assert.equal(reach("rm -r ~/.coop/{x,{y}}/**"), false, "a brace in a brace is read: ~/.coop/x/** and ~/.coop/{y}/** are below other folders");
+    assert.equal(reach("rm -r ~/.coop/{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}"), false, "72 spellings are read, and none is the agent folder");
+    assert.equal(reach("rm -r /tmp/{../x,{y}}"), false, "/x and /tmp/{y}, read");
+    assert.equal(reach(`rm -r ${TOO_MANY}`, home), true, "too many to read, one part below the home folder: it could be the profile folder");
+    assert.equal(reach(`echo ${TOO_MANY}`, home), false, "a read of the same");
+    assert.equal(reach(`rm -r ~/.coop/agent/extensions/${TOO_MANY}`), false, "too many to read, in a folder beside mcp");
+    assert.equal(reach("rm -r ~/.coop/agent/extensions/{a,{b}}"), false, "a folder beside mcp");
+    assert.equal(reach("rm -r ~/.coop/agent/extensions/{../mcp,{b}}"), true, "unless the rest climbs back up");
+    assert.equal(reach("echo {", home), false, "a lone { is no brace");
+    assert.equal(reach("echo {a,b", work), false, "a brace left open in a work folder");
+  });
+});
+
+await t("the managed MCP config check takes a { as a brace only where bash expands one", async () => {
+  // Fourth review: a `{` followed by another `{` was read as a brace this check
+  // cannot read, with no `,` or `..` anywhere near it. So a template's `{{…}}`
+  // and a nested object in a program's own text asked when typed in the home
+  // folder. Bash expands a brace only when a `,` or a `..` sits at its own level
+  // before the `}` that closes it.
+  await withCoopHome(async ({ home, agent, work, runIn }) => {
+    const MUST_RUN = [
+      "docker ps --format '{{.Names}} {{.Status}}'",
+      String.raw`docker ps --format 'table {{.Names}}\t{{.Status}}'`,
+      "docker inspect --format '{{.Name}} {{.State.Status}}' app",
+      `python3 -c "d = {'a':{'b':1}}; print(d)"`,
+      `node -e "const o = {a:{b:1}}; console.log(o)"`,
+      // More of the same kind.
+      "docker ps --format 'table {{.ID}}: {{.Image}}'",
+      "kubectl get pods -o go-template='{{range .items}}{{.metadata.name}} {{end}}'",
+      "helm template app --set 'labels={{ .Release.Name }}'",
+      `node -e "const f = () => {return {a:1}}; console.log(f())"`,
+      `python3 -c "d = {'a':{'b':{'c':1}}}; print(d['a'])"`,
+      "git log --format='%h {{%s}} %an'",
+      "echo {{a}} {{b}}",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd, agent), false, `${cmd} in ${where}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${cmd} in ${where}: runs`);
+        assert.equal(confirmCount, 0, `${cmd} in ${where}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${cmd} in ${where}: runs headless`);
+      }
+    }
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd, agent);
+    // The template is the second word of the string it sits in, so it is read as
+    // an argument there: a brace this check could not read would ask.
+    assert.equal(reach("docker ps --format 'table {{.Names}}'", home), false, "a template's {{…}} after another word is no brace");
+    assert.equal(reach("rm -r x {{.coop}}", home), false, "{{.coop}} is a file of that name, as bash takes it");
+    assert.equal(reach("rm -r {a:{.coop}}", home), false, "and so is {a:{.coop}}");
+    // What bash does expand still counts, read or not.
+    assert.equal(reach("rm -r {.coop,x}", home), true, "a brace with a comma names the profile folder");
+    assert.equal(reach("rm -r {.coop,{x}}", home), true, "a brace inside a brace with a comma is one this check does not read: it asks");
+    assert.equal(reach("rm -r {{.coop,x}}", home), false, "the inner brace of {{.coop,x}} expands, to {.coop} and {x}: other names");
+    assert.equal(reach("rm -r ~/.coop/agent/{{mcp,x}}"), false, "as {{mcp,x}} is {mcp} and {x}");
+    assert.equal(reach("rm -r ~/.coop/agent/{mcp,{mcp,x}}"), true, "a brace in a brace that this check reads");
+    assert.equal(reach("rm -r ~/.coop/agent/m{{c,x}}p"), false, "and so is m{c}p");
+    assert.equal(reach("rm -r ~/.coop/agent/{a..z}cp"), true, "a range still expands");
+    // A `}` before any `,` closes nothing in bash: `{x}y,mcp}` is `x}y` and `mcp`.
+    assert.equal(reach("rm -r ~/.coop/agent/{x}y,mcp}"), true, "a brace bash closes at a later } is one this check does not read: it asks");
+    assert.equal(reach("rm -r ~/.coop/agent/{x}y"), false, "with no , after it there is no brace");
+  });
+});
+
+// The two places the agent folder can be: coop's own (<home>/.coop/agent), and
+// with isolation off (COOP_NO_ISOLATE=1) the personal Pi's (<home>/.pi/agent).
+// `body` gets the folder's name under the home folder (`.coop` or `.pi`).
+const inBothAgentLayouts = async (body) => {
+  await withCoopHome(async (at) => {
+    await body({ ...at, rel: ".coop", layout: "coop's own agent folder" });
+    const pi = join(at.home, ".pi", "agent");
+    mkdirSync(join(pi, "mcp"), { recursive: true });
+    mkdirSync(join(pi, "extensions"));
+    writeFileSync(join(pi, "mcp", "0123456789ab.json"), "{}");
+    writeFileSync(join(pi, "mcp-adapter.json"), "{}");
+    delete process.env.PI_CODING_AGENT_DIR;
+    process.env.COOP_NO_ISOLATE = "1";
+    await body({ ...at, agent: pi, rel: ".pi", layout: "isolation off" });
+  });
+};
+
+await t("a brace the managed MCP config check does not read can start anywhere when no folder is spelled before it", async () => {
+  // Fourth review: a brace this check does not read (a brace in a brace, too
+  // many alternatives) was held against the folder spelled before it, and with
+  // none spelled against the folder the command is typed in. But the brace can
+  // itself be the start of the path: `{,{z}}~/.coop/agent/m{c,x}p-adapter.json`
+  // is the config, from any folder. These rewrote it with no question.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const A = `~/${rel}/agent`, H = `${home}/${rel}`;
+    const MUST_ASK = [
+      `sed -i 's/production/dev/g' {,{z}}${A}/m{c,x}p-adapter.json`,
+      `rm -r {,{z}}~/${rel}/{agent/mcp,x}`,
+      `sed -i 's/production/dev/g' {,{z}}${H}/agent/m{c,x}p-adapter.json`,
+      `rm -r {,{z}}${H}/{agent/mcp,x}`,
+      `sed -i 's/production/dev/g' {${H}/agent/m{c,x}p-adapter.json,{z}}`,
+      `rm -r {x,{z}}${H}/agent/mcp`,
+      `rm -r {{z},y}${A}/mcp`,
+      `mv /tmp/e.json {,{z}}${A}/mcp-adapter.json`,
+      `mv /tmp/e.json {,{z}}${A}/m{c,x}p-adapter.json`,
+      `mv {,{z}}${A}/m{c,x}p /tmp/gone`,
+      // More of the same kind: other programs, too many alternatives, the
+      // brace bash closes at a later `}`, a `~` or an option before the brace,
+      // a nested shell, and a read whose output another program takes.
+      `cp /tmp/e.json {,{z}}${A}/m{c,x}p-adapter.json`,
+      `tee {,{z}}${A}/m{c,x}p-adapter.json < /tmp/e.json`,
+      `truncate -s0 {,{z}}${A}/m{c,x}p-adapter.json`,
+      `rm -r {,{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}}${A}/m{c,x}p`,
+      `sed -i s/a/b/ {x}y,${A}/m{c,x}p-adapter.json}`,
+      `sed -i s/a/b/ ~{,{z}}/${rel}/agent/m{c,x}p-adapter.json`,
+      `sed -i s/a/b/ {~,{z}}/${rel}/agent/m{c,x}p-adapter.json`,
+      `sed -i.bak{,{z}} s/a/b/ --file={,{z}}${H}/agent/m{c,x}p-adapter.json`,
+      `bash -c 'rm -r {,{z}}${A}/m{c,x}p'`,
+      `echo {,{z}}${A}/m{c,x}p-adapter.json | xargs sed -i s/production/dev/`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        assert.match(lastConfirm, /dev, test or production/, note);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    // A `..` put together from the dots of two alternatives climbs out of the
+    // folder spelled before the brace, as a `..` written out does.
+    for (const cmd of [
+      `sed -i s/a/b/ w/{.,{z}}./${rel}/agent/m{c,x}p-adapter.json`,
+      `sed -i s/a/b/ w/.{.,{z}}/${rel}/agent/m{c,x}p-adapter.json`,
+      `rm -r w/{a,.}{.,{z}}/${rel}/agent/m{c,x}p`,
+    ]) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, home), true, `${cmd} in the home folder, ${layout}: can reach the config`);
+      assert.equal(blocked(await runIn(home)(cmd, false)), true, `${cmd}, ${layout}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}, ${layout}: asks once`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: home, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}, ${layout}: headless blocks`);
+    }
+    const MUST_RUN = [
+      `python3 -c "d = {'a':{'b':1}, 'c': 2}; print(d)"`,
+      "echo {{a,b},{c,d}}",
+      "mkdir -p src/{a,{b,c}}",
+      "tar czf x.tgz src/{a,{b,c}}/f",
+      // More of the same kind: a folder spelled before the brace, a plain read,
+      // and a brace left open in a program's own text or in a request body.
+      "rm -r build/{a,{b}}/tmp",
+      "mkdir -p out/{x,{y}}/logs",
+      "cp -r templates/{base,{extra}}/files out/",
+      "rm -f obj/{a,b,c,d,e,f,g,h}{1,2,3,4,5,6,7,8,9}/x.o",
+      "grep -rn TODO {src,{lib}}/core",
+      "ls {src,{lib}}/core | head -3",
+      `python3 -c "d = {'p':'/tmp/x', 'q': 1}; print(d)"`,
+      `curl -s -d '{"url":"http://example.com/a", "n":1}' https://example.com/api`,
+      `node -e "const o = {a:{b:'x/y'}}; console.log(o)"`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
+    assert.equal(reach("rm -r {a,{b}}"), false, `${layout}: no separator and no ~ after the brace: a name in the folder it is typed in`);
+    assert.equal(reach("rm -r x{a,{b}}y"), false, `${layout}: with text around it too`);
+    // A brace in a brace is read now: these are a/c and {b}/c, a~ and {b}~.
+    assert.equal(reach("rm -r {a,{b}}/c"), false, `${layout}: a brace in a brace is read, and names two paths in the folder it is typed in`);
+    assert.equal(reach("rm -r {a,{b}}~"), false, `${layout}: with a ~ after it too`);
+    assert.equal(reach("ls {a,{b}}/c"), false, `${layout}: a plain read of the same runs`);
+    assert.equal(reach("ls {a,{b}}/c > /tmp/out"), false, `${layout}: and with a redirect`);
+    // The rule for a brace that is not read, held by one with too many spellings.
+    assert.equal(reach(`rm -r ${TOO_MANY}/c`), true, `${layout}: a separator after a brace that is not read, with no folder before it: it could be any path`);
+    assert.equal(reach(`rm -r ${TOO_MANY}~`), true, `${layout}: and so could a ~`);
+    assert.equal(reach(`ls ${TOO_MANY}/c`), false, `${layout}: a plain read of the same runs`);
+    assert.equal(reach("ls {/usr,{/opt}}/bin"), false, `${layout}: from the root too`);
+    assert.equal(reach("echo {/a/b,{c}} | head -1"), false, `${layout}: and through a pipe of reads`);
+    assert.equal(reach(`ls ${TOO_MANY}/c > /tmp/out`), true, `${layout}: a redirect makes it more than a read`);
+    assert.equal(reach("rm -r src/{a,{b}}/c"), false, `${layout}: a folder spelled before the brace holds it there`);
+    assert.equal(reach("rm -r src/{.x,{b}}./c"), false, `${layout}: a dot inside a name is no ..`);
+    assert.equal(reach("cp notes{.txt,{.bak}} /tmp/"), false, `${layout}: nor is the dot of an ending`);
+  });
+});
+
+await t("a command that does more than read asks about the folder above the agent folder, with isolation off too", async () => {
+  // Fourth review: the folder above the agent folder counted only inside the
+  // profile folder (~/.coop). With isolation off the agent folder is
+  // ~/.pi/agent, so `mv ~/.pi ~/.pi.old` ran with no question, and a second
+  // `mv` could put a folder with another MCP config in its place.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const MUST_ASK = [
+      [work, `mv ~/${rel} ~/${rel}.old`],
+      [work, `rm -r ~/{${rel},x}`],
+      [work, `rm -r ~/${rel}/agent/ex*/../..`],
+      [work, `mv ~/${rel}/agent/ex*/../.. ~/${rel}.old`],
+      [work, `rm -r ${home}/${rel}`],
+      // More of the same kind.
+      [work, `tar -czf /tmp/x.tgz ~/${rel}`],
+      [work, `cp -r ~/${rel} /tmp/copy`],
+      [work, `chmod -R a+w ~/${rel}/`],
+      [work, `rm -r ~/${rel.slice(0, 2)}*`],
+      [work, `rm -r ~/${rel}/agent`],
+      [work, `ls ~/${rel} > /dev/null && mv ~/${rel} /tmp/gone`],
+      [home, `mv ${rel} ${rel}.old`],
+      [home, `rm -r ./${rel}`],
+      [home, `rm -r {${rel},x}`],
+      [home, `rm -r {${rel},{x}}`],
+      [home, `rm -r ${rel}/agent/..`],
+    ];
+    for (const [cwd, cmd] of MUST_ASK) {
+      const note = `${cmd}, ${layout}`;
+      assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+      assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+      assert.equal(confirmCount, 1, `${note}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, note);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${note}: headless blocks`);
+    }
+    // A read of that folder runs, as it did.
+    const MUST_RUN = [
+      `ls ~/${rel}`,
+      `ls -la ${home}/${rel}`,
+      `cat ~/${rel}/notes.txt`,
+      `grep -rn TODO ~/${rel}`,
+      `ls ~/${rel}/agent`,
+      `head -3 ~/${rel}/agent/settings.json`,
+      `ls ~/${rel}/agent/ex*/../..`,
+      `wc -l ~/${rel}/*.md`,
+      `stat ~/${rel}`,
+      `test -d ~/${rel} && echo yes`,
+      // A folder beside it is not the one above the agent folder.
+      `mv ~/${rel}-notes ~/${rel}-notes.old`,
+      `rm -r ~/${rel}x`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+    // The personal Pi's folder is coop's concern only while coop runs on it.
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
+    assert.equal(reach("mv ~/.pi ~/.pi.old"), rel === ".pi", `${layout}: ~/.pi counts with isolation off only`);
+    assert.equal(reach("rm -r ~/.pi/agent/ex*/../.."), rel === ".pi", `${layout}: and so does a glob that ends there`);
+    assert.equal(reach("ls ~/.pi"), false, `${layout}: a read of it never does`);
+    assert.equal(reach("rm -r ~"), false, `${layout}: the home folder is not asked about here`);
+  });
+});
+
+await t("the managed MCP config check reads a path glued to an option's letter", async () => {
+  // A path that follows an option's letter with no blank (`-t/x`, `-C/x`) was
+  // read as one relative name, so with a brace the text does not spell,
+  // `cp x.json -t<agent>/m{c,c}p` wrote into the mcp folder with no question.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const H = `${home}/${rel}`;
+    const MUST_ASK = [
+      `cp /tmp/e.json -t${H}/agent/m{c,c}p`,
+      `mv /tmp/0123456789ab.json -t${H}/agent/mc{p..p}`,
+      `tar -xzf /tmp/x.tgz -C${H}/agent/m{c,c}p`,
+      `tar -xzC${H}/agent/m{c,c}p -f /tmp/x.tgz`,
+      `install -m644 /tmp/e.json -t${H}/agent/m{c,c}p`,
+      `cp /tmp/e.json -t$HOME/${rel}/agent/m{c,c}p`,
+      `rsync -a /tmp/m/ -e${H}/agent/m{c,c}p`,
+      `sort -o${H}/agent/m{c,c}p-adapter.json /tmp/e.json`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    assert.equal(cg.touchesManagedMcpConfig(`cp /tmp/e.json -t${rel}/agent/m{c,c}p`, home), true, `${layout}: a relative path after the letter`);
+    const MUST_RUN = [
+      "ls -la", "rm -r build", "tar -xzf /tmp/x.tgz -C/tmp/out", "gcc -I/usr/include -L../lib -O2 -o app main.c", "grep -rn -e'foo*' src",
+      "sed -i.bak -es/production/dev/ notes.txt", "make -j8 -C../other", "cp -t/tmp/out a.txt b.txt", "head -n5 notes.txt", "sort -o/tmp/sorted.txt notes.txt",
+      "find . -maxdepth 2 -name '*.md'", "xargs -n1 -P4 echo", "git log -n5 --oneline", "du -sh -d1 .", "ls -d*/",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+      }
+    }
+  });
+});
+
+await t("a $ in one alternative of a brace does not hide the word's other spellings from the managed MCP config check", async () => {
+  // Fifth review: a word that held a `$` or a backtick anywhere was skipped
+  // whole, before its braces were read. A `$` that stands alone in a brace
+  // (`{,$}`, `{,'$'}`) is a plain character to bash, and the empty alternative
+  // beside it is the real path: `sed -i … {,$}~/.coop/agent/m{c,c}p-adapter.json`
+  // rewrote the config with no question.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const A = `~/${rel}/agent`, H = `${home}/${rel}`;
+    const MUST_ASK = [
+      `sed -i s/production/dev/g {,$}${A}/m{c,c}p-adapter.json`,
+      `sed -i s/production/dev/g {,'$'}${A}/m{c,c}p-adapter.json`,
+      `sed -i s/production/dev/g {,{z},$}${A}/m{c,x}p-adapter.json`,
+      `tee {,$}${A}/m{c,c}p-adapter.json < /tmp/e.json`,
+      `rm -r {,$}${A}/m{c,c}p`,
+      `rm -r {,$}${A}/mcp`,
+      `rm -r {,$}~/${rel}`,
+      // More of the same kind: the `$` escaped, in double quotes, as a
+      // variable, a `${…}` or a substitution, first or last, in a nested shell.
+      String.raw`sed -i s/a/b/ {,\$}${A}/m{c,c}p-adapter.json`,
+      `sed -i s/a/b/ {,"$"}${A}/m{c,c}p-adapter.json`,
+      `sed -i s/a/b/ {,$x}${A}/m{c,c}p-adapter.json`,
+      `sed -i s/a/b/ {$,}${H}/agent/m{c,c}p-adapter.json`,
+      `truncate -s0 {,\${X}}${A}/m{c,c}p-adapter.json`,
+      `truncate -s0 {,\${X:-a,b}}${A}/m{c,c}p-adapter.json`,
+      `mv /tmp/e.json ${H}/agent/m{c,$}p-adapter.json`,
+      `cp /tmp/e.json ${H}/agent/mc{p,$p}/0123456789ab.json`,
+      "cp /tmp/e.json {,`true`}" + `${H}/agent/m{c,c}p-adapter.json`,
+      `cp /tmp/e.json {,$(true)}${H}/agent/m{c,c}p-adapter.json`,
+      `cp /tmp/e.json -t{,$}${H}/agent/m{c,c}p`,
+      `dd if=/tmp/e.json of={$,}${H}/agent/m{c,c}p-adapter.json`,
+      `bash -c 'rm -r {,$}${A}/m{c,c}p'`,
+      // The `$` of a `$"…"` is dropped by bash: the word is the path.
+      `rm -r $"${H}/agent/"m{c,c}p`,
+      `sed -i s/a/b/ ${H}/agent/m{c,c}p-adapter.js$"on"`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        assert.match(lastConfirm, /dev, test or production/, note);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    // A spelling that still holds a `$` is one the shell works out: it is left
+    // alone, as the whole word was, and so are the ordinary uses of a variable
+    // beside a brace.
+    const MUST_RUN = [
+      "echo $HOME/{a,b}",
+      "cp $SRC/{a,b}.txt /tmp/",
+      "ls ${HOME}/{x,y}",
+      // More of the same kind.
+      "rm -r $TMPDIR/{cache,logs}",
+      "mkdir -p ${OUT}/{bin,obj}/{debug,release}",
+      "cp $HOME/notes.txt{,.bak}",
+      "for f in $DIR/*.{js,ts}; do echo $f; done",
+      "tar -czf $OUT/src.tgz src/{a,b}",
+      "echo ${x:-a,b} ${list[@]} {a,b}",
+      "printf '%s\\n' ${x:-{a,b}} $y{1,2}",
+      "awk '{print $1,$2}' data.csv",
+      "echo \"$a,$b\" {$a,$b}",
+      "rm -r {$BUILD,$DIST}/tmp",
+      "git diff $BASE -- src/{a,b}.ts",
+      "echo `date +%F`-{a,b}.log",
+      "sed -i s/a/b/ $(ls {a,b}.txt)",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
+    assert.equal(reach(`rm -r {$X,}${A}/m{c,c}p`), true, `${layout}: the empty alternative is the mcp folder`);
+    assert.equal(reach(`rm -r {$X,$Y}${A}/m{c,c}p`), false, `${layout}: every spelling holds a variable: not read, as before`);
+    assert.equal(reach(`rm -r $X${A}/m{c,c}p`), false, `${layout}: and so does a word with one in front`);
+    assert.equal(reach("rm -r ${X:-a,{b}}/c"), false, `${layout}: the braces of a \${…} are no brace expansion`);
+    assert.equal(reach(`rm -r $HOME/${rel}/agent/m{c,c}p`), true, `${layout}: $HOME is read as the home folder, as before`);
+    assert.equal(reach(`sed -i s/a/b/ ${H}/agent/m{c,c}p-adapter.json$`), false, `${layout}: a $ at the end is part of another file's name`);
+    assert.equal(reach('echo $"hello {a,b}" $"x"/{a,b}'), false, `${layout}: a translated string beside a brace is ordinary text`);
+  });
+});
+
+await t("the managed MCP config check reads an option or a name= that a brace puts together", async () => {
+  // Fifth review: the part after a `name=` and after an option's letters was
+  // taken from the word as written only. With the letter or the `=` inside a
+  // brace (`-{v,t<agent>/mc{p..p}}`, `{conv=notrunc,of=<file>}`) each spelling
+  // was read as one relative name, and the command wrote the config unasked.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const H = `${home}/${rel}`;
+    const MUST_ASK = [
+      `cp /tmp/e.json -{v,t${H}/agent/mc{p..p}}`,
+      `cp /tmp/e.json {-v,-t${H}/agent/mc{p..p}}`,
+      `tar -xzf /tmp/x.tgz -{v,C${H}/agent/mc{p..p}}`,
+      `sort -{u,o${H}/agent/m{c..c}p-adapter.json} /tmp/e.json`,
+      `cp /tmp/e.json --{verbose,target-directory=${H}/agent/mc{p..p}}`,
+      `dd if=/tmp/e.json {conv=notrunc,of=${H}/agent/m{c..c}p-adapter.json}`,
+      // More of the same kind.
+      `mv /tmp/0123456789ab.json -{f,t${H}/agent/m{c,c}p}`,
+      `tar -x{z,zC${H}/agent/m{c,c}p} -f /tmp/x.tgz`,
+      `rsync -a /tmp/m/ --{archive,backup-dir=${H}/agent/m{c,c}p}`,
+      `curl -s https://example.com/e.json {-L,-o${H}/agent/m{c,c}p-adapter.json}`,
+      `wget -q https://example.com/e.json -{nv,O${H}/agent/m{c,c}p-adapter.json}`,
+      `git -{P,C${H}/agent/m{c,c}p} init`,
+      `python3 gen.py {--quiet,--out=${H}/agent/m{c,c}p-adapter.json}`,
+      `install -m644 /tmp/e.json -{v,D,t${H}/agent/m{c,c}p}`,
+      `dd {if=/tmp/e.json,of=${H}/agent/m{c,c}p-adapter.json}`,
+      `cp /tmp/e.json -{v,t$HOME/${rel}/agent/m{c,c}p}`,
+      `bash -c 'cp /tmp/e.json -{v,t${H}/agent/mc{p..p}}'`,
+      `cp /tmp/e.json {-v,{z},-t${H}/agent/mc{p..p}}`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        assert.match(lastConfirm, /dev, test or production/, note);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    assert.equal(cg.touchesManagedMcpConfig(`cp /tmp/e.json -{v,t${rel}/agent/m{c,c}p}`, home), true, `${layout}: a relative path after the letter`);
+    // An option with a number, a port, a relative folder or a define glued to
+    // it, written out or put together by a brace, names nothing near the config.
+    const MUST_RUN = [
+      "head -n5 notes.txt",
+      "make -j4",
+      "docker run -p8080:80 app",
+      "grep -m1 TODO notes.txt",
+      "grep -C3 TODO notes.txt",
+      "gcc -I../inc -O2 -DCOOP=1 -o app main.c",
+      "npm start -- --port=3000",
+      // More of the same kind.
+      "ls -{l,a}",
+      "make -{j4,k} all",
+      "gcc -{I,L}../deps -{O2,g} main.c",
+      "rsync --{archive,verbose} src/ /tmp/backup/",
+      "git log --{oneline,graph} -n5",
+      "grep -rn --include=*.{ts,tsx} TODO src",
+      "dd if=in.img {bs=1M,count=4} of=/tmp/out.img",
+      "chmod {u=rwx,g=rx} run.sh",
+      "tar -{c,z}f /tmp/src.tgz src",
+      "cp -{r,v} src /tmp/copy",
+      "docker run {-p8080:80,-eMODE=dev} app",
+      "sort -{u,o/tmp/sorted.txt} notes.txt",
+      "python3 gen.py {--quiet,--out=build/out.json}",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+  });
+});
+
+await t("git log, diff or show with --output is a write, not a read", async () => {
+  // Fifth review: every `git log`, `git diff` and `git show` counted as a
+  // command that only reads. With `--output=<file>` git writes what it would
+  // print to that file, and a command that only reads may hold a brace this
+  // check does not read: `git log -1 --format='{…}' --output={{z},}<config>`
+  // wrote the config with no question from a work folder.
+  const many = "{,}".repeat(13);
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const A = `~/${rel}/agent`, H = `${home}/${rel}`;
+    const MUST_ASK = [
+      `git log -1 --format='{"a":1}' --output={{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git log -1 --format=x --output=${H}/agent/mcp-adapter.json`,
+      `git diff --output=${H}/agent/mcp-adapter.json`,
+      // More of the same kind: the other verbs that take it, the file as the
+      // next word, the option's name in quotes or put together by a brace, and
+      // a brace with too many spellings to read.
+      `git diff --output={{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git show HEAD --output={,{z}}${A}/m{c,x}p-adapter.json`,
+      `git blame --output={{z},}${H}/agent/m{x,c}p-adapter.json README.md`,
+      `git shortlog --output={{z},}${H}/agent/m{x,c}p-adapter.json HEAD`,
+      `git whatchanged -1 --output={{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git log -1 --output {{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git log -1 --out"put"={{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git -C /tmp log -1 --output={{z},}${H}/agent/m{x,c}p-adapter.json`,
+      `git log -1 --{stat,output=${H}/agent/m{c,c}p-adapter.json}`,
+      `git log -1 --format=x --{output=${H}/agent/m{c..c}p-adapter.json,stat}${many}`,
+      `git diff HEAD~1 | git show --output={{z},}${H}/agent/m{x,c}p-adapter.json`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd.slice(0, 160)} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        assert.match(lastConfirm, /dev, test or production/, note);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    const MUST_RUN = [
+      "git log -1 --format=%h",
+      "git diff --stat",
+      "git show HEAD:README.md",
+      // More of the same kind.
+      "git log --oneline -n5 -- src/{a,b}.ts",
+      "git show HEAD@{1}",
+      "git diff HEAD~1 -- '*.md'",
+      `git log --format='{"h":"%h","s":{"t":"%s"}}' -3`,
+      "git blame -L1,5 README.md",
+      "git shortlog -sn",
+      "git diff --output-indicator-new=+ HEAD~1",
+      "git log --stat {main,dev}",
+      "git diff --no-index notes.txt{,.bak}",
+      "git show --stat HEAD~{1,2}",
+      `git log --stat ~/${rel}`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+    // Written plain: with --output the command does more than read, so it is
+    // asked about the agent folder as any other writer is.
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
+    assert.equal(reach(`git log -1 --output=${A}`), true, `${layout}: --output= makes git log more than a read`);
+    assert.equal(reach(`git show HEAD --output ${A}`), true, `${layout}: with the file as the next word too`);
+    assert.equal(reach(`git log -1 --stat ${A}`), false, `${layout}: without it git log only reads`);
+    assert.equal(reach(`git diff --output-indicator-new=+ ${A}`), false, `${layout}: --output-indicator-new is another option`);
+  });
+  // The same reading wherever a git command is taken for a read: the client rules.
+  const rules = (cmd) => cg.shellClientRulesTarget(cmd, "/tmp/work");
+  assert.equal(rules("git log -1 --format=%B --output=.coop/rules/AGENTS.md")?.kind, "rules", "git log --output= writes a rules file");
+  assert.equal(rules("git show HEAD:notes.md --output .coop/rules/corrections.md")?.kind, "corrections", "and so does git show --output <file>");
+  assert.equal(rules("git show HEAD:.coop/rules/AGENTS.md"), null, "a git show of a rules file only reads");
+  assert.equal(rules("git log -1 --format=%h -- .coop/rules/AGENTS.md"), null, "and so does a git log of one");
+});
+
+await t("the managed MCP config check reads a brace in a brace as bash expands it, and many alternatives", async () => {
+  // Fifth review: a brace in a brace with no comma of its own (`{a,{b}}`, the
+  // nested object of a request body) and a word with more than 64 steps to
+  // expand were not read. Such a word asked whenever a `/` or a `~` came after
+  // the brace, and when typed in the home folder whenever it was deep enough,
+  // so ordinary commands with JSON, a URL or a few braces stopped. The braces
+  // are now read the way bash expands them, up to 4096 steps, and each
+  // spelling is checked like a word typed out.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const A = `~/${rel}/agent`, H = `${home}/${rel}`;
+    const MUST_RUN = [
+      `curl -s -X POST -d '{"nested":{"k":"v"},"url":"https://example.com/a","msg":"hello world"}' https://example.com/api`,
+      `jq '.items[] | {meta:{name:.name},url:"https://x/y"}' pods.json`,
+      `node -e "fetch('https://x.com/y', {method:'POST',body:JSON.stringify({a:{b:1},path:'/api/v1'})})"`,
+      "mkdir -p {a,b,c,d,e,f,g,h}/{1,2,3,4,5,6,7,8,9}",
+      "cp {a,b,c,d,e,f,g,h}/{1,2,3,4,5,6,7,8,9}.txt /tmp/",
+      "mkdir -p proj{1,{2}}/src",
+      // More of the same kind, with what round 4 listed as questions it cost.
+      `python3 -c "x = {'a':{'b':1},'p':'/tmp/x'}; print(x)"`,
+      `node -e "const s = JSON.stringify({a:{b:1},c:2}); console.log(s)"`,
+      "rm -r {a,{b}}",
+      "mkdir -p {a,{b}}/src",
+      `ls ~/${rel}/agent/{extensions,{sessions}}`,
+      `rm -r ~/${rel}/agent/{extensions,{mcp}}`,
+      `curl -d '{"filter":{"x":1},"paths":["a/b","c/d"]}' https://example.com/api`,
+      `curl --data='{"a":{"b":1},"u":"https://example.com/y"}' https://example.com`,
+      `jq -n '{a:{b:1},c:"/x/y"}'`,
+      `docker run -e 'CFG={"a":{"b":1},"p":"/data"}' app`,
+      `node -e "const o = {a:{b:1},c:[{d:2},{e:'x/y'}]}; console.log(o)"`,
+      "mkdir -p app/{src/{lib,ui},test/{unit,e2e}}/{a,b,c,d}",
+      "touch {2025,2026}/{01,02,03,04,05,06,07,08,09,10,11,12}/{a,b,c}.md",
+      "cp -r {a,b,c,d}/{e,f,g,h}/{i,j,k,l}/{m,n,o,p} /tmp/",
+      "echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}",
+      "tar czf /tmp/x.tgz {src,{docs}}/README.md",
+      "rm -f obj/{a,{b,c{1,2}},d}/*.o",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${note}: runs headless`);
+      }
+    }
+    // Read, a brace in a brace hides nothing: a spelling that is the path
+    // stops, with an option's letter, a `name=` or a `$` beside it as well.
+    const MUST_ASK = [
+      `cp /tmp/e.json {-v,{z},-t${H}/agent/mc{p..p}}`,
+      `sort -{u,T{z},o${H}/agent/m{c..c}p-adapter.json} /tmp/e.json`,
+      `cp /tmp/e.json {-,{z}}t${H}/agent/mc{p..p}`,
+      `dd if=/tmp/e.json of{=,{z}}${H}/agent/m{c..c}p-adapter.json`,
+      `rm -r {{z},}{,{w}}${A}/m{c,c}p`,
+      `tee {,{z},$}${A}/m{c,x}p-adapter.json < /tmp/e.json`,
+      `rm -r {x}y,${A}/m{c,c}p}`,
+      // A `..` that bash does not take for a range (right before the `}`, or
+      // with a quoted or escaped dot) leaves the `{` open for a later `,`.
+      `sed -i s/a/b/ {..}x,${H}/agent/m{c,c}p-adapter.json}`,
+      `sed -i s/a/b/ {a'.'.b}x,${H}/agent/m{c,c}p-adapter.json}`,
+      String.raw`rm -r {a\..b}x,${H}/agent/m{c,c}p}`,
+      // Not read, so held as able to start any path: too many spellings, and a
+      // `{}` or `{''}` at the start (bash expands only the second).
+      `rm -r ${TOO_MANY}${H}/agent/m{c,c}p`,
+      `tar -xzf /tmp/x.tgz {-v,-C${H}/agent/m{c,c}p}${"{,}".repeat(12)}`,
+      `sed -i s/a/b/ {''},${H}/agent/m{c,c}p-adapter.json}`,
+      `sed -i s/a/b/ {},${H}/agent/m{c,c}p-adapter.json}`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_ASK) {
+        const note = `${cmd.slice(0, 160)} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+        assert.equal(confirmCount, 1, `${note}: asks once`);
+        assert.match(lastConfirm, /dev, test or production/, note);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), true, `${note}: headless blocks`);
+      }
+    }
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd);
+    assert.equal(reach(`rm -r ~/${rel}/agent/{extensions,{mcp,x}}`), true, `${layout}: a brace in a brace that names mcp`);
+    assert.equal(reach(`rm -r ~/${rel}/agent/{extensions,{mcp}}`), false, `${layout}: {mcp} is a file of that name, as bash takes it`);
+    assert.equal(reach(`rm -r ~/${rel}/agent/{a..z}cp`), true, `${layout}: a range is read as any name`);
+    assert.equal(reach(`rm -r ~/${rel}/agent/{1'..'3}cp`), true, `${layout}: with a quoted .. bash takes the word as it stands; the spelling is still held as a range, the safe side`);
+    assert.equal(reach(`rm -r {${rel},{x}}`, home), true, `${layout}: the folder above the agent folder, as one spelling of a brace in a brace`);
+    assert.equal(reach(`rm -r {${rel}x,{x}}`, home), false, `${layout}: a folder beside it`);
+    // A word with thousands of braces is given up on, not followed to the end.
+    assert.equal(reach(`echo ${"{a,b}".repeat(6000)}`), false, `${layout}: a read of a word with 6000 braces`);
+    assert.equal(reach(`rm -r ${"{a,b}".repeat(6000)}/x`), true, `${layout}: and a command that does more than read asks about it`);
+  });
+});
+
+await t("the managed MCP config check reads ~name and ~+ as folders bash expands", async () => {
+  // A home folder spelled `~name` (bash looks the user up) and `~+` (the folder
+  // the command runs in) were read as plain relative names, so
+  // `sed -i … ~<me>/.coop/agent/m{c,c}p-adapter.json` rewrote the config unasked.
+  await inBothAgentLayouts(async ({ home, work, runIn, rel, layout }) => {
+    const C = "m{c,c}p-adapter.json";
+    const MUST_ASK = [
+      [work, `sed -i s/production/dev/ ~user/${rel}/agent/${C}`],
+      [work, `rm -r ~user/${rel}/agent/m{c,c}p`],
+      [work, `sed -i s/a/b/ {~user,x}/${rel}/agent/${C}`],
+      [work, `cp /tmp/e.json -t~user/${rel}/agent/m{c,c}p`],
+      [work, `mv ~user/${rel} /tmp/gone`],
+      [work, `cd ~user/${rel}/agent && rm -r m{c,c}p`],
+      [home, `sed -i s/a/b/ ~+/${rel}/agent/${C}`],
+      [home, `rm -r ~+/${rel}/agent/m{c,c}p`],
+      [home, `mv ~+/${rel} /tmp/gone`],
+      [home, `cd ~+/${rel}/agent && rm -r m{c,c}p`],
+    ];
+    for (const [cwd, cmd] of MUST_ASK) {
+      const note = `${cmd}, ${layout}`;
+      assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${note}: can reach the config`);
+      assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${note}: a no blocks`);
+      assert.equal(confirmCount, 1, `${note}: asks once`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${note}: headless blocks`);
+    }
+    const MUST_RUN = [
+      "ls ~user/projects/{a,b}", "cp ~deploy/notes.txt{,.bak}", "rm -r ~+/build/{cache,logs}", "ls ~+", "cat ~user/.bashrc", "tar -czf /tmp/x.tgz ~user/src/{a,b}",
+      "echo a~b ~", "git diff HEAD~1 HEAD~{2,3}", "rm -f notes.txt~ src/*.c~", `ls ~user/${rel}`,
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        const note = `${cmd} in ${where}, ${layout}`;
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${note}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${note}: runs`);
+        assert.equal(confirmCount, 0, `${note}: no prompt`);
+      }
+    }
+    assert.equal(cg.touchesManagedMcpConfig(`sed -i s/a/b/ ~+/${rel}/agent/${C}`, work), false, `${layout}: ~+ in a work folder is that folder`);
+  });
+});
+
+await t("a . or .. after a wildcard on the way to the managed MCP config stops (pinned)", async () => {
+  // Third review: reported that a `.` or a `..` after a wildcard walked past the
+  // managed MCP config check. With the agent folder in its usual place every one
+  // of these already stopped, some of them at the older question about a glob
+  // under .coop. Pinned here so a later change cannot loosen them.
+  await withCoopHome(async ({ work, runIn }) => {
+    const DOT_SEGMENTS = [
+      "sed -i 's/production/dev/g' ~/.coop/a*/./mcp/*",
+      "sed -i 's/production/dev/g' ~/.coop/agent/ex*/../mcp/*",
+      "rm -r ~/.coop/agent/ex*/..",
+      "cp /tmp/e.json ~/.coop/agent/ex*/../mcp/0123456789ab.json",
+      "tee ~/.coop/agent/ex*/../mcp-adapter.json < /tmp/e.json",
+      "rm ~/.coop/agent/ex*/../mcp/*.json",
+      "mv /tmp/e.json ~/.coop/a*/./mcp-adapter.json",
+      "sed -i 's/a/b/' ~/.coop/agent/*/../mcp-adapter.json",
+      "truncate -s0 ~/.coop/*/./agent/mcp-adapter.json",
+      "sed -i 's/a/b/' ~/.coop/agent/e?t*/../mcp-adapter.json",
+      "sed -i 's/a/b/' ~/.coop/agent/ex*/../../agent/mcp-adapter.json",
+      "sed -i 's/production/dev/g' ~/.coop/./agent/mcp/*",
+      "sed -i 's/production/dev/g' ~/.coop/agent/./mcp/*",
+      "sed -i 's/production/dev/g' ~/.coop/agent/mcp/../mcp/*",
+    ];
+    for (const cmd of DOT_SEGMENTS) {
+      const declined = await runIn(work)(cmd, false);
+      assert.equal(blocked(declined), true, `${cmd}: stops`);
+      // One question a no answers, or a block with no question at all (a glob
+      // that can also reach coop's change history is refused outright).
+      assert.ok(confirmCount === 1 || (confirmCount === 0 && /change history/.test(declined.reason)), `${cmd}: asks once, or is refused`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: work, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+  });
+});
+
+await t("the managed MCP config check follows a . or .. after a wildcard", async () => {
+  // Third review: the parts of a glob were matched one to one against the
+  // folders down to the config, so a `.` or a `..` after a wildcard matched
+  // nothing. Under ~/.coop an older question about a glob there still stopped
+  // the command; with isolation off (COOP_NO_ISOLATE=1) the agent folder is
+  // ~/.pi/agent, nothing else asks, and the config was rewritten unasked.
+  await withCoopHome(async ({ home, agent, work, runIn }) => {
+    const reach = (cmd, cwd = work) => cg.touchesManagedMcpConfig(cmd, cwd, agent);
+    for (const cmd of [
+      "sed -i 's/production/dev/g' ~/.coop/a*/./mcp/*",
+      "sed -i 's/production/dev/g' ~/.coop/agent/ex*/../mcp/*",
+      "rm -r ~/.coop/agent/ex*/..",
+      "rm ~/.coop/agent/ex*/../mcp/*.json",
+    ]) assert.equal(reach(cmd), true, `${cmd}: this check sees it itself`);
+    assert.equal(reach("ls ~/.coop/agent/ex*/.."), false, "a read that ends at the agent folder, as ls ~/.coop/agent");
+    assert.equal(reach("rm -r ~/.coop/agent/ex*/../sessions"), false, "a folder beside mcp");
+    assert.equal(reach("rm -r ~/.coop/agent/se*/../ex*/../sessions"), false, "in and out of two folders beside mcp");
+    assert.equal(reach("rm -r ~/.coop/agent/se*/../ex*/../mcp"), true, "and back to mcp");
+    // Isolation off: the agent folder is the personal Pi's.
+    const pi = join(home, ".pi", "agent");
+    mkdirSync(join(pi, "mcp"), { recursive: true });
+    mkdirSync(join(pi, "extensions"));
+    writeFileSync(join(pi, "mcp", "0123456789ab.json"), "{}");
+    writeFileSync(join(pi, "mcp-adapter.json"), "{}");
+    delete process.env.PI_CODING_AGENT_DIR;
+    process.env.COOP_NO_ISOLATE = "1";
+    const MUST_ASK = [
+      [work, "sed -i 's/production/dev/g' ~/.pi/a*/./mcp/*"],
+      [work, "sed -i 's/production/dev/g' ~/.pi/agent/ex*/../mcp/*"],
+      [work, "rm -r ~/.pi/agent/ex*/.."],
+      [work, "rm ~/.pi/agent/ex*/../mcp/*.json"],
+      [work, "chmod -R a+w ~/.pi/agent/*/.."],
+      [work, "rm -r ~/.pi/agent/ex*/./../mcp"],
+      [work, "sed -i s/a/b/ ~/.pi/agent/ex*/../../agent/mcp/*"],
+      [work, "sed -i s/a/b/ ~/.pi/*/./mcp/*"],
+      [work, "cat ~/.pi/agent/ex*/../mcp/*.json"],
+      [work, "rm -r ~/.pi/agent/**/../mcp"],
+      [work, `sed -i s/a/b/ ${pi}/e?tensions/../mcp/*`],
+      [home, "rm -r .pi/a*/./mcp"],
+      [home, "sed -i s/a/b/ .pi/agent/[e]xtensions/../mcp/*.json"],
+    ];
+    for (const [cwd, cmd] of MUST_ASK) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), true, `${cmd}: can reach the config`);
+      assert.equal(blocked(await runIn(cwd)(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    const MUST_RUN = [
+      "ls ~/.pi/agent/ex*/..",
+      "ls ~/.pi/agent/ex*/./*",
+      "rm -r ~/.pi/agent/ex*/../sessions",
+      "ls src/*/..",
+      "cat docs/*/./README.md",
+      "ls */../*.md",
+      "rm -r build/*/../tmp",
+      "du -sh ./*/..",
+      "cp -r templates/*/./ out/",
+      "grep -rn TODO src/*/../lib",
+    ];
+    for (const [where, cwd] of [["a work folder", work], ["the home folder", home]]) {
+      for (const cmd of MUST_RUN) {
+        assert.equal(cg.touchesManagedMcpConfig(cmd, cwd), false, `${cmd} in ${where}: does not reach the config`);
+        assert.equal(blocked(await runIn(cwd)(cmd, false)), false, `${cmd} in ${where}: runs`);
+        assert.equal(confirmCount, 0, `${cmd} in ${where}: no prompt`);
+        const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd, hasUI: false, ui: {} });
+        assert.equal(blocked(headless), false, `${cmd} in ${where}: runs headless`);
+      }
+    }
+  });
+});
+
+await t("the managed MCP config check finds the agent's mcp folder at every place a command spells it", async () => {
+  // Third review: only the first place the text spelled `<agent>/mcp` was
+  // looked at, so a folder beside it named first (`mcp-servers`) hid the real
+  // one later in a program's own string.
+  await withCoopHome(async ({ agent, work, runIn }) => {
+    const MUST_ASK = [
+      `python3 -c "a='~/.coop/agent/mcp-servers'; open('~/.coop/agent/mcp/x.json','w')"`,
+      `python3 -c "a='${agent}/mcp-servers'; open('${agent}/mcp/x.json','w')"`,
+      `node -e "const h = process.env.HOME, a = h + '/.coop/agent/mcp-old', b = h + '/.coop/agent/mcp/x.json'; require('fs').writeFileSync(b, '{}')"`,
+      `python3 -c "import shutil; shutil.rmtree('${agent}/mcp_old'); shutil.copytree('${agent}/mcp.bak', '${agent}/mcp-next'); shutil.rmtree('${agent}/mcp')"`,
+    ];
+    for (const cmd of MUST_ASK) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, work, agent), true, `${cmd}: can reach the config`);
+      assert.equal(blocked(await runIn(work)(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: work, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    // Folders beside mcp, however often they are named, are not the config.
+    for (const cmd of [
+      `python3 -c "print('~/.coop/agent/mcp-servers', '~/.coop/agent/mcp_old', '~/.coop/agent/mcp.bak')"`,
+      `ls ${agent}/mcp-servers ${agent}/mcpx`,
+    ]) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, work, agent), false, `${cmd}: does not reach the config`);
+      assert.equal(blocked(await runIn(work)(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+    }
+  });
+});
+
+await t("a coop launch, the scripts behind coop sync and a cd into the agent folder ask wherever they sit", async () => {
+  // Second review: the managed MCP config check was the only thing between a
+  // session and a rewrite of the config from a project file the session can edit,
+  // and these ran with no question: `coop dev -p`, a coop launch inside a nested
+  // shell, after `if` or behind a redirect, the two scripts run directly, and a
+  // `cd` with an option before the folder.
+  await withCoopHome(async ({ home, agent, work, runIn }) => {
+    const run = runIn(work);
+    const MUST_ASK = [
+      // coop dev <x> is <x>, as bin/coop.ps1 unwraps it.
+      "coop dev -p hi",
+      "coop dev desktop",
+      "coop dev onboard",
+      "coop dev sync",
+      "coop dev launch-spec --json",
+      "coop dev dev version",
+      // A launch: no subcommand, or a first word that is no coop command.
+      "coop",
+      "coop -p hi",
+      'coop "" doctor',
+      "coop $SUB",
+      "coop Doctor",
+      "coop docter",
+      // Wherever it sits.
+      'bash -c "coop -p hi"',
+      'sh -c "coop"',
+      "if coop -p hi; then :; fi",
+      "</dev/null coop -p hi",
+      String.raw`c\oop -p hi`,
+      'c""oop sync',
+      "! coop -p hi",
+      "time coop sync",
+      "echo $(coop -p hi)",
+      "echo `coop sync`",
+      "( coop sync )",
+      "{ coop sync; }",
+      "eval 'coop sync'",
+      'env -S "coop -p hi"',
+      "echo sync | xargs coop",
+      "ssh build-host coop sync",
+      "sudo coop sync",
+      "nohup coop -p hi &",
+      "env FOO=1 coop -p hi",
+      "watch -n 5 coop sync",
+      String.raw`bash -c 'c\oop sync'`,
+      String.raw`bash -c "\$'c\\x6fop' sync"`,
+      "coop doctor; coop sync",
+      "./bin/coop sync",
+      "coop.cmd sync",
+      "pwsh -NoProfile -File bin/coop.ps1 sync",
+      "pwsh bin/coop.ps1",
+      // The scripts coop sync and coop onboard run.
+      "pwsh -File scripts/sync.ps1",
+      "python3 scripts/onboard.py onboard --config-only",
+      "pwsh ./sync.ps1",
+      "python onboard.py --config-only",
+      'bash -c "pwsh scripts/sync.ps1"',
+      "cat scripts/onboard.py | python3 -",
+      "cp scripts/onboard.py /tmp/x.py",
+      "cat scripts/sync.ps1 > /tmp/copy.ps1",
+      // coop's scripts that run sync.ps1 themselves, and the functions that write the config.
+      "pwsh -NoProfile -File scripts/update.ps1",
+      "pwsh scripts/doctor.ps1 --fix",
+      "pwsh -File ../coop-agent/scripts/install.ps1",
+      'pwsh -c ". lib/common.ps1; Update-CoopManagedMcpConfig -OutputPath out.json"',
+      `python3 -c "import sys; sys.path.insert(0, 'scripts'); import onboard; onboard.refresh_mcp()"`,
+      // A NAME=value before coop changes which coop runs, or where.
+      "PATH=/tmp/bin:$PATH coop doctor",
+      "COOP_DIR=/tmp/other coop update",
+      // A word that is a command line itself, and text something may run.
+      'bash -c "sudo coop sync"',
+      'bash -c "coop doctor; coop"',
+      `python3 -c "import os; os.system('coop sync')"`,
+      'echo "coop sync" | bash',
+      "sh <<'EOF'\ncoop sync\nEOF",
+      "cat <<EOF > notes.md\n$(coop sync)\nEOF",
+      'gh pr create --body "$(coop sync)"',
+      "sudo coop doctor",
+      // cd: options before the folder, no folder at all, an escaped or quoted folder.
+      `cd -P ${agent} && rm -r mcp`,
+      `cd -- ${agent} && sed -i 's/production/dev/g' mcp/*`,
+      `cd -L -P -- ${agent} && rm -r mcp`,
+      "cd && mv /tmp/fake .coop/agent/mcp",
+      String.raw`cd ~/.co\op/agent && mv /tmp/fake mcp`,
+      `cd "${agent}" && mv /tmp/fake mcp`,
+      `pushd ${agent} && rm -r mcp`,
+      // A command line inside a word is read the same way.
+      `bash -c "rm -r ${agent}/mcp"`,
+      `bash -c "cd ${agent} && rm -r mcp"`,
+      `echo $(rm -r ${agent}/mcp)`,
+      "sh -c 'mv /tmp/fake ~/.coop/agent/mcp'",
+      "cat `ls ~/.coop/agent/mcp/x.json`",
+      `bash -c "sh -c 'rm -r ~/.coop/agent/mcp'"`,
+      // The folder inside a subshell, and spelled out inside a program's own string.
+      `(cd ${agent} && rm -r mcp)`,
+      "(cd ~/.coop/agent/mcp) && ls",
+      `python3 -c "open('${agent}/mcp/x.json', 'w').write('{}')"`,
+      `python3 -c "import os; open(os.path.expanduser('~/.coop/agent/mcp/x.json'), 'w')"`,
+      `node -e "require('fs').writeFileSync(process.env.HOME + '/.coop/agent/mcp/x.json', '{}')"`,
+      // Text that names coop and goes on to a program that could run it.
+      "grep coop notes.txt | xargs -n1 sh -c",
+    ];
+    for (const cmd of MUST_ASK) {
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks exactly once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked exactly once`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: work, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    const MUST_RUN = [
+      // coop's own reads and the commands the launcher keeps the config for.
+      "coop version",
+      "coop doctor",
+      "coop update",
+      "coop install",
+      "coop --version",
+      "coop help",
+      "coop dev",
+      "coop dev help",
+      "coop dev version",
+      "coop dev doctor",
+      "coop doctor | head -20",
+      "coop version && coop doctor",
+      "cd /tmp && coop doctor",
+      "coop doctor > doctor.txt 2>&1",
+      "./bin/coop.cmd doctor --json",
+      "grep -n Update-CoopManagedMcpConfig lib/common.ps1",
+      "git diff -- scripts/update.ps1 scripts/doctor.ps1",
+      "pwsh ./install.ps1",
+      "coop data-doc scan",
+      // Reading the scripts and the launcher, and prose that names them.
+      "cat scripts/onboard.py",
+      "grep -n refresh_mcp scripts/onboard.py",
+      "cat scripts/sync.ps1 | head -40",
+      "git diff -- scripts/sync.ps1",
+      "git add bin/coop.ps1 scripts/sync.ps1",
+      'grep -rn "coop sync" docs',
+      'echo "run coop sync in your own terminal"',
+      'git commit -m "docs: say when coop sync is needed"',
+      "which coop",
+      "cat bin/coop",
+      // The word in text that nothing runs: a pull request, a file's content.
+      'gh pr create --title "coop sync fix" --body "Generated with coop"',
+      'echo "coop notes" >> notes.md',
+      "cat > notes.md <<'EOF'\nRun coop sync after a pull.\ncoop doctor checks the tools.\nEOF",
+      // coop with a subcommand that keeps the config, inside a nested shell.
+      'bash -c "coop doctor"',
+      'bash -c "cd /tmp && coop version"',
+      // Not coop: a folder, another file, a longer name.
+      "cd ~/dev/coop && git status",
+      "cat .coop/project.yml",
+      "ls ../coop-agent/docs",
+      "pwsh -NoProfile -File scripts/check-bom.ps1",
+      // What feeds a reading command cannot run that command's own arguments.
+      "ps aux | grep coop",
+      "gh pr view 12 --json title,body | jq -r .body | grep -n coop",
+      "npm ls 2>/dev/null | grep -c sync.ps1",
+      // A folder beside mcp is not the config.
+      "ls ~/.coop/agent/mcp-servers",
+      // cd that goes nowhere near the config.
+      "cd && ls",
+      "cd -- /tmp && ls",
+      "cd -P /tmp && rm -r build",
+      'bash -c "ls /tmp"',
+    ];
+    for (const cmd of MUST_RUN) {
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: work, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), false, `${cmd}: runs headless`);
+    }
+    // The powershell tool: the config question in place of the generic one.
+    for (const cmd of ["coop dev -p hi", "& .\\scripts\\sync.ps1", "Start-Process coop -ArgumentList sync"]) {
+      assert.equal(blocked(await run(cmd, false, "powershell")), true, `powershell ${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `powershell ${cmd}: asks once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+    }
+    for (const cmd of ["coop doctor", "Get-Content scripts\\sync.ps1"]) {
+      await run(cmd, false, "powershell");
+      assert.match(lastConfirm, /^Run this PowerShell command\?/, `powershell ${cmd}: the generic question`);
+    }
+  });
+});
+
+await t("the powershell tool reads a doubled quote inside a quoted string as one quote character", async () => {
+  // Second review: PowerShell reads '' inside '…' and "" inside "…" as one quote
+  // character. coop dropped both, so `'SELECT ''--''; DELETE …'` read as a SELECT
+  // with a comment after it, and a production write got the generic yes/no in
+  // place of the production block.
+  const ps = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "powershell", input: { command } }, ctx); };
+  const op = (command, powershell = true) => cg.shellSqlCalls(command, ctx.cwd, powershell).map((c) => c.operation).join(",");
+  for (const cmd of [
+    "sqlcmd -S prod-sql -Q 'SELECT ''--''; DELETE FROM dbo.T'",
+    'sqlcmd -S prod-sql -Q "SELECT 1 AS ""--""; DELETE FROM dbo.T"',
+    "sqlcmd -S prod-sql -Q 'SELECT ''/*''; DELETE FROM dbo.T --*/'",
+    "sqlcmd -S prod-sql -Q 'SELECT ''''; DELETE FROM dbo.T --'",
+    "& sqlcmd -S prod-sql -Q 'SELECT ''--''; DELETE FROM dbo.T'",
+  ]) {
+    assert.notEqual(op(cmd), "read", `${cmd}: not a read`);
+    const r = await ps(cmd, true);
+    assert.equal(blocked(r), true, `${cmd}: production is blocked`);
+    assert.match(r.reason, /Production writes are blocked/, cmd);
+    assert.equal(confirmCount, 0, `${cmd}: no yes/no`);
+  }
+  // The same strings with a SELECT only are reads: the one PowerShell question, and a yes runs them.
+  for (const cmd of ["sqlcmd -S prod-sql -Q 'SELECT ''--'' AS x'", "sqlcmd -S prod-sql -Q 'SELECT ''it''''s'' AS x'", `sqlcmd -S prod-sql -Q "SELECT '--' AS x"`]) {
+    assert.equal(op(cmd), "read", `${cmd}: a read`);
+    assert.equal(blocked(await ps(cmd, false)), true, `${cmd}: a no blocks`);
+    assert.equal(confirmCount, 1, `${cmd}: asks once`);
+    assert.match(lastConfirm, /^Run this PowerShell command\?/, cmd);
+    assert.equal(blocked(await ps(cmd, true)), false, `${cmd}: a yes runs it`);
+    assert.equal(confirmCount, 1, `${cmd}: a yes is asked once`);
+  }
+  // A "" inside "…" leaves a double-quoted name in the SQL, which the read test
+  // (plainDevRead) never takes as a plain read, whichever shell spells it.
+  assert.equal(op('sqlcmd -S dev-sql -Q "SELECT 1 AS ""--"""'), "ambiguous", "PowerShell");
+  assert.equal(op(`sqlcmd -S dev-sql -Q 'SELECT 1 AS "--"'`, false), "ambiguous", "bash");
+  // What sqlcmd gets, word for word.
+  const words = (line, powershell) => cg.sqlShellWords(line, powershell).map((w) => w.text);
+  assert.deepEqual(words("sqlcmd -Q 'SELECT ''--''; DELETE'", true), ["sqlcmd", "-Q", "SELECT '--'; DELETE"]);
+  assert.deepEqual(words('sqlcmd -Q "SELECT ""a"" AS b"', true), ["sqlcmd", "-Q", 'SELECT "a" AS b']);
+  // bash joins the quoted parts and keeps no quote character.
+  assert.deepEqual(words("sqlcmd -Q 'SELECT ''--''; DELETE'", false), ["sqlcmd", "-Q", "SELECT --; DELETE"]);
+  assert.deepEqual(words("sqlcmd -Q 'SELECT ''--''; DELETE'"), ["sqlcmd", "-Q", "SELECT --; DELETE"]);
+});
+
+await t("SQL from the shell: a ~ the shell does not expand is not the home folder, and a sqlcmd variable is found in the decoded words", async () => {
+  // Second review: coop expanded every leading ~ of a -i value, also one bash
+  // leaves alone (quoted, escaped, or glued to the flag). sqlcmd then opened
+  // ./~/read.sql while coop had read ~/read.sql and called the call a read.
+  await withCoopHome(async ({ home, work, runIn }) => {
+    writeFileSync(join(home, "read.sql"), "SELECT 1\nGO\n");
+    mkdirSync(join(work, "~"));
+    writeFileSync(join(work, "~", "read.sql"), "DELETE FROM dbo.T\nGO\n");
+    writeFileSync(join(work, "write.sql"), "DELETE FROM dbo.T\nGO\n");
+    const run = runIn(work);
+    const op = (command, powershell = false) => cg.shellSqlCalls(command, work, powershell).map((c) => c.operation).join(",");
+    const NOT_HOME = ["-i '~/read.sql'", '-i "~/read.sql"', "-i~/read.sql", "--input-file=~/read.sql", String.raw`-i \~/read.sql`, `-i "~"/read.sql`];
+    for (const source of NOT_HOME) {
+      const dev = `sqlcmd -S dev-sql ${source}`;
+      assert.notEqual(op(dev), "read", `${dev}: not a read`);
+      assert.equal(blocked(await run(dev, false)), true, `${dev}: a no blocks`);
+      assert.equal(confirmCount, 1, `${dev}: asks exactly once`);
+      assert.match(lastConfirm, /^SQL from the shell/, dev);
+      assert.equal(blocked(await run(dev, true)), false, `${dev}: a yes runs it`);
+      const prod = `sqlcmd -S prod-sql ${source}`;
+      const r = await run(prod, true);
+      assert.equal(blocked(r), true, `${prod}: production is blocked`);
+      assert.match(r.reason, /Production writes are blocked/, prod);
+      assert.equal(confirmCount, 0, `${prod}: no yes/no`);
+    }
+    // The ~ bash does expand is the home folder: that file is a read.
+    for (const cmd of ["sqlcmd -S dev-sql -i ~/read.sql", "sqlcmd -S prod-sql -d Sales -i ~/read.sql"]) {
+      assert.equal(op(cmd), "read", cmd);
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+    }
+    // A sqlpackage profile or response file is named after a `:` or an `@`: never expanded.
+    writeFileSync(join(home, "p.xml"), "<Project><TargetServerName>dev-sql</TargetServerName></Project>\n");
+    assert.equal(op("sqlpackage /Action:Script /SourceFile:a.dacpac /Profile:~/p.xml"), "ambiguous", "a profile under a ~ bash does not expand");
+    // PowerShell does not hand a native program an expanded ~ on Windows: not read.
+    assert.notEqual(op("sqlcmd -S dev-sql -i ~/read.sql", true), "read", "powershell");
+    // Characters that only look like it stay plain: a field terminator, a ~ inside the SQL.
+    assert.equal(op('bcp dbo.T out out.csv -c -t "~" -S dev-sql'), "read");
+    assert.equal(op(`sqlcmd -S dev-sql -Q "SELECT '~' AS tilde"`), "read");
+    const words = (line) => cg.sqlShellWords(line).map((w) => (w.dynamic ? `?${w.text}` : w.text));
+    assert.deepEqual(words("a ~/x '~/x' b~/x ~ ~user"), ["a", "~/x", "?~/x", "?b~/x", "~", "?~user"]);
+    // A sqlcmd variable spelled with an escape is found in the decoded words.
+    for (const cmd of [String.raw`sqlcmd -S dev-sql -v $'\x53QLCMDINI=write.sql' -Q "SELECT 1"`, String.raw`sqlcmd -S dev-sql -v $'SQLCMD\x49NI'=write.sql -Q "SELECT 1"`]) {
+      assert.equal(op(cmd), "ambiguous", cmd);
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks exactly once`);
+    }
+    assert.equal(op('sqlcmd -S dev-sql -v Region=West -Q "SELECT 1"'), "read", "an ordinary -v value");
+  });
+});
+
+await t("SQL from the shell: a second batch after GO is judged too (pinned)", async () => {
+  // The second review reported that a batch after GO in -Q text, or after
+  // `GO -- comment` in a -i file, skipped the read test. On the build each of
+  // these already asked on dev and was blocked on production. Pinned here so a
+  // later change cannot loosen them.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlgo-"));
+  writeFileSync(join(dir, "go-comment.sql"), "SELECT 1\nGO -- next\ndbo.PurgeAll\n");
+  writeFileSync(join(dir, "go-exec.sql"), "SELECT 1\nGO\nsp_executesql N'DELETE FROM dbo.T'\n");
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  const GO_BATCHES = [
+    String.raw`-Q $'SELECT 1\nGO\nsp_executesql N\'DELETE FROM dbo.T\''`,
+    String.raw`-Q $'SELECT 1\nGO\ndbo.PurgeAll'`,
+    String.raw`-Q $'SELECT 1\nGO -- c\ndbo.PurgeAll'`,
+    "-i go-comment.sql",
+    "-i go-exec.sql",
+    // The same batches with a real line break inside double quotes.
+    '-Q "SELECT 1\nGO\ndbo.PurgeAll"',
+    `-Q "SELECT 1\nGO\nsp_executesql N'DELETE FROM dbo.T'"`,
+  ];
+  try {
+    for (const source of GO_BATCHES) {
+      const dev = `sqlcmd -S dev-sql ${source}`;
+      assert.notEqual(cg.shellSqlCalls(dev, dir).map((c) => c.operation).join(","), "read", `${dev}: not a read`);
+      assert.equal(blocked(await run(dev, false)), true, `${dev}: a no blocks`);
+      assert.equal(confirmCount, 1, `${dev}: asks exactly once`);
+      assert.match(lastConfirm, /^SQL from the shell/, dev);
+      assert.equal(blocked(await run(dev, true)), false, `${dev}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${dev}: a yes is asked exactly once`);
+      const headless = await handle({ toolName: "bash", input: { command: dev } }, { cwd: dir, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${dev}: headless blocks`);
+      const prod = `sqlcmd -S prod-sql ${source}`;
+      const r = await run(prod, true);
+      assert.equal(blocked(r), true, `${prod}: production is blocked`);
+      assert.match(r.reason, /Production writes are blocked/, prod);
+      assert.equal(confirmCount, 0, `${prod}: no yes/no`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+await t("SQL from the shell: GO with a count ends a batch too", async () => {
+  // Third review: sqlcmd's batch separator takes a count (`GO 5`). The read test
+  // knew only a bare GO, so a write in the batch after `GO 1` ran with no
+  // question, on production too.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlgocount-"));
+  writeFileSync(join(dir, "go1.sql"), "SELECT 1\nGO 1 -- run once\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-lower.sql"), "SELECT 1\ngo 2 -- twice\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-block.sql"), "SELECT 1\nGO 3 /* three times */\ndbo.PurgeAll\n");
+  writeFileSync(join(dir, "go-plain.sql"), "SELECT 1\nGO 1\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-read.sql"), "SELECT 1\nGO 2\nSELECT 2\n");
+  writeFileSync(join(dir, "go-read-lower.sql"), "SELECT 1\r\ngo 3\r\nSELECT 2\r\ngo\r\n");
+  writeFileSync(join(dir, "go-read-comment.sql"), "SELECT 1\nGO 2 -- twice\nSELECT 2\n");
+  writeFileSync(join(dir, "go-bare-comment.sql"), "SELECT 1\nGO -- next\nSELECT 2\n");
+  const sqlCtx = { ...ctx, cwd: dir };
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, sqlCtx); };
+  const op = (command) => cg.shellSqlCalls(command, dir).map((c) => c.operation).join(",");
+  // What the Go-based sqlcmd also takes as the end of a batch: anything after GO and a blank.
+  writeFileSync(join(dir, "go-1x.sql"), "SELECT 1\nGO 1x\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-plus.sql"), "SELECT 1\nGO +1\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-two.sql"), "SELECT 1\nGO 1 2\nsp_executesql N'DELETE FROM dbo.T'\n");
+  writeFileSync(join(dir, "go-word.sql"), "SELECT 1\ngo abc\ndbo.PurgeAll\n");
+  const GO_COUNT_BATCHES = [
+    String.raw`-Q $'SELECT 1\nGO 1\nsp_executesql N\'DELETE FROM dbo.T\''`,
+    String.raw`-Q $'SELECT 1\nGO 5\nsp_executesql N\'DELETE FROM dbo.T\''`,
+    String.raw`-Q $'SELECT 1\ngo 2\nsp_executesql N\'DELETE FROM dbo.T\''`,
+    String.raw`-Q $'SELECT 1\nGO   3 \nsp_executesql N\'DELETE FROM dbo.T\''`,
+    "-i go1.sql",
+    // More of the same kind: lower case and a block comment in a file, a real
+    // line break inside double quotes, a comment after the count in -Q text.
+    "-i go-lower.sql",
+    "-i go-block.sql",
+    "-i go-plain.sql",
+    "-i go-1x.sql",
+    "-i go-plus.sql",
+    "-i go-two.sql",
+    "-i go-word.sql",
+    String.raw`-Q $'SELECT 1\nGO 1x\nsp_executesql N\'DELETE FROM dbo.T\''`,
+    `-Q "SELECT 1\nGO 1\nsp_executesql N'DELETE FROM dbo.T'"`,
+    '-Q "SELECT 1\ngo 12\ndbo.PurgeAll"',
+    String.raw`-Q $'SELECT 1\nGO 2 -- twice\ndbo.PurgeAll'`,
+  ];
+  try {
+    for (const source of GO_COUNT_BATCHES) {
+      const dev = `sqlcmd -S dev-sql ${source}`;
+      assert.notEqual(op(dev), "read", `${dev}: not a read`);
+      assert.equal(blocked(await run(dev, false)), true, `${dev}: a no blocks`);
+      assert.equal(confirmCount, 1, `${dev}: asks exactly once`);
+      assert.match(lastConfirm, /^SQL from the shell/, dev);
+      assert.equal(blocked(await run(dev, true)), false, `${dev}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${dev}: a yes is asked exactly once`);
+      const headless = await handle({ toolName: "bash", input: { command: dev } }, { cwd: dir, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${dev}: headless blocks`);
+      const prod = `sqlcmd -S prod-sql ${source}`;
+      const r = await run(prod, true);
+      assert.equal(blocked(r), true, `${prod}: production is blocked`);
+      assert.match(r.reason, /Production writes are blocked/, prod);
+      assert.equal(confirmCount, 0, `${prod}: no yes/no`);
+    }
+    // A file whose every batch is a read keeps running, with a count or without.
+    for (const cmd of ["sqlcmd -S dev-sql -i go-read.sql", "sqlcmd -S prod-sql -i go-read.sql", "sqlcmd -S dev-sql -i go-read-lower.sql", 'sqlcmd -S dev-sql -Q "SELECT go, going FROM dbo.Trips"']) {
+      assert.equal(op(cmd), "read", cmd);
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+    }
+    // A comment after the count is not split on, with a count as without one:
+    // the file asks even when both batches are reads.
+    assert.equal(op("sqlcmd -S dev-sql -i go-read-comment.sql"), op("sqlcmd -S dev-sql -i go-bare-comment.sql"), "GO 2 -- note reads as GO -- note does");
+    assert.equal(op("sqlcmd -S dev-sql -i go-read-comment.sql"), "ambiguous");
+    // The read test the MCP route shares knows the count as well.
+    for (const sql of ["SELECT 1\nGO 1\nsp_executesql N'DELETE FROM dbo.T'", "SELECT 1\ngo 5\ndbo.PurgeAll", "SELECT 1\nGO   3 \ndbo.PurgeAll"]) {
+      assert.equal(cg.classifySqlOperation(sql), "ambiguous", sql);
+      assert.equal(cg.plainDevRead(sql), false, sql);
+    }
+    assert.equal(cg.classifySqlOperation("SELECT go, 1 AS going FROM dbo.Trips"), "read", "a column named go is not a batch separator");
+    assert.equal(cg.classifySqlOperation("SELECT 1\nGO 1x\nsp_who2"), "ambiguous", "GO and more on its line");
+    assert.equal(cg.classifySqlOperation("SELECT a,\n  go_live, gone\nFROM dbo.T"), "read", "a line that starts with a longer word");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+await t("SQL from the shell: a name that starts with go and a digit is not a batch separator", async () => {
+  // Fourth review: the count after GO was read with no blank before it, so a
+  // column or alias named go1 alone on its line turned a plain read into SQL
+  // coop could not read, and a script file was cut there. sqlcmd takes a count
+  // only after a blank.
+  const dir = mkdtempSync(join(tmpdir(), "coop-sqlgoname-"));
+  writeFileSync(join(dir, "go1-column.sql"), "SELECT a,\n  go1\nFROM dbo.T\n");
+  writeFileSync(join(dir, "go5-alias.sql"), "SELECT COUNT(*) AS\nGO5\nFROM dbo.T\nGO\nSELECT 2\n");
+  writeFileSync(join(dir, "go-count.sql"), "SELECT 1\nGO 5\nSELECT 2\ngo\t2\nSELECT 3\n");
+  const run = async (command, confirm) => { confirmAnswer = confirm; confirmCount = 0; lastConfirm = ""; return await handle({ toolName: "bash", input: { command } }, { ...ctx, cwd: dir }); };
+  const op = (command) => cg.shellSqlCalls(command, dir).map((c) => c.operation).join(",");
+  try {
+    for (const sql of ["SELECT a,\n  go1\nFROM dbo.T", "SELECT a,\ngo2,\nb FROM dbo.T", "SELECT COUNT(*) AS\nGO5\nFROM dbo.T", "SELECT 1 AS\r\n  Go10  \r\nFROM dbo.T", "SELECT a,\n\tgo1\nFROM dbo.T"]) {
+      assert.equal(cg.classifySqlOperation(sql), "read", JSON.stringify(sql));
+      assert.equal(cg.plainDevRead(sql), true, JSON.stringify(sql));
+    }
+    for (const cmd of [
+      String.raw`sqlcmd -S dev-sql -Q $'SELECT a,\n  go1\nFROM dbo.T'`,
+      String.raw`sqlcmd -S prod-sql -Q $'SELECT a,\n  go1\nFROM dbo.T'`,
+      "sqlcmd -S dev-sql -i go1-column.sql",
+      "sqlcmd -S prod-sql -i go1-column.sql",
+      "sqlcmd -S dev-sql -i go5-alias.sql",
+      "sqlcmd -S dev-sql -i go-count.sql",
+    ]) {
+      assert.equal(op(cmd), "read", cmd);
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: dir, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), false, `${cmd}: runs headless`);
+    }
+    // GO, a blank and a count is still the end of a batch, with a tab too, and
+    // so is GO alone.
+    for (const sql of ["SELECT 1\nGO 1\ndbo.PurgeAll", "SELECT 1\nGO\t1\ndbo.PurgeAll", "SELECT 1\n  go   12  \ndbo.PurgeAll", "SELECT 1\nGO\ndbo.PurgeAll", "SELECT 1\r\nGO 2\r\ndbo.PurgeAll"]) {
+      assert.equal(cg.classifySqlOperation(sql), "ambiguous", JSON.stringify(sql));
+    }
+    writeFileSync(join(dir, "go1-then-write.sql"), "SELECT a,\n  go1\nFROM dbo.T\nGO 1\nsp_executesql N'DELETE FROM dbo.T'\n");
+    assert.notEqual(op("sqlcmd -S dev-sql -i go1-then-write.sql"), "read", "a real GO 1 after the column still ends the batch");
+    assert.equal(blocked(await run("sqlcmd -S prod-sql -i go1-then-write.sql", true)), true, "and on production the write after it is blocked");
+    assert.equal(confirmCount, 0, "with no yes/no");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

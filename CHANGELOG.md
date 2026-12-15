@@ -27,11 +27,41 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   the SQL target's environment from coop's managed MCP config
   (`mcp-adapter.json` and the launch copies under `mcp/` in the agent folder)
   on every call, so a session that rewrote that file could call production
-  "dev" and skip the production gate. The read, edit and write tools are now
+  "dev" and skip the production gate. The edit and write tools are now
   blocked from writing those files, through links and hard links too, with no
-  approval path. A shell command that names one asks first and is blocked
-  headless. Reading the file with the read tool is unchanged; `coop sync` and
-  `coop onboard` still write it.
+  approval path. A shell or PowerShell command that can reach one asks first
+  and is blocked headless. It names the file, a launch copy, the agent folder's
+  `mcp` folder or the variables that say where they are: in any quoting, after
+  a `cd` into the folder, inside the string a nested shell or a script runs, or
+  as a glob or brace that the shell expands and that is deep enough to reach
+  them. A brace is expanded before the path is split, the way bash expands
+  it and a brace in a brace too, so `rm -r ~/.coop/{agent/mcp,x}` and
+  `sed -i … {,{z}}~/.coop/agent/m{c,x}p-adapter.json` ask, and a `.` or `..`
+  after a wildcard is followed. Each spelling is read on its own: a `$` in
+  one alternative hides nothing of the others (`{,$}~/.coop/…`), and an
+  option's letter or a `name=` that a brace puts in front of the path counts
+  (`cp x.json -{v,t<folder>}`, `dd if=x {conv=notrunc,of=<file>}`). A word
+  with more braces than coop reads (4096 steps) asks when it could be the
+  start of the path, unless the command only reads; a template's
+  `{{.Names}}` is no brace, and a nested object in a request body or a
+  program's own text (`curl -d '{"a":{"b":1},"url":"https://…"}' …`) runs.
+  `git log`, `git diff` and `git show` with `--output` write a file and are
+  not taken for a read. A command that does more
+  than read and names the agent folder or a folder above it asks too:
+  `~/.coop`, and with isolation off (`COOP_NO_ISOLATE=1`) the personal Pi's
+  folder (`mv ~/.pi ~/.pi.old`). Or it runs something that writes the file
+  again: `coop sync`, `coop onboard`, `coop desktop`,
+  `coop launch-spec` or a coop launch (`coop`,
+  `coop -p …`, and `coop dev` in front of any of these) wherever it sits in the
+  line, or `sync.ps1`, `onboard.py` and coop's update, install and doctor
+  scripts run directly. Ordinary searches and listings (`grep '/*' src/`,
+  `ls /*`, `git show HEAD@{1}`), `coop doctor`, `coop version` and reading
+  those scripts run with no question.
+  Reading the file with the read tool is unchanged. `coop sync` and
+  `coop onboard` still write it from your own terminal; run from a coop
+  session they do the rest of their work and leave the MCP config as it is,
+  and so does the sync that `coop update`, `coop install` and
+  `coop doctor --fix` run.
 - **coop no longer runs a program a work repo ships in place of the real one.**
   Windows looks in the current folder before PATH, so a work repo holding
   `powershell.bat`, `findstr.bat`, `coop-schema-compare.bat` or
@@ -40,22 +70,31 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   keeps its `PSModulePath` change to itself instead of clearing it in the
   calling window. Schema compare and the live docs find their package on PATH
   without the working folder, and schema compare no longer passes the Fabric
-  sign-in token to the package.
+  sign-in token to the package, its version check included.
 - **SQL run from the shell gets the production and write checks.** `sqlcmd`,
-  `bcp`, `sqlpackage` and the other SQL clients sent SQL past coop's checks:
-  only a `DROP` or `TRUNCATE` in the command text asked, and a `DELETE` or
-  `UPDATE` to production ran unasked. coop now reads the client's SQL (`-Q`
-  text and `-i` files) and its action. A read runs as before; a write, or SQL
-  coop cannot read, asks every time; a write that names production needs a
-  production permit. See "SQL from the shell" in `docs/guardrails-reference.md`.
+  `osql`, `isql`, `mssql-cli`, `bcp` and `sqlpackage` sent SQL past coop's
+  checks: only a `DROP` or `TRUNCATE` in the command text asked, and a `DELETE`
+  or `UPDATE` to production ran unasked. coop now reads the client's call: its
+  flags, its SQL (`-Q` text or one `-i` file) and its action. One simple call
+  that coop reads in full and finds a read runs as before. A write asks every
+  time, and so does SQL coop cannot read: a client run inside a pipeline, a
+  substitution or a nested shell (with its name quoted or escaped as well, as
+  in `bash -c 's\qlcmd …'`), behind a redirect or `sudo`, or with flags coop
+  does not parse (`-q`, `-c`, a second file after `-i`). A `GO` line ends a
+  batch with a count too (`GO 5`, not a name such as `go1`): `-Q` text that
+  holds one asks, and each batch of a `-i` file is read on its own. A write, or SQL coop
+  cannot read, that names production needs a production permit, from the
+  PowerShell tool too, where a doubled quote inside a string is read as
+  PowerShell reads it. See "SQL from the shell" in
+  `docs/guardrails-reference.md`.
 - **A repointed live source is read again at the next refresh.** After a live
   source in `coop-data-doc.yml` is pointed at another server or database, the
   session-start and daily refreshes no longer treat the old database's
   snapshot as fresh. A snapshot counts only when its recorded server and
   database are the configured ones, the rule the Docs pane already uses.
-- Searching for `DROP` or `TRUNCATE` with a read-only command (`grep`, `rg`, `git log -S`, and pipes of reads) no longer asks as if it were a destructive command. A command that can run SQL, writes a file, or hides a command in `$(…)`, backticks or a subshell still asks.
-- **A session can no longer write git's hooks, config or info folder (part of
-  #677).** A hook written through the write or edit tool, or a shell redirect,
+- **Searching for `DROP` or `TRUNCATE` no longer asks.** A read-only command (`grep`, `rg`, `git log -S`, and pipes of reads) that holds the words runs as any other search does. A command that can run SQL, writes a file, pipes the text into another program (`echo "DROP …" | psql`), or hides a command in `$(…)`, backticks or a subshell still asks.
+- **A session can no longer write git's hooks, config or info folder.** A hook
+  written through the write or edit tool, or a shell redirect,
   `tee`, `cp` or `mv`, ran on the next allowed `git commit` and could stage and
   commit source. Writes to `.git/hooks/`, `.git/config`, `.git/config.worktree`
   and `.git/info/` (a submodule's or worktree's too, `$GIT_DIR/hooks`, through
@@ -73,7 +112,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   --config-only`, where it said Azure sign-in was missing and offered
   `az login`.
 - **Staging aimed at the repository from somewhere else now counts for the
-  commit (#676).** `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add
+  commit.** `git -C /tmp --git-dir=<repo>/.git --work-tree=<repo> add
   src/app.py && git commit` was read as staging in `/tmp` and skipped. An earlier
   git command that names its repository with `--git-dir`, `--work-tree` or a `-C`
   the shell expands now makes the commit ask (blocked headless). Staging with a
@@ -83,7 +122,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   repository, asks when an earlier part of the command names that folder or one
   above it (`ln -s <repo> /tmp/l && git -C /tmp/l add src/app.py`).
 - **A commit asks when the same command sets a variable that makes git run a
-  program (#675).** `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND`,
+  program.** `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND`,
   `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_PAGER`, `PAGER`, `EDITOR`, `VISUAL`,
   `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_EXEC_PATH` and the
   `GIT_CONFIG_*` variables could run a command that stages source before the
@@ -92,10 +131,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   nothing still passes.
 - **The change-history timing check no longer stops a release on runner noise.**
   The extended lane's 200-write measurement runs up to three times, each on new
-  files, and passes when one run's p95 overhead is under 10 ms; a write path
-  that really got slower still misses the bar on every run.
+  files, and passes when one run's p95 overhead is under 10 ms and the
+  smallest median overhead across the runs is under 5 ms; a write path that
+  really got slower still misses a bar on every run.
 - **A quoted variable before `git` no longer hides the command from the commit
-  gate (#674).** `FOO='a b' git add src/app.py && git commit` read `b'` as the
+  gate.** `FOO='a b' git add src/app.py && git commit` read `b'` as the
   command, so source was committed with no question. The guardrails now read a
   quoted or escaped value (`'a b'`, `"a b"`, `a\ b`, `$'…'`, `${X:-a b}`, an
   array `(a b)`, `env FOO='a b'`) as one word. A quote that never closes in a

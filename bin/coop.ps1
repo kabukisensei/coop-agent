@@ -35,6 +35,23 @@ $ErrorActionPreference = 'Continue'
 # isolation block below sets PI_CODING_AGENT_DIR for this process.
 $script:CoopFromSession = [bool]($env:PI_CODING_AGENT_DIR -or $env:COOP_MCP_CONFIG -or $env:COOP_PROJECT_YML -or $env:COOP_FABRIC_MCP_TOKEN)
 
+# Runs a command that can regenerate the managed MCP config (sync and onboard,
+# and update, install and doctor --fix, which run sync). That file says which
+# environment every SQL call reaches, and a coop session can edit the
+# .coop/project.yml it is generated from, so from a session the command still
+# runs (coop's own skills ask for `coop sync` to fetch knowledge and assets) but
+# leaves the config as it is: COOP_KEEP_MCP_CONFIG, read by
+# Update-CoopManagedMcpConfig and scripts/onboard.py, for this call only.
+function Invoke-CoopKeepingMcpConfig {
+  param([scriptblock]$Run)
+  if (-not $script:CoopFromSession) { & $Run; return }
+  $prior = $env:COOP_KEEP_MCP_CONFIG
+  $env:COOP_KEEP_MCP_CONFIG = '1'
+  try { & $Run } finally {
+    if ($null -eq $prior) { Remove-Item Env:COOP_KEEP_MCP_CONFIG -ErrorAction SilentlyContinue } else { $env:COOP_KEEP_MCP_CONFIG = $prior }
+  }
+}
+
 # --- Shared helpers: dot-source lib/common.ps1 (coop's one helper library) ----
 # Resolves COOP_ROOT/COOP_VERSION and defines the loggers, Test-Have,
 # Get-CoopPython, YAML readers, Find-CoopProjectYml, Coop-Confirm, etc.
@@ -2009,24 +2026,24 @@ switch -CaseSensitive ($cmd) {
   # invocation instead of launching (the flag used to launch — the opposite of its name).
   # Same stdout as `coop launch-spec`; trailing args (e.g. --json) pass through.
   '--no-launch' { Invoke-CoopLaunchPreflight; Invoke-CoopLaunchSpec $rest; break }
-  'doctor' { & (Join-Path $script:CoopRoot 'scripts\doctor.ps1') @rest; exit $LASTEXITCODE }
-  'update' { & (Join-Path $script:CoopRoot 'scripts\update.ps1') @rest; exit $LASTEXITCODE }
+  'doctor' { Invoke-CoopKeepingMcpConfig { & (Join-Path $script:CoopRoot 'scripts\doctor.ps1') @rest }; exit $LASTEXITCODE }
+  'update' { Invoke-CoopKeepingMcpConfig { & (Join-Path $script:CoopRoot 'scripts\update.ps1') @rest }; exit $LASTEXITCODE }
   'install' {
     # Bare `coop install` (or with bootstrap flags) bootstraps the whole stack.
     # `coop install <source>` adds a Pi extension (alias of `coop add`).
     if ($rest.Count -eq 0 -or $rest[0].StartsWith('-')) {
-      & (Join-Path $script:CoopRoot 'scripts\install.ps1') @rest
+      Invoke-CoopKeepingMcpConfig { & (Join-Path $script:CoopRoot 'scripts\install.ps1') @rest }
       exit $LASTEXITCODE
     }
     if (-not (Test-Have 'pi')) { Coop-Die 'pi not installed. Run: coop install' }
     & pi install @rest
     exit $LASTEXITCODE
   }
-  'sync' { & (Join-Path $script:CoopRoot 'scripts\sync.ps1') @rest; exit $LASTEXITCODE }
+  'sync' { Invoke-CoopKeepingMcpConfig { & (Join-Path $script:CoopRoot 'scripts\sync.ps1') @rest }; exit $LASTEXITCODE }
   'web' { Invoke-CoopWebRetired; break }
   'launch-spec' { Invoke-CoopLaunchSpec $rest; break }
   'desktop' { Invoke-CoopDesktop $rest; break }
-  'onboard' { Invoke-CoopOnboard $rest; break }
+  'onboard' { Invoke-CoopKeepingMcpConfig { Invoke-CoopOnboard $rest }; break }
   'profile' { Invoke-CoopProfile $rest; break }
   'teamai' { Invoke-CoopTeamai $rest; break }
   'context-budget' { Invoke-CoopContextBudget $rest; break }
