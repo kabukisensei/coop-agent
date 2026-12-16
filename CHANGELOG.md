@@ -5,6 +5,16 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **`sql_source script` shows what it left alone:** files that SQL source
+  control held back are now listed with the reason for each, and the agent is
+  no longer told to commit when nothing was written.
+- **`sql_source status` no longer reports a match it could not confirm:** when
+  part of the database could not be read, the result says the comparison is
+  incomplete and lists what was left out. A script that writes nothing, or a
+  commit that commits nothing, now also shows the warnings SQL source control
+  gave.
+
 ## [0.47.3] — 2026-12-16
 
 ### Changed
