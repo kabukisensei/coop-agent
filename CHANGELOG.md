@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.47.4] — 2026-12-16
+
 ### Fixed
 - **`sql_source script` shows what it left alone:** files that SQL source
   control held back are now listed with the reason for each, and the agent is
