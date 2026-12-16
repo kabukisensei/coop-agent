@@ -249,7 +249,8 @@ body.menu-open { overflow: hidden; }
   background: var(--surface); color: var(--text-muted); border: 1px solid var(--border-strong);
 }
 .seg-btn:first-child { border-radius: var(--radius) 0 0 var(--radius); }
-.seg-btn:last-child { border-radius: 0 var(--radius) var(--radius) 0; margin-left: -1px; }
+.seg-btn:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
+.seg-btn + .seg-btn { margin-left: -1px; }
 .seg-btn[aria-checked="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .drawer, .drawer.open { transition: none; } }
 /* the drawer in the coop website's look */
