@@ -5,6 +5,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **The hook-setting guard now checks `git config -- <key> <value>`.** It blocks
+  writes to settings such as `core.hooksPath` and `diff.external` after a bare `--`.
+
 ## [0.47.4] — 2026-12-16
 
 ### Fixed
