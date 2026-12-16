@@ -189,6 +189,284 @@ await t("text: a clash says stop and who has it; a checkout says the person chec
   assert.match(err.head, /failed \(connect\): cannot reach dev/);
 });
 
+const scriptTarget = { name: "dev", kind: "azure_sql", database: "TestDB" };
+const scriptFiles = [{ action: "modified", path: "dbo.Changed.sql" }];
+const scriptHolds = [
+  { object: "dbo.Edited", reason: "file edited locally" },
+  { object: "dbo.Other", reason: "checked out elsewhere" },
+];
+const heldLines = ["- left dbo.Edited: file edited locally", "- left dbo.Other: checked out elsewhere"];
+
+await t("script lists writes before held objects and suggests committing the write", async () => {
+  const result = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: scriptFiles, held_back: scriptHolds });
+  assert.deepEqual(result.lines, ["- modified dbo.Changed.sql", ...heldLines]);
+  assert.equal(result.head, "sql_source script: wrote 1 file(s) from dev (azure_sql TestDB); 2 more left as they were (reasons below). Show the user the diff, then sql_source commit with a message (they approve the commit).");
+});
+
+await t("script lists every reason when all files are held and suggests no commit", async () => {
+  const result = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: [], held_back: scriptHolds });
+  assert.deepEqual(result.lines, heldLines);
+  assert.equal(result.head, "sql_source script: wrote nothing from dev (azure_sql TestDB); 2 file(s) left as they were (reasons below). There is nothing to commit from this run.");
+  assert.doesNotMatch([result.head, ...result.lines].join("\n"), /then sql_source commit/);
+});
+
+await t("script with no writes or holds suggests no commit even if the comparison was incomplete", async () => {
+  const result = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: [], warnings: ["incomplete comparison"] });
+  assert.deepEqual(result, {
+    head: "sql_source script: wrote nothing from dev (azure_sql TestDB). There is nothing to commit from this run.",
+    lines: ["- warning: incomplete comparison"],
+  });
+});
+
+await t("script preserves the old producer's output for a write without held_back", async () => {
+  const result = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: scriptFiles });
+  assert.deepEqual(result, {
+    head: "sql_source script: wrote 1 file(s) from dev (azure_sql TestDB). Show the user the diff, then sql_source commit with a message (they approve the commit).",
+    lines: ["- modified dbo.Changed.sql"],
+  });
+});
+
+await t("script falls back to schema and name for a held entry without object", async () => {
+  const held_back = [{ schema: "dbo", name: "Edited", reason: "file edited locally" }];
+  const result = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: [], held_back });
+  assert.deepEqual(result.lines, ["- left dbo.Edited: file edited locally"]);
+});
+
+await t("script treats non-array held_back values as no holds", async () => {
+  const out = { target: scriptTarget, files: scriptFiles };
+  const expected = lib.sqlSourceText({ command: "script" }, out);
+  for (const held_back of [null, {}, "unexpected"]) {
+    assert.deepEqual(lib.sqlSourceText({ command: "script" }, { ...out, held_back }), expected);
+  }
+});
+
+await t("script treats an explicit empty held_back like the old producer's output", async () => {
+  const old = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: scriptFiles });
+  const result = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: scriptFiles, held_back: [] });
+  assert.deepEqual(result, old);
+  assert.equal(result.head, "sql_source script: wrote 1 file(s) from dev (azure_sql TestDB). Show the user the diff, then sql_source commit with a message (they approve the commit).");
+  assert.deepEqual(result.lines, ["- modified dbo.Changed.sql"]);
+  assert.doesNotMatch(result.head, /more left/);
+  const none = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: [], held_back: [] });
+  assert.deepEqual(none, {
+    head: "sql_source script: wrote nothing from dev (azure_sql TestDB). There is nothing to commit from this run.",
+    lines: [],
+  });
+  assert.doesNotMatch(none.head, /left as they were/);
+});
+
+await t("script treats missing or non-array files as nothing written, with and without holds", async () => {
+  for (const files of [undefined, null, "x", {}]) {
+    const label = `files: ${JSON.stringify(files)}`;
+    let bare;
+    assert.doesNotThrow(() => { bare = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files }); }, label);
+    assert.ok(bare.head.startsWith("sql_source script: wrote nothing"), label);
+    assert.deepEqual(bare, {
+      head: "sql_source script: wrote nothing from dev (azure_sql TestDB). There is nothing to commit from this run.",
+      lines: [],
+    }, label);
+    let held;
+    assert.doesNotThrow(() => { held = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files, held_back: scriptHolds }); }, label);
+    assert.ok(held.head.startsWith("sql_source script: wrote nothing"), label);
+    assert.deepEqual(held, {
+      head: "sql_source script: wrote nothing from dev (azure_sql TestDB); 2 file(s) left as they were (reasons below). There is nothing to commit from this run.",
+      lines: heldLines,
+    }, label);
+  }
+  const absent = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, held_back: scriptHolds });
+  assert.ok(absent.head.startsWith("sql_source script: wrote nothing"), "no files key");
+  assert.deepEqual(absent.lines, heldLines);
+});
+
+await t("script counts several writes and lists them in order before the one held object", async () => {
+  const files = [
+    { action: "modified", path: "dbo.Other.sql" },
+    { action: "added", path: "dbo.Added.sql" },
+    { action: "modified", path: "dbo.Changed.sql" },
+  ];
+  const result = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files, held_back: [scriptHolds[0]] });
+  assert.equal(result.head, "sql_source script: wrote 3 file(s) from dev (azure_sql TestDB); 1 more left as they were (reasons below). Show the user the diff, then sql_source commit with a message (they approve the commit).");
+  assert.deepEqual(result.lines, [
+    "- modified dbo.Other.sql",
+    "- added dbo.Added.sql",
+    "- modified dbo.Changed.sql",
+    "- left dbo.Edited: file edited locally",
+  ]);
+});
+
+// --- an incomplete comparison is not a match; sqlsc's warnings are shown (#704) ----
+const statusOn = "sql_source status on dev (azure_sql TestDB)";
+const matchHead = `${statusOn}: the database and the repo match.`;
+const statusChanges = [{ action: "changed", type: "view", object: "dbo.Orders", origin: "database" }];
+const statusSides = { to_commit: 1, to_get: 0, conflicts: 0 };
+const differsHead = `${statusOn}: 1 difference(s): 1 changed in the database (a person commits them), 0 in the repo (get_latest applies them), 0 on both sides (show the diff and ask).`;
+const changeLines = ["- changed view dbo.Orders, changed in database"];
+// The four kinds sqlsc 1.1.0 puts under status's completeness.reasons.
+const facetUnread = { kind: "catalog_facet_unread", type: "schema", facet: "schemas", paths: ["Schemas/dbo.sql"], detail: "schemas could not be read from Azure SQL (permission denied)" };
+const objectUnread = { kind: "object_unread", object: "dbo.Orders", type: "procedure", schema: "dbo", name: "Orders", path: "StoredProcedures/dbo.Orders.sql", tracked: true, detail: "Azure SQL returned no definition for dbo.Orders (it is encrypted, or this login cannot see it: VIEW DEFINITION)" };
+const mergeConflict = { kind: "merge_conflict", object: "dbo.Edited", type: "view", schema: "dbo", name: "Edited", path: "Views/dbo.Edited.sql", detail: "its file has unresolved merge conflict markers" };
+const historyUnknown = { kind: "migration_history_unknown", detail: "sqlsc.Migration could not be read: Invalid object name 'sqlsc.Migration'" };
+const statusReasons = [facetUnread, objectUnread, mergeConflict, historyUnknown];
+const reasonLines = [
+  "- not compared: schema: schemas could not be read from Azure SQL (permission denied)",
+  "- not compared: StoredProcedures/dbo.Orders.sql: Azure SQL returned no definition for dbo.Orders (it is encrypted, or this login cannot see it: VIEW DEFINITION)",
+  "- not compared: Views/dbo.Edited.sql: its file has unresolved merge conflict markers",
+  "- not compared: migration_history_unknown: sqlsc.Migration could not be read: Invalid object name 'sqlsc.Migration'",
+];
+const status = (out) => lib.sqlSourceText({ command: "status" }, { target: scriptTarget, ...out });
+// A match is claimed when the sentence stands on its own, not inside "does not show that ...".
+const claimsMatch = (text) => text.replace(/does not show that the database and the repo match\./g, "").includes("match.");
+
+await t("status with no difference says the comparison is incomplete, for each kind of reason, and never claims a match", async () => {
+  for (const [i, reason] of statusReasons.entries()) {
+    const result = status({ changes: [], sides: {}, completeness: { complete: false, reasons: [reason] } });
+    assert.equal(result.head, `${statusOn}: no difference was found in what could be compared, but SQLSC reports the comparison is incomplete (1 item(s) left out, listed below), so this does not show that the database and the repo match.`, reason.kind);
+    assert.deepEqual(result.lines, [reasonLines[i]], reason.kind);
+    assert.ok(result.lines[0].endsWith(reason.detail), reason.kind);
+    assert.equal(claimsMatch([result.head, ...result.lines].join("\n")), false, reason.kind);
+    assert.notEqual(result.head, matchHead, reason.kind);
+  }
+  const all = status({ changes: [], sides: {}, completeness: { complete: false, reasons: statusReasons }, warnings: ["Skipped schemas: Azure SQL did not answer (permission denied)."] });
+  assert.equal(all.head, `${statusOn}: no difference was found in what could be compared, but SQLSC reports the comparison is incomplete (4 item(s) left out, listed below), so this does not show that the database and the repo match.`);
+  assert.deepEqual(all.lines, [...reasonLines, "- warning: Skipped schemas: Azure SQL did not answer (permission denied)."]);
+  assert.match(all.head, /incomplete/);
+  assert.equal(claimsMatch([all.head, ...all.lines].join("\n")), false);
+  assert.equal(claimsMatch(matchHead), true, "the old head is the claim this test looks for");
+});
+
+await t("status with differences keeps its head and adds that the comparison is incomplete", async () => {
+  const complete = status({ changes: statusChanges, sides: statusSides, migrations: { pending: ["001_add_orders"] } });
+  assert.equal(complete.head, differsHead);
+  const result = status({ changes: statusChanges, sides: statusSides, migrations: { pending: ["001_add_orders"] }, completeness: { complete: false, reasons: [objectUnread, mergeConflict] }, warnings: ["dbo.Orders was not compared."] });
+  assert.equal(result.head.slice(0, complete.head.length), complete.head, "today's head, byte for byte");
+  assert.equal(result.head.slice(complete.head.length), " The comparison is also incomplete (2 item(s) left out, listed below), so there may be more differences than these.");
+  assert.deepEqual(result.lines, [...complete.lines, reasonLines[1], reasonLines[2], "- warning: dbo.Orders was not compared."], "the reasons and warnings follow today's lines");
+  assert.deepEqual(complete.lines, [...changeLines, "- 1 migration script(s) not yet run on dev (azure_sql TestDB)"]);
+  const bare = status({ changes: statusChanges, sides: statusSides, completeness: { complete: false } });
+  assert.equal(bare.head, `${differsHead} The comparison is also incomplete, so there may be more differences than these.`);
+  assert.deepEqual(bare.lines, changeLines);
+});
+
+await t("status reads as before when the comparison is complete or sqlsc sends no completeness, warnings or not", async () => {
+  const warnings = ["Skipped schemas: Azure SQL did not answer (permission denied).", "dbo.Orders was not compared."];
+  for (const extra of [
+    {},
+    { warnings },
+    { completeness: { complete: true, reasons: [] } },
+    { completeness: { complete: true, reasons: [] }, warnings },
+    { completeness: { complete: true, reasons: statusReasons }, warnings },
+    { completeness: { reasons: statusReasons }, warnings },
+  ]) {
+    const label = JSON.stringify(extra);
+    assert.deepEqual(status({ changes: [], sides: {}, ...extra }), { head: matchHead, lines: [] }, label);
+    assert.deepEqual(status({ changes: statusChanges, sides: statusSides, ...extra }), { head: differsHead, lines: changeLines }, label);
+  }
+  // sqlsc 1.0.22: no completeness, no warnings, no sides.
+  assert.deepEqual(status({ changes: [] }), { head: matchHead, lines: [] });
+});
+
+await t("status never throws on a malformed completeness, and only complete: false reads as incomplete", async () => {
+  for (const completeness of [null, "incomplete", 0, false, true, [], [{ complete: false }], { complete: "false" }, { complete: 0 }, { complete: null }]) {
+    const label = JSON.stringify(completeness);
+    let result;
+    assert.doesNotThrow(() => { result = status({ changes: [], sides: {}, completeness, warnings: ["dbo.Orders was not compared."] }); }, label);
+    assert.deepEqual(result, { head: matchHead, lines: [] }, label);
+  }
+  const noCount = `${statusOn}: no difference was found in what could be compared, but SQLSC reports the comparison is incomplete, so this does not show that the database and the repo match.`;
+  for (const reasons of [undefined, null, "object_unread", 3, {}, []]) {
+    const label = `reasons: ${JSON.stringify(reasons)}`;
+    let result;
+    assert.doesNotThrow(() => { result = status({ changes: [], sides: {}, completeness: { complete: false, reasons } }); }, label);
+    assert.deepEqual(result, { head: noCount, lines: [] }, label);
+    assert.doesNotMatch(result.head, /item\(s\) left out/, label);
+  }
+  let odd;
+  assert.doesNotThrow(() => { odd = status({ changes: [], sides: {}, completeness: { complete: false, reasons: [null, 7, "dbo.Orders unread", objectUnread] } }); });
+  assert.match(odd.head, /incomplete \(4 item\(s\) left out, listed below\)/);
+  assert.deepEqual(odd.lines, ["- not compared: null", "- not compared: 7", "- not compared: dbo.Orders unread", reasonLines[1]]);
+  assert.doesNotThrow(() => status({ changes: [], sides: {}, completeness: { complete: false, reasons: [{}, [], { kind: "object_unread" }, true] }, warnings: "not a list" }));
+});
+
+await t("a reason is named by its path, then its object, its schema and name, its type, and last its kind", async () => {
+  const lineFor = (reason) => status({ changes: [], completeness: { complete: false, reasons: [reason] } }).lines[0];
+  assert.equal(lineFor({ kind: "object_unread", object: "dbo.Orders", schema: "dbo", name: "Orders", type: "view", detail: "no definition" }), "- not compared: dbo.Orders: no definition");
+  assert.equal(lineFor({ kind: "object_unread", schema: "dbo", name: "Edited", type: "view", detail: "no definition" }), "- not compared: dbo.Edited: no definition");
+  assert.equal(lineFor({ kind: "object_unread", name: "Edited", type: "view", detail: "no definition" }), "- not compared: view: no definition", "a name without its schema is not used");
+  assert.equal(lineFor({ kind: "object_unread", detail: "no definition" }), "- not compared: object_unread: no definition");
+  assert.equal(lineFor({ kind: "merge_conflict", path: "Views/dbo.Edited.sql", detail: { text: "markers" } }), "- not compared: Views/dbo.Edited.sql: merge_conflict", "a detail that is not text gives the kind");
+  assert.equal(lineFor({ kind: "merge_conflict", path: "Views/dbo.Edited.sql" }), "- not compared: Views/dbo.Edited.sql: merge_conflict");
+});
+
+await t("status lists ten reasons and five warnings at most, counts the rest, and ignores warnings that are not text", async () => {
+  const reasons = Array.from({ length: 13 }, (_, i) => ({ kind: "object_unread", object: `dbo.Orders${i}`, path: `Views/dbo.Orders${i}.sql`, detail: "no definition" }));
+  const many = status({ changes: [], sides: {}, completeness: { complete: false, reasons } });
+  assert.match(many.head, /incomplete \(13 item\(s\) left out, listed below\)/);
+  assert.equal(many.lines.length, 11);
+  assert.deepEqual(many.lines.slice(0, 10), reasons.slice(0, 10).map((r) => `- not compared: ${r.path}: no definition`));
+  assert.equal(many.lines.filter((l) => l.startsWith("- not compared: ")).length, 10);
+  assert.equal(many.lines[10], "- and 3 more not compared");
+  const ten = status({ changes: [], sides: {}, completeness: { complete: false, reasons: reasons.slice(0, 10) } });
+  assert.equal(ten.lines.length, 10, "exactly ten: no count line");
+  const eleven = status({ changes: [], sides: {}, completeness: { complete: false, reasons: reasons.slice(0, 11) } });
+  assert.equal(eleven.lines[10], "- and 1 more not compared");
+  const warnings = ["w1", null, "w2", 3, { text: "w" }, "w3", ["w"], "w4", "w5", "w6", "w7", undefined];
+  const warned = status({ changes: [], sides: {}, completeness: { complete: false, reasons: [historyUnknown] }, warnings });
+  assert.deepEqual(warned.lines, [reasonLines[3], "- warning: w1", "- warning: w2", "- warning: w3", "- warning: w4", "- warning: w5", "- and 2 more warnings"]);
+  const five = status({ changes: [], sides: {}, completeness: { complete: false, reasons: [] }, warnings: ["w1", "w2", "w3", "w4", "w5", 6] });
+  assert.deepEqual(five.lines, ["- warning: w1", "- warning: w2", "- warning: w3", "- warning: w4", "- warning: w5"], "exactly five: no count line");
+  const both = status({ changes: statusChanges, sides: statusSides, completeness: { complete: false, reasons }, warnings: ["w1", "w2", "w3", "w4", "w5", "w6"] });
+  assert.equal(both.lines.length, 1 + 10 + 1 + 5 + 1);
+  assert.equal(both.lines[11], "- and 3 more not compared");
+  assert.equal(both.lines.at(-1), "- and 1 more warnings");
+});
+
+await t("commit that committed nothing shows sqlsc's warnings and does not call it a match; a real commit reads as before", async () => {
+  const commit = (out) => lib.sqlSourceText({ command: "commit" }, { ok: true, command: "commit", ...out });
+  const warnings = ["dbo.Orders was not compared: no definition.", "Views/dbo.Edited.sql has unresolved merge conflict markers."];
+  const warned = commit({ commit: null, files: [], skipped: [], held_back: [], warnings });
+  assert.deepEqual(warned, {
+    head: "sql_source commit: nothing committed; SQLSC reported warnings (listed below), so this does not show that the repo matches the database.",
+    lines: ["- warning: dbo.Orders was not compared: no definition.", "- warning: Views/dbo.Edited.sql has unresolved merge conflict markers."],
+  });
+  assert.doesNotMatch(warned.head, /already matches/);
+  const held = commit({ commit: null, files: [], skipped: [{ object: "dbo.Orders", locked_by: "bob@example.com" }], held_back: [{ object: "dbo.Edited", reason: "file edited locally" }], warnings: ["w1", "w2", "w3", "w4", "w5", "w6", "w7"] });
+  assert.equal(held.head, warned.head);
+  assert.deepEqual(held.lines, ["- left dbo.Orders: checked out by bob@example.com", "- left dbo.Edited: file edited locally", "- warning: w1", "- warning: w2", "- warning: w3", "- warning: w4", "- warning: w5", "- and 2 more warnings"]);
+  for (const none of [undefined, [], null, "dbo.Orders was not compared", [null, 3, {}]]) {
+    const label = `warnings: ${JSON.stringify(none)}`;
+    assert.deepEqual(commit({ commit: null, files: [], warnings: none }), { head: "sql_source commit: nothing committed; the repo already matches the database.", lines: [] }, label);
+    assert.deepEqual(commit({ commit: null, files: [], held_back: [{ object: "dbo.Edited", reason: "file edited locally" }], warnings: none }), { head: "sql_source commit: nothing committed; the repo already matches the database apart from the objects left below.", lines: ["- left dbo.Edited: file edited locally"] }, label);
+  }
+  const done = { commit: "abc123def4567890", files: [{ action: "changed", path: "dbo/Views/Orders.sql" }], skipped: [], held_back: [] };
+  const expected = { head: "sql_source commit: committed 1 file(s) as abc123def456 on the repository's current branch (not pushed; the user pushes).", lines: ["- changed dbo/Views/Orders.sql"] };
+  assert.deepEqual(commit(done), expected);
+  assert.deepEqual(commit({ ...done, warnings }), expected, "a commit that was made shows no warning lines");
+});
+
+await t("script that wrote nothing shows sqlsc's warnings under the same head; one that wrote something reads as before", async () => {
+  const warnings = ["dbo.Orders was not compared: no definition.", 4, "No view was compared."];
+  const warningLines = ["- warning: dbo.Orders was not compared: no definition.", "- warning: No view was compared."];
+  assert.deepEqual(lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: [], warnings }), {
+    head: "sql_source script: wrote nothing from dev (azure_sql TestDB). There is nothing to commit from this run.",
+    lines: warningLines,
+  });
+  assert.deepEqual(lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: [], held_back: scriptHolds, warnings }), {
+    head: "sql_source script: wrote nothing from dev (azure_sql TestDB); 2 file(s) left as they were (reasons below). There is nothing to commit from this run.",
+    lines: [...heldLines, ...warningLines],
+  });
+  const many = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, warnings: ["w1", "w2", "w3", "w4", "w5", "w6"] });
+  assert.deepEqual(many.lines, ["- warning: w1", "- warning: w2", "- warning: w3", "- warning: w4", "- warning: w5", "- and 1 more warnings"]);
+  for (const held_back of [undefined, scriptHolds]) {
+    const wrote = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: scriptFiles, held_back, warnings });
+    assert.deepEqual(wrote, lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: scriptFiles, held_back }));
+    assert.doesNotMatch(wrote.lines.join("\n"), /warning/);
+  }
+  assert.deepEqual(lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: scriptFiles, warnings }), {
+    head: "sql_source script: wrote 1 file(s) from dev (azure_sql TestDB). Show the user the diff, then sql_source commit with a message (they approve the commit).",
+    lines: ["- modified dbo.Changed.sql"],
+  });
+});
+
 await t("init: a schema filter only for init; it sets up the project's SQL repository and names the commit line", async () => {
   const init = lib.sqlSourceInput({ command: "init", schemas: ["sales", " Finance "], exclude: ["staging"] });
   assert.deepEqual([init.schemas, init.exclude], [["sales", "Finance"], ["staging"]]);
@@ -306,6 +584,56 @@ if (tools) {
     sqlsc = () => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, command: "commit", commit: null, pushed: null, git: { upstream: "origin/main", pulled: 1, pulled_files: ["Views/dbo.v.sql"] }, files: [], skipped: [], held_back: [{ object: "[dbo].[v]", origin: "unknown", reason: "the pull just brought this file in; run get-latest" }] }) });
     const held = await run({ command: "commit", message: "bob" });
     assert.match(held.content[0].text, /nothing committed[\s\S]*left \[dbo\]\.\[v\]: the pull just brought this file in[\s\S]*sqlsc pulled 1 commit\(s\) from origin\/main first \(brought in Views\/dbo\.v\.sql\)/);
+  });
+
+  await t("the sql_source tool shows the hold reason from script stdout", async () => {
+    sqlsc = (args) => args.includes("status")
+      ? { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, command: "status", changes: [] }) }
+      : { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, command: "script", target: scriptTarget, files: scriptFiles, held_back: scriptHolds }) };
+    const result = await run({ command: "script" });
+    assert.equal(result.details.state, "ok");
+    assert.match(result.content[0].text, /- left dbo\.Edited: file edited locally/);
+    const shown = result.content[0].text.split("\n");
+    assert.equal(shown[0], "sql_source script: wrote 1 file(s) from dev (azure_sql TestDB); 2 more left as they were (reasons below). Show the user the diff, then sql_source commit with a message (they approve the commit).");
+    assert.deepEqual(shown.slice(1), ["- modified dbo.Changed.sql", ...heldLines]);
+    assert.match(result.content[0].text, /- left dbo\.Other: checked out elsewhere/);
+  });
+
+  await t("the sql_source tool shows every hold reason and suggests no commit when script wrote nothing", async () => {
+    sqlsc = (args) => args.includes("status")
+      ? { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, command: "status", changes: [] }) }
+      : { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, command: "script", target: scriptTarget, files: [], held_back: scriptHolds }) };
+    execs.length = 0;
+    const result = await run({ command: "script" });
+    assert.ok(execs.some((e) => e[0] === "coop-sqlsc" && e.includes("script")), "the script step ran");
+    assert.equal(result.details.state, "ok");
+    const text = result.content[0].text;
+    assert.match(text, /- left dbo\.Edited: file edited locally/);
+    assert.match(text, /- left dbo\.Other: checked out elsewhere/);
+    assert.match(text, /nothing to commit/);
+    assert.doesNotMatch(text, /then sql_source commit/);
+    assert.deepEqual(text.split("\n"), [
+      "sql_source script: wrote nothing from dev (azure_sql TestDB); 2 file(s) left as they were (reasons below). There is nothing to commit from this run.",
+      ...heldLines,
+    ]);
+  });
+
+  await t("the sql_source tool tells the model an incomplete status is not a match, with the reason and the warning (#704)", async () => {
+    const warning = "dbo.Orders was not compared: Azure SQL returned no definition for dbo.Orders.";
+    sqlsc = () => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, command: "status", target: scriptTarget, changes: [], sides: {}, completeness: { complete: false, reasons: [objectUnread] }, warnings: [warning] }) });
+    execs.length = 0;
+    const result = await run({ command: "status" });
+    assert.ok(execs.some((e) => e[0] === "coop-sqlsc" && e.includes("status")), "the status read ran");
+    assert.equal(result.details.state, "ok");
+    const text = result.content[0].text;
+    const shown = text.split("\n");
+    assert.equal(shown[0], `${statusOn}: no difference was found in what could be compared, but SQLSC reports the comparison is incomplete (1 item(s) left out, listed below), so this does not show that the database and the repo match.`);
+    assert.match(text, /incomplete/);
+    assert.ok(shown.includes(reasonLines[1]), "the reason line");
+    assert.ok(shown.includes(`- warning: ${warning}`), "the warning");
+    assert.ok(!text.includes(matchHead), "the old head is gone");
+    assert.ok(!text.includes(": the database and the repo match."), "no claim of a match");
+    assert.equal(claimsMatch(text), false);
   });
 
   await t("script stops when its status preflight fails, and the repository file stays as it was (#414)", async () => {
