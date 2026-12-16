@@ -240,6 +240,60 @@ await t("script treats non-array held_back values as no holds", async () => {
   }
 });
 
+await t("script treats an explicit empty held_back like the old producer's output", async () => {
+  const old = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: scriptFiles });
+  const result = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: scriptFiles, held_back: [] });
+  assert.deepEqual(result, old);
+  assert.equal(result.head, "sql_source script: wrote 1 file(s) from dev (azure_sql TestDB). Show the user the diff, then sql_source commit with a message (they approve the commit).");
+  assert.deepEqual(result.lines, ["- modified dbo.Changed.sql"]);
+  assert.doesNotMatch(result.head, /more left/);
+  const none = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files: [], held_back: [] });
+  assert.deepEqual(none, {
+    head: "sql_source script: wrote nothing from dev (azure_sql TestDB). There is nothing to commit from this run.",
+    lines: [],
+  });
+  assert.doesNotMatch(none.head, /left as they were/);
+});
+
+await t("script treats missing or non-array files as nothing written, with and without holds", async () => {
+  for (const files of [undefined, null, "x", {}]) {
+    const label = `files: ${JSON.stringify(files)}`;
+    let bare;
+    assert.doesNotThrow(() => { bare = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files }); }, label);
+    assert.ok(bare.head.startsWith("sql_source script: wrote nothing"), label);
+    assert.deepEqual(bare, {
+      head: "sql_source script: wrote nothing from dev (azure_sql TestDB). There is nothing to commit from this run.",
+      lines: [],
+    }, label);
+    let held;
+    assert.doesNotThrow(() => { held = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files, held_back: scriptHolds }); }, label);
+    assert.ok(held.head.startsWith("sql_source script: wrote nothing"), label);
+    assert.deepEqual(held, {
+      head: "sql_source script: wrote nothing from dev (azure_sql TestDB); 2 file(s) left as they were (reasons below). There is nothing to commit from this run.",
+      lines: heldLines,
+    }, label);
+  }
+  const absent = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, held_back: scriptHolds });
+  assert.ok(absent.head.startsWith("sql_source script: wrote nothing"), "no files key");
+  assert.deepEqual(absent.lines, heldLines);
+});
+
+await t("script counts several writes and lists them in order before the one held object", async () => {
+  const files = [
+    { action: "modified", path: "dbo.Other.sql" },
+    { action: "added", path: "dbo.Added.sql" },
+    { action: "modified", path: "dbo.Changed.sql" },
+  ];
+  const result = lib.sqlSourceText({ command: "script" }, { target: scriptTarget, files, held_back: [scriptHolds[0]] });
+  assert.equal(result.head, "sql_source script: wrote 3 file(s) from dev (azure_sql TestDB); 1 more left as they were (reasons below). Show the user the diff, then sql_source commit with a message (they approve the commit).");
+  assert.deepEqual(result.lines, [
+    "- modified dbo.Other.sql",
+    "- added dbo.Added.sql",
+    "- modified dbo.Changed.sql",
+    "- left dbo.Edited: file edited locally",
+  ]);
+});
+
 await t("init: a schema filter only for init; it sets up the project's SQL repository and names the commit line", async () => {
   const init = lib.sqlSourceInput({ command: "init", schemas: ["sales", " Finance "], exclude: ["staging"] });
   assert.deepEqual([init.schemas, init.exclude], [["sales", "Finance"], ["staging"]]);
@@ -366,6 +420,29 @@ if (tools) {
     const result = await run({ command: "script" });
     assert.equal(result.details.state, "ok");
     assert.match(result.content[0].text, /- left dbo\.Edited: file edited locally/);
+    const shown = result.content[0].text.split("\n");
+    assert.equal(shown[0], "sql_source script: wrote 1 file(s) from dev (azure_sql TestDB); 2 more left as they were (reasons below). Show the user the diff, then sql_source commit with a message (they approve the commit).");
+    assert.deepEqual(shown.slice(1), ["- modified dbo.Changed.sql", ...heldLines]);
+    assert.match(result.content[0].text, /- left dbo\.Other: checked out elsewhere/);
+  });
+
+  await t("the sql_source tool shows every hold reason and suggests no commit when script wrote nothing", async () => {
+    sqlsc = (args) => args.includes("status")
+      ? { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, command: "status", changes: [] }) }
+      : { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, command: "script", target: scriptTarget, files: [], held_back: scriptHolds }) };
+    execs.length = 0;
+    const result = await run({ command: "script" });
+    assert.ok(execs.some((e) => e[0] === "coop-sqlsc" && e.includes("script")), "the script step ran");
+    assert.equal(result.details.state, "ok");
+    const text = result.content[0].text;
+    assert.match(text, /- left dbo\.Edited: file edited locally/);
+    assert.match(text, /- left dbo\.Other: checked out elsewhere/);
+    assert.match(text, /nothing to commit/);
+    assert.doesNotMatch(text, /then sql_source commit/);
+    assert.deepEqual(text.split("\n"), [
+      "sql_source script: wrote nothing from dev (azure_sql TestDB); 2 file(s) left as they were (reasons below). There is nothing to commit from this run.",
+      ...heldLines,
+    ]);
   });
 
   await t("script stops when its status preflight fails, and the repository file stays as it was (#414)", async () => {
