@@ -13,7 +13,7 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   terminal prompt, and one line above it names the task coop is working on (or
   the next one, when it is waiting). The Send button reads "Send" with a small
   paper plane after it. With one session open the tab strip is hidden. The
-  other themes look exactly as before.
+  other themes are unchanged, aside from the new Tokyo option in the theme pickers.
 
 ## [0.47.4] — 2026-12-16
 
