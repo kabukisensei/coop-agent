@@ -5,6 +5,16 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **A Tokyo theme for the coop window and the phone page:** Tokyo Night (dark)
+  and Tokyo Day (light) join Modern and Retro in the theme picker, on the
+  desktop and on the phone. Conversation reads as plain text with no chat
+  bubbles, the message box is framed by a line above and below it like a
+  terminal prompt, and one line above it names the task coop is working on (or
+  the next one, when it is waiting). The Send button reads "Send" with a small
+  paper plane after it. With one session open the tab strip is hidden. The
+  other themes look exactly as before.
+
 ## [0.47.4] — 2026-12-16
 
 ### Fixed
