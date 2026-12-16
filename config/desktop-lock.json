@@ -6,14 +6,14 @@
     "": {
       "name": "coop-desktop-runtime",
       "dependencies": {
-        "electron": "44.11.6",
+        "electron": "44.12.2",
         "pdfjs-dist": "6.3.289"
       }
     },
     "node_modules/@electron-internal/extract-zip": {
-      "version": "1.0.10",
-      "resolved": "https://registry.npmjs.org/@electron-internal/extract-zip/-/extract-zip-1.0.10.tgz",
-      "integrity": "sha512-3ZpfrVbqRKZ1/K0BjUfziapy3aZQzDeJX70SbsO8tc+gGlzJYnFAgZGE8LtxMV19RsoF8+Uwvd04FtIiMD4KyA==",
+      "version": "1.0.11",
+      "resolved": "https://registry.npmjs.org/@electron-internal/extract-zip/-/extract-zip-1.0.11.tgz",
+      "integrity": "sha512-CJnEAEpghOV29cBCQCLUptZOwW4ttzFuSvGsRHwSbbSb03C/mo5crmt8Q3dpS1AC2L/KtYS3I1R+DSAHaUzZjA==",
       "license": "MIT",
       "engines": {
         "node": ">=22.12.0"
@@ -290,9 +290,9 @@
       }
     },
     "node_modules/@types/node": {
-      "version": "24.19.4",
-      "resolved": "https://registry.npmjs.org/@types/node/-/node-24.19.4.tgz",
-      "integrity": "sha512-s04odlR3ksJrLu7QLi+pddkWLD0RmSbcP9KuWn2/ozQKAp/YgwBC/6x9kJj8yAzZnGPfxePm7zm7nysVPCRagw==",
+      "version": "24.19.5",
+      "resolved": "https://registry.npmjs.org/@types/node/-/node-24.19.5.tgz",
+      "integrity": "sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==",
       "license": "MIT",
       "dependencies": {
         "undici-types": ">=7.24.0 <7.24.7"
@@ -316,9 +316,9 @@
       }
     },
     "node_modules/electron": {
-      "version": "44.11.6",
-      "resolved": "https://registry.npmjs.org/electron/-/electron-44.11.6.tgz",
-      "integrity": "sha512-ntR909wtKzZhmxmJXONDfoEC0rzVm1LPtC8TKhwPgpY9dhaET1eS1If7HseDo6ALbd2jyWxqgJ1QcQ67dhZNfw==",
+      "version": "44.12.2",
+      "resolved": "https://registry.npmjs.org/electron/-/electron-44.12.2.tgz",
+      "integrity": "sha512-jm3jhc6R4Nwi7Cae9V/8BfkDpt62PiwYyWlPSN10mPRp7u+xWSlPcddsYsMT0mGl7GbdlJHfVROo+Vr839132A==",
       "license": "MIT",
       "dependencies": {
         "@electron-internal/extract-zip": "^1.0.1",
@@ -403,9 +403,9 @@
       }
     },
     "node_modules/undici": {
-      "version": "7.30.2",
-      "resolved": "https://registry.npmjs.org/undici/-/undici-7.30.2.tgz",
-      "integrity": "sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==",
+      "version": "7.30.5",
+      "resolved": "https://registry.npmjs.org/undici/-/undici-7.30.5.tgz",
+      "integrity": "sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==",
       "license": "MIT",
       "optional": true,
       "engines": {

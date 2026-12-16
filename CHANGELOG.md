@@ -5,6 +5,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **Bundled runtime refresh:** Node 22.24.0 (a security release that fixes
+  15 vulnerabilities, mostly in TLS and HTTP/2), Azure CLI 2.94.1 (updated
+  cryptography, pyOpenSSL and urllib3 to resolve vulnerabilities), Git for
+  Windows 2.56.1.2 (fixes `sh.exe` being hidden in sandboxes) and Electron
+  44.12.2 (Chromium and V8 fixes). The CI and release workflows use the
+  same Node.
+
 ## [0.47.2] — 2026-12-15
 
 ### Changed
