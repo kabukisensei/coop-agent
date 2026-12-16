@@ -1,4 +1,5 @@
 // Draws one timeline item. Called again for an item whenever Pi changes it.
+import { tokyoActive } from "./styles/themes.mjs";
 import { el, icon } from "./ui.mjs";
 import { renderMarkdown } from "./markdown.mjs";
 import { parseEditDiff, diffStats } from "./diff.mjs";
@@ -136,10 +137,11 @@ function toolCard(block, tl, prefs) {
   const remembered = prefs.toolOpen.get(key);
   const open = remembered !== undefined ? remembered : (prefs.expandTools || status === "error" || rows.length > 0);
   const card = el("div", { class: `tool ${status}`, dataset: { tool: name } });
+  const summary = toolSummary(name, args);
   const head = el("button", { type: "button", class: "tool-head", "aria-expanded": open ? "true" : "false" },
     el("span", { class: "tool-status" }, statusIcon(status)),
     el("span", { class: "tool-name", text: name }),
-    el("span", { class: "tool-summary", text: toolSummary(name, args) }),
+    el("span", { class: "tool-summary", text: summary }),
     stats ? el("span", { class: "tool-stats" }, el("span", { class: "add", text: `+${stats.added}` }), el("span", { class: "del", text: `-${stats.removed}` })) : null,
     icon("chevron"));
   head.addEventListener("click", () => { prefs.toolOpen.set(key, !open); prefs.redrawOwner(block.toolCallId); });
@@ -148,8 +150,13 @@ function toolCard(block, tl, prefs) {
     const body = el("div", { class: "tool-body" });
     if (rows.length) body.append(diffView(rows));
     else {
-      const view = argsView(name, args, block.argsText);
-      if (view) body.append(view);
+      // Tokyo wraps the full single-line command in the open heading.
+      // Keep the original block whenever the summary omits any script content.
+      const command = name === "bash" ? args?.command : name === "codemode" ? args?.code : null;
+      if (!summary || summary !== command || !tokyoActive()) {
+        const view = argsView(name, args, block.argsText);
+        if (view) body.append(view);
+      }
     }
     const state = prefs.outputState(key);
     // A codemode script lists the tool calls it made, each checked by coop on its own.

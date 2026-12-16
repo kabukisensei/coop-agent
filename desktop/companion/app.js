@@ -4,12 +4,13 @@
 // parsers. It sends four things: chat, stop, an answer, and pairing. Every text
 // from the VM is placed with textContent or the window's Markdown renderer,
 // which builds DOM nodes and never parses HTML.
+import { renderTokyoSend, tokyoActive } from "./shared/themes.mjs";
 import { parseConfirm, confirmLabels, parseQuestionSelect, parseQuestionMulti, multiAnswer } from "./shared/dialogs.mjs";
 import { renderMarkdown } from "./shared/markdown.mjs";
 import { splitAttachmentNote } from "./shared/attach-note.mjs";
 
 const $ = (id) => document.getElementById(id);
-const THEMES = ["modern-dark", "modern-light", "retro-dark", "retro-light"];
+const THEMES = ["modern-dark", "modern-light", "retro-dark", "retro-light", "tokyo-dark", "tokyo-light"];
 const app = { incarnation: "", status: "disconnected", messages: new Map(), questions: new Map(), source: null, ready: false, retry: null, attachments: [] };
 
 function el(tag, attrs = {}, ...children) {
@@ -26,9 +27,7 @@ function el(tag, attrs = {}, ...children) {
 }
 
 // ---- theme (the one thing kept on the phone) ----------------------------------
-// Four themes, a style and a mode (Aaron, 2026-10-06): Modern, the window's
-// look, and Retro, the coop website's look: the retro palettes (the site's own
-// colours) drawn with the site's bevels, title bars and pixel face.
+// Style and mode are independent. Keep the old site names readable as Retro.
 
 function storedTheme() {
   try {
@@ -38,15 +37,20 @@ function storedTheme() {
   return matchMedia("(prefers-color-scheme: light)").matches ? "modern-light" : "modern-dark";
 }
 function applyTheme(theme) {
+  const wasTokyo = tokyoActive();
   const [style, mode] = theme.split("-");
   document.documentElement.dataset.theme = theme;
   if (style === "retro") document.documentElement.dataset.look = "site";
   else delete document.documentElement.dataset.look;
+  const tokyo = tokyoActive();
   for (const b of document.querySelectorAll(".seg-btn")) {
     b.setAttribute("aria-checked", String(b.dataset.style === style || b.dataset.mode === mode));
   }
+  document.querySelector('[data-mode="dark"]').textContent = tokyo ? "Night" : "Dark";
+  document.querySelector('[data-mode="light"]').textContent = tokyo ? "Day" : "Light";
   const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
   if (bg) document.querySelector('meta[name="theme-color"]').setAttribute("content", bg);
+  if (wasTokyo !== tokyo) updateTokyoLayout(tokyo);
 }
 function pickTheme(part) {
   const [style, mode] = (document.documentElement.dataset.theme || "modern-dark").split("-");
@@ -105,7 +109,7 @@ const SHEETS = {
       const { json: r } = await submit("/api/tabs", { tabId: tab.id });
       if (!r.ok) { if (r.message) toast(r.message); else refusal(r); load(); return; }
       app.pendingNote = `Switched to ${tab.sessionName || tab.label}.`;
-      load();
+      if (tokyoActive()) loadNewSession(); else load();
     };
     const state = (t) => (t.asking ? "waiting for you" : t.working ? "working" : "");
     openSheet("Switch session",
@@ -351,7 +355,7 @@ function toast(text, level = "warning") {
 function refusal(json) {
   const reason = REASONS[json.code];
   // Pair once: the session moved on (a desk /new, another tab): follow it.
-  if (json.code === "wrong-session") { app.pendingNote = reason[1]; closeStream(); load(); return; }
+  if (json.code === "wrong-session") { app.pendingNote = reason[1]; loadNewSession(); return; }
   if (reason && ["not-paired", "revoked", "device-expired", "wrong-user", "wrong-client", "access-off"].includes(json.code)) { showGate(json.code); return; }
   if (json.message && ["desktop-only", "unknown-command", "not-an-option", "too-large", "not-found", "busy"].includes(json.code)) { toast(json.message); return; }
   toast(reason ? reason[1] : json.code === "desktop-only" ? "That runs on the desktop only." : json.code === "already-answered" ? "That question was already answered." : json.code === "offline" ? "No connection to the VM. Try again." : `Not sent (${json.code}).`);
@@ -374,7 +378,18 @@ function showGate(code) {
   setStatus("disconnected");
 }
 
-function setStatus(state) {
+function renderSend(running) {
+  const send = $("send");
+  if (tokyoActive()) renderTokyoSend(send, running);
+  else {
+    send.removeAttribute("aria-label");
+    send.removeAttribute("title");
+    send.textContent = running ? "Send now" : "Send";
+  }
+}
+
+function setStatus(state, todoNext) {
+  const changed = state !== app.status;
   app.status = state;
   const chip = $("status");
   chip.textContent = { idle: "ready", running: "working", exited: "stopped", disconnected: "offline" }[state] || state;
@@ -383,10 +398,14 @@ function setStatus(state) {
   $("stop").hidden = !running;
   // As in the window: while coop works, Send now steers and Queue waits its turn.
   $("queue-send").hidden = !running;
-  $("send").textContent = running ? "Send now" : "Send";
+  renderSend(running);
   const off = !app.ready || state === "exited" || state === "disconnected";
   $("send").disabled = off;
   $("queue-send").disabled = off;
+  if (changed && tokyoActive() && app.panel) {
+    // A new turn's panel follows its status event. Never replay the old caption.
+    renderPanel({ ...app.panel, todoActivity: undefined, todoNext });
+  }
 }
 
 function renderQueue(queue) {
@@ -534,10 +553,74 @@ async function attachFiles(files) {
   }
 }
 
+// The phone receives the bounded output of todoLines, including its count
+// and any overflow summary. Resolve references only against visible tasks.
+function phoneChecklist([heading, ...lines]) {
+  const count = /Todos \((\d+)\/(\d+)\)/.exec(heading);
+  if (!count) return null;
+  const tasks = lines.map(line => {
+    const body = line.replace(/^[├└]─ /, "");
+    const match = /^([✓◐○]) (?:#(\d+) )?(.*)$/.exec(body);
+    if (!match) return { subject: body.replace(/^\+/, "And ") };
+    const [, mark, id, title] = match;
+    const [subject, refs] = title.split(" ⛓ #");
+    return { mark, id, subject, after: refs ? refs.split(",#") : [] };
+  });
+  const pending = new Map(tasks.filter(t => t.id && t.mark !== "✓").map(t => [t.id, t.subject]));
+  const labels = { "✓": "Completed", "◐": "In progress", "○": "Pending" };
+  const items = tasks.map(({ mark, subject, after = [] }) => {
+    const names = after.map(id => pending.get(id)).filter(Boolean);
+    return el("li", { "data-mark": mark },
+      el("span", { class: "task-mark", role: mark && "img", "aria-label": labels[mark] }),
+      el("span", {}, subject, names.length ? el("span", { class: "task-after", text: `After “${names.join("”, “")}”` }) : null));
+  });
+  return {
+    complete: count[1] === count[2],
+    count: `${count[1]} of ${count[2]}`, unit: count[2] === "1" ? "task" : "tasks",
+    list: el("ul", { class: "todos", "aria-label": "Tasks" }, items),
+  };
+}
+
+function setPanelOpen(open) {
+  $("panel-toggle").setAttribute("aria-expanded", String(open));
+  $("panel-body").hidden = !open;
+}
+
+// Keep only the disclosure choice, for this tab and session. A reconnect
+// can replay the panel many times without changing the user's choice.
+function restorePanel() {
+  const key = `coop-tasks-${app.incarnation}`;
+  let open = false;
+  try { open = sessionStorage.getItem(key) === "open"; } catch { /* private mode */ }
+  setPanelOpen(open);
+}
+
+function renderTaskSummary(tasks, activity, next) {
+  const text = activity || (tasks && next) || "";
+  const live = $("taskAnnouncement");
+  const previous = live.textContent;
+  if (previous !== text) live.textContent = text;
+  const toggle = $("panel-toggle");
+  if (!tasks) toggle.removeAttribute("aria-label");
+  if (!tasks && !activity) return;
+  const title = el("span", { class: "task-current" }, el("span", { text: text || "Tasks" }));
+  if (text && previous && text !== previous) title.dataset.previous = previous;
+  const summary = $("panel-status");
+  summary.replaceChildren(title);
+  if (activity) summary.prepend(el("span", { class: "task-spinner", "aria-hidden": "true" }));
+  if (tasks) {
+    const finished = tasks.complete && !activity && Boolean(text);
+    const name = finished ? `Tasks, ${text}` : `Tasks, ${tasks.count} complete${text ? ", " + text : ""}`;
+    if (toggle.getAttribute("aria-label") !== name) toggle.setAttribute("aria-label", name);
+    if (!finished) summary.append(el("span", { class: "task-count", text: activity ? `${tasks.count} ${tasks.unit}` : tasks.count }));
+  }
+}
+
 // The status line, the widgets and the todo panel above the prompt (MC8). A
 // tap on the line folds the panel to that line, as Alt+T does in the terminal.
 function renderPanel(p) {
   const panel = p || { status: [], widgets: [], todo: [] };
+  app.panel = panel;
   // The line shows only what Aaron watches on the phone (2026-10-07): context
   // used and the plan usage left. Every other status line (MCP connections,
   // the daily log) moves into the panel a tap opens, with the todos.
@@ -545,14 +628,25 @@ function renderPanel(p) {
   const plan = planLeft(statuses);
   const rest = statuses.filter((line) => line !== plan.line);
   const blocks = [];
-  if (panel.todo && panel.todo.length) blocks.push(["todos", panel.todo]);
+  const tasks = tokyoActive() && panel.todo?.length && phoneChecklist(panel.todo);
+  const activity = tokyoActive() && app.status === "running" ? panel.todoActivity || "Working" : "";
+  if (!tasks && panel.todo?.length) blocks.push(["todos", panel.todo]);
   for (const w of panel.widgets || []) if (w.lines && w.lines.length) blocks.push([w.key, w.lines]);
   if (rest.length) blocks.push(["status", rest]);
   const status = [panel.compacting ? "Compacting…" : "", contextLine(panel.usage), plan.text].filter(Boolean).join(" · ");
-  $("panel").hidden = !status && !blocks.length;
-  $("panel-status").textContent = status || (panel.todo && panel.todo[0]) || "Panel";
+  $("panel").hidden = !activity && !tasks && !status && !blocks.length;
+  $("panel-status").textContent = status || panel.todo?.[0] || "Panel";
   $("panel-body").replaceChildren(...blocks.map(([key, lines]) => el("pre", { class: `widget${key === "todos" ? " todos" : ""}` }, el("code", { text: lines.join("\n") }))));
-  $("panel-toggle").disabled = !blocks.length;
+  $("panel-toggle").disabled = !tasks && !blocks.length;
+  $("usage-line")?.remove();
+  if (tokyoActive()) renderTaskSummary(tasks, activity, app.status === "idle" && panel.todoNext);
+  if (tasks) $("panel-body").prepend(tasks.list);
+  if ((tasks || activity) && status) $("composer").append(el("div", { id: "usage-line", text: status }));
+  const context = contextLine(panel.usage);
+  if (tokyoActive() && context && Math.round(panel.usage.contextPercent) >= 80) {
+    const [before, after] = status.split(context);
+    ($("usage-line") || $("panel-status")).replaceChildren(before, el("span", { class: "high", text: context }), after);
+  }
 }
 
 // "38% context", as the window's status bar shows it.
@@ -571,7 +665,12 @@ function planLeft(lines) {
 }
 
 function setIdentity(s) {
+  const changed = app.incarnation !== s.incarnation;
   app.incarnation = s.incarnation;
+  if (changed && tokyoActive()) {
+    $("taskAnnouncement").textContent = "";
+    restorePanel();
+  }
   // The header keeps to one line: which client, which session. The menu holds the whole
   // line the window shows (Windows user, client, session, this phone).
   $("identity").textContent = [s.client, s.sessionName || "this session"].filter(Boolean).join(" · ");
@@ -612,9 +711,21 @@ function renderMessage(m) {
 
 // A fenced block carries its own Copy, so one command can be taken without the whole answer.
 function codeBlock(doc, lang, text) {
-  return el("div", { class: "code-block" },
-    el("pre", {}, el("code", { text })),
+  const code = el("code", { text });
+  if (tokyoActive() && lang.toLowerCase() === "diff") highlightDiff(code);
+  return el("div", { class: "code-block", "data-lang": lang },
+    el("pre", {}, code),
     el("button", { type: "button", class: "link code-copy", text: "Copy", onclick: (e) => copyText(text, e.currentTarget) }));
+}
+
+function highlightDiff(code) {
+  const lines = code.textContent.split("\n");
+  code.replaceChildren();
+  for (const [i, line] of lines.entries()) {
+    if (i) code.append("\n");
+    const kind = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "";
+    code.append(el("span", { class: kind, text: line }));
+  }
 }
 
 async function copyText(text, button) {
@@ -630,6 +741,16 @@ async function copyText(text, button) {
   if (button) { button.textContent = done ? "Copied" : "Copy failed"; setTimeout(() => { button.textContent = "Copy"; }, 1500); }
 }
 
+// Keep the original single text run for the other themes' dotted underline.
+function toolCaption(button) {
+  const { verb, name } = button.dataset;
+  const label = button.closest(".tool").dataset.label;
+  const caption = button.firstElementChild;
+  if (tokyoActive()) {
+    caption.replaceChildren(verb === "Ran" ? "" : `${verb} `, el("span", { class: "tool-name", text: name }), label);
+  } else caption.textContent = `${verb} ${name}${label}`;
+}
+
 function renderTool(t) {
   const id = `tool:${t.id}`;
   let node = app.messages.get(id);
@@ -637,10 +758,15 @@ function renderTool(t) {
   const label = t.label ? ` ${t.label}` : "";
   if (t.state === "running" || !node.dataset.label) node.dataset.label = label;
   node.className = `tool ${t.state}`;
-  const line = `${t.state === "running" ? "Running" : t.state === "error" ? "Failed" : "Ran"} ${t.name}${node.dataset.label}`;
+  const verb = t.state === "running" ? "Running" : t.state === "error" ? "Failed" : "Ran";
+  const line = `${verb} ${t.name}${node.dataset.label}`;
   // A tap opens the call's arguments and output, as the window's Ctrl+O does (MC8).
-  if (t.detail) node.replaceChildren(el("button", { type: "button", class: "tool-open", "aria-label": `${line}: show details`, onclick: () => showDetail(`t:${t.id}`, line) }, el("span", { text: line })));
-  else node.textContent = line;
+  if (t.detail) {
+    const button = el("button", { type: "button", class: "tool-open", "aria-label": `${line}: show details`,
+      "data-verb": verb, "data-name": t.name, onclick: () => showDetail(`t:${t.id}`, line) }, el("span"));
+    node.replaceChildren(button);
+    toolCaption(button);
+  } else node.textContent = line;
 }
 
 async function showDetail(id, title) {
@@ -731,12 +857,25 @@ function renderQuestions() {
 
 // ---- the session ---------------------------------------------------------------
 
+function loadNewSession() {
+  closeStream();
+  if (tokyoActive()) {
+    setStatus("disconnected");
+    renderPanel(null);
+  }
+  load();
+}
+
+let snapshotId = 0;
 async function load() {
+  const id = ++snapshotId;
   clearTimeout(app.retry);
   app.paused = false;
   app.failures = 0;
   let res;
-  try { res = await api("GET", "/api/snapshot"); } catch { showGate("offline"); return; }
+  try { res = await api("GET", tokyoActive() ? "/api/snapshot?activity=1" : "/api/snapshot"); }
+  catch { if (!tokyoActive() || id === snapshotId) showGate("offline"); return; }
+  if (tokyoActive() && id !== snapshotId) return;
   if (!res.json.ok) { showGate(res.json.code); return; }
   const s = res.json.snapshot;
   app.deviceName = res.json.device ? res.json.device.name : "";
@@ -751,13 +890,14 @@ async function load() {
   renderQuestions();
   app.commands = Array.isArray(s.commands) ? s.commands : [];
   renderQueue(s.queue);
-  renderPanel(s.panel);
+  app.panel = null;
   $("gate").hidden = true;
   $("session").hidden = false;
   $("composer").hidden = false;
   $("menu-session").hidden = false;
   app.ready = true;
   setStatus(s.status);
+  renderPanel(s.panel);
   openStream();
   const last = $("timeline").lastElementChild;
   if (last) last.scrollIntoView({ block: "end" });
@@ -777,26 +917,34 @@ function closeStream() {
 function openStream() {
   closeStream();
   // Start right after the snapshot's last event, so nothing between the two is lost.
-  const source = new EventSource(`/api/events?after=${encodeURIComponent(app.lastEventId || "")}`);
+  const activity = tokyoActive() ? "&activity=1" : "";
+  const source = new EventSource(`/api/events?after=${encodeURIComponent(app.lastEventId || "")}${activity}`);
   app.source = source;
   source.onopen = () => { app.failures = 0; };
   const on = (type, fn) => source.addEventListener(type, (e) => {
+    if (tokyoActive() && source !== app.source) return;
     let ev;
     try { ev = JSON.parse(e.data); } catch { return; }
-    if (ev.incarnation !== app.incarnation) { load(); return; }
+    if (ev.incarnation !== app.incarnation) {
+      if (tokyoActive()) loadNewSession(); else load();
+      return;
+    }
     app.lastEventId = ev.id;
     fn(ev.data, ev);
   });
   // A gap the window can no longer fill: reload the snapshot rather than guess.
   source.addEventListener("resync", () => load());
   on("panel", (d) => renderPanel(d));
-  on("status", (d) => { setStatus(d.state); if (d.queue) renderQueue(d.queue); });
+  on("status", (d) => { setStatus(d.state, d.todoNext); if (d.queue) renderQueue(d.queue); });
   on("message", (d) => { renderMessage(d); app.messages.get(d.id).scrollIntoView({ block: "end" }); });
   // Keep the newest line in view, whatever kind it is.
   on("tool", (d) => { renderTool(d); app.messages.get(`tool:${d.id}`).scrollIntoView({ block: "end" }); });
   on("notice", (d) => { const note = el("li", { class: `notice ${d.level}`, text: d.text }); $("timeline").append(note); note.scrollIntoView({ block: "end" }); });
   // A new incarnation the phone keeps access to (it started or opened the session, MC9): reload.
-  on("session", (d) => { if (app.incarnation && d.incarnation !== app.incarnation) { closeStream(); load(); } else setIdentity(d); });
+  on("session", (d) => {
+    if (app.incarnation && d.incarnation !== app.incarnation) loadNewSession();
+    else setIdentity(d);
+  });
   on("question", (d) => { app.questions.set(d.questionId, d); renderQuestions(); });
   on("question_resolved", (d) => {
     if (!app.questions.delete(d.questionId)) return;
@@ -868,6 +1016,35 @@ async function sendMessage(mode = "steer") {
   setStatus(app.status);
 }
 
+// Apply the same layout on startup and when switching styles mid-session.
+const defaultPlaceholder = $("message").placeholder;
+let originalOpen = true;
+function updateTokyoLayout(tokyo) {
+  renderSend(app.status === "running");
+  $("message").placeholder = tokyo ? "Message coop" : defaultPlaceholder;
+  $("taskAnnouncement").hidden = !tokyo;
+  $("taskAnnouncement").textContent = "";
+  if (tokyo) {
+    originalOpen = !$("panel-body").hidden;
+    restorePanel();
+  } else {
+    $("panel-toggle").removeAttribute("aria-label");
+    setPanelOpen(originalOpen);
+  }
+  if (app.panel) renderPanel(app.panel);
+  // A stream opened in another style did not request task captions.
+  if (app.source) {
+    if (tokyo && app.panel?.todo?.length && !(app.status === "running" ? app.panel.todoActivity : app.panel.todoNext)) {
+      closeStream();
+      load();
+    } else openStream();
+  }
+  for (const button of document.querySelectorAll(".tool-open")) toolCaption(button);
+  for (const code of document.querySelectorAll('.code-block[data-lang="diff" i] code')) {
+    if (tokyo) highlightDiff(code);
+    else code.textContent = code.textContent;
+  }
+}
 applyTheme(storedTheme());
 for (const b of document.querySelectorAll(".seg-btn")) b.addEventListener("click", () => pickTheme(b.dataset));
 $("menu-open").addEventListener("click", () => { setMenu(true); loadDetails(); });
@@ -875,8 +1052,13 @@ for (const name of Object.keys(SHEETS)) $(`menu-${name}`).addEventListener("clic
 $("sheet-close").addEventListener("click", closeSheet);
 $("panel-toggle").addEventListener("click", () => {
   const open = $("panel-toggle").getAttribute("aria-expanded") !== "true";
-  $("panel-toggle").setAttribute("aria-expanded", String(open));
-  $("panel-body").hidden = !open;
+  const root = document.documentElement;
+  const follow = tokyoActive() && open && root.scrollHeight - root.clientHeight - window.scrollY <= 1;
+  setPanelOpen(open);
+  if (tokyoActive()) {
+    try { sessionStorage.setItem(`coop-tasks-${app.incarnation}`, open ? "open" : "closed"); } catch { /* private mode */ }
+  }
+  if (follow) window.scrollTo(0, root.scrollHeight);
 });
 $("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) closeSheet(); });
 $("menu-close").addEventListener("click", () => setMenu(false));

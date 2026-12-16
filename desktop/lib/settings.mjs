@@ -2,10 +2,11 @@
 // folder. Nothing here changes how Pi or coop behave.
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
+import { THEME_LABELS } from "../renderer/styles/themes.mjs";
 import { DAX_EDITORS } from "./editors.mjs";
 
 // "auto" follows Windows' light or dark setting with the modern pair.
-export const THEMES = Object.freeze(["auto", "modern-dark", "modern-light", "retro-dark", "retro-light"]);
+export const THEMES = Object.freeze(Object.keys(THEME_LABELS));
 
 const DEFAULTS = Object.freeze({ theme: "auto", width: 1280, height: 860, maximized: false, lastFolder: "", notify: true, menuBar: true, daxEditor: "tabular-editor" });
 

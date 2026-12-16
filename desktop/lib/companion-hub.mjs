@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { IMAGE_LIMITS, buildUiResponse } from "./rpc-commands.mjs";
 import { attachmentNote } from "../renderer/attach-note.mjs";
 import { imageBudgetProblem } from "../renderer/draft.mjs";
-import { TODO_TOOL, applyTodoResult, createTodos, startTurn, todoLines, todosFromMessages } from "../renderer/todos.mjs";
+import { TODO_TOOL, applyTodoResult, createTodos, restingTask, startTurn, todoLines, todosFromMessages, workingTask } from "../renderer/todos.mjs";
 import {
   LIMITS, ProtocolError, classifyQuestion, decideAnswer, eventEnvelope, newIncarnation, phoneCommand, phoneCommandList, resumePoint,
 } from "./companion-protocol.mjs";
@@ -217,7 +217,8 @@ export class CompanionHub extends EventEmitter {
     // A finished turn is worth a notice on a closed phone page (MC11).
     if (this.status === "running" && state === "idle") this.emit("attention", { kind: "done" });
     this.status = state;
-    this.#push("status", { state, queue: this.queue });
+    // Usage can stay unchanged at turn end, so no further panel may arrive.
+    this.#push("status", { state, queue: this.queue, ...this.#restingCaption() });
   }
 
   #flush() {
@@ -349,6 +350,11 @@ export class CompanionHub extends EventEmitter {
     }
   }
 
+  #restingCaption() {
+    const next = this.status === "idle" && restingTask(this.todos);
+    return next ? { todoNext: panelText(next) } : {};
+  }
+
   /** The status line, the widgets and the todo panel, as the window shows them above the prompt. */
   panel() {
     return {
@@ -357,6 +363,9 @@ export class CompanionHub extends EventEmitter {
       compacting: this.compacting,
       widgets: [...this.widgets].map(([key, lines]) => ({ key: key.slice(0, 80), lines })),
       todo: todoLines(this.todos),
+      // The formatted rows can omit the active task or include parentheses in
+      // its subject. Keep its plain caption separate from the bounded tree.
+      ...(this.todos.found && this.status === "running" ? { todoActivity: panelText(workingTask(this.todos, true)) } : this.#restingCaption()),
     };
   }
 

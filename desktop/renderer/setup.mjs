@@ -2,14 +2,10 @@
 // the item inside it and the console's last lines, pushed twice a second by
 // the main process (setupTick in main.mjs, words from lib/setup-status.mjs).
 // This page only draws them.
+import { applyWindowTheme as applyTheme } from "./styles/themes.mjs";
+
 const coop = window.coop;
 const $ = (id) => document.getElementById(id);
-
-function applyTheme({ theme, systemDark }) {
-  const resolved = theme === "auto" ? (systemDark ? "modern-dark" : "modern-light") : theme;
-  document.documentElement.dataset.theme = resolved;
-  document.documentElement.dataset.style = resolved.startsWith("retro") ? "retro" : "modern";
-}
 
 function draw(view) {
   if (!view) return;

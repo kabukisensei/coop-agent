@@ -1,6 +1,7 @@
 // The coop window: timeline, composer, dialogs and the actions that stand in
 // for Pi's terminal commands. Talks to coop only through window.coop
 // (preload.cjs); the main process checks every call again.
+import { THEME_LABELS, applyWindowTheme, isTokyo, renderTokyoSend, tokyoActive } from "./styles/themes.mjs";
 import { el, icon, openModal, pickFrom, toast, modalOpen, relativeTime, splitGlyph } from "./ui.mjs";
 import { createTimeline, applyEvent, loadMessages, startBash, finishBash, formatTokens, textOf, notice, turnOf, turns } from "./timeline.mjs";
 import { createFinder } from "./find.mjs";
@@ -15,7 +16,7 @@ import { mountDocs } from "./pane-docs.mjs";
 import { makeResizer, sidebarMaxWidth } from "./resize.mjs";
 import { attachmentNote } from "./attach-note.mjs";
 import { widgetView } from "./widgets.mjs";
-import { COLLAPSE_KEY, TODO_TOOL, applyTodoResult, createTodos, startTurn, todoLines, todosFromMessages } from "./todos.mjs";
+import { COLLAPSE_KEY, TODO_TOOL, applyTodoResult, createTodos, restingTask, startTurn, todoChecklist, todoLines, todosFromMessages, workingTask } from "./todos.mjs";
 import { setupItems, setupItem, setupSummary, noticeNotes, EXAMPLES } from "./welcome.mjs";
 import { parseConfirm, confirmLabels, parseQuestionSelect, parseQuestionMulti, multiAnswer } from "./dialogs.mjs";
 import { imageBudgetProblem, restoreDraft } from "./draft.mjs";
@@ -24,7 +25,6 @@ const coop = window.coop;
 const $ = (id) => document.getElementById(id);
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const clean = (text) => String(text === undefined || text === null ? "" : text).replace(ANSI, "");
-const THEME_LABELS = { auto: "Match Windows", "modern-dark": "Modern dark", "modern-light": "Modern light", "retro-dark": "Retro dark", "retro-light": "Retro light" };
 const DELIVERY = { "one-at-a-time": "One message at a time", all: "All at once" };
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -40,6 +40,7 @@ const app = {
   sessions: [],
   statuses: new Map(),
   widgets: new Map(),
+  checklistCollapsed: true,
   widgetsCollapsed: false, // Alt+T: the widgets above the prompt show only their first line
   todos: createTodos(), // the todo panel, rebuilt from the session's `todo` tool results (todos.mjs)
   attachments: [], // { kind: image | text | office | pdf | pending, ... } from lib/attachments.mjs
@@ -113,14 +114,33 @@ async function refreshCommands() {
   if (result.success && result.data && Array.isArray(result.data.commands)) app.commands = result.data.commands;
 }
 
+let refreshId = 0;
 /** Reload everything from Pi: after start, a session switch, new, fork. */
-async function refreshAll() {
+async function refreshAll({ sessionChanged = false } = {}) {
+  const id = ++refreshId;
+  // Clear a confirmed switch immediately, even if the next history request fails.
+  if (sessionChanged && tokyoActive()) {
+    app.todos = createTodos();
+    app.checklistCollapsed = true;
+    $("taskAnnouncement").textContent = "";
+    renderWidgets();
+  }
   const [state, messages] = await Promise.all([cmd({ type: "get_state" }), cmd({ type: "get_messages" })]);
+  if (tokyoActive() && id !== refreshId) return;
   const previousSession = app.state ? app.state.sessionId : undefined;
   if (state.success && state.data) {
     app.state = state.data;
     app.tl.sessionName = state.data.sessionName;
     app.tl.thinkingLevel = state.data.thinkingLevel;
+  }
+  if (tokyoActive() && app.state?.sessionId !== previousSession) {
+    app.checklistCollapsed = true;
+    $("taskAnnouncement").textContent = "";
+    if (!messages.success || !messages.data) {
+      app.todos = createTodos();
+      app.tl.busy = Boolean(app.state?.isStreaming);
+      renderWidgets();
+    }
   }
   if (messages.success && messages.data) {
     loadMessages(app.tl, messages.data.messages);
@@ -128,8 +148,8 @@ async function refreshAll() {
     // session branch but out of get_messages, so the same session keeps its panel.
     const todos = todosFromMessages(messages.data.messages);
     if (todos.found || !app.state || app.state.sessionId !== previousSession) app.todos = todos;
-    renderWidgets();
     app.tl.busy = Boolean(app.state && app.state.isStreaming);
+    renderWidgets();
     app.tl.sessionName = app.state ? app.state.sessionName : undefined;
     app.tl.thinkingLevel = app.state ? app.state.thinkingLevel : undefined;
     renderTimeline();
@@ -150,14 +170,17 @@ function onEvent(event) {
   // A message you just sent is always in view, wherever the conversation was scrolled.
   if (event.type === "message_start" && event.message && event.message.role === "user") app.stickNext = true;
   for (const id of changed) redraw(id);
+  // Retire the last turn's completed rows before announcing the new one.
+  if (event.type === "agent_start") { startTurn(app.todos); renderWidgets(); }
   // A first prompt names a new session's tab right away.
   if (status || (event.type === "message_start" && event.message && event.message.role === "user")) { renderBusy(); renderHeader(); }
   // A name set mid-session (auto-naming runs after the turn ends) shows in the list at once.
   if (event.type === "session_info_changed") loadSessions();
-  if (event.type === "agent_start") { startTurn(app.todos); renderWidgets(); }
   // A fresh vibe each turn, as the terminal's working line rotates on turn_start.
   if (event.type === "turn_start") freshVibe();
-  if (event.type === "tool_execution_end" && event.toolName === TODO_TOOL && applyTodoResult(app.todos, event.result)) renderWidgets();
+  if (event.type === "tool_execution_end" && event.toolName === TODO_TOOL && applyTodoResult(app.todos, event.result)) {
+    renderWidgets(); // Also refreshes the task caption while the turn stays busy.
+  }
   if (event.type === "agent_settled") {
     refreshState(); refreshStats(); loadSessions();
     // The changes pane follows coop's edits; the docs pane, a rebuild coop ran.
@@ -353,6 +376,11 @@ function nearBottom(box) {
   return box.scrollHeight - box.scrollTop - box.clientHeight < 120;
 }
 
+// The viewport owns scroll, search and the empty splash. Only turns need a measure.
+function turnContainer() {
+  return $("readingColumn") || $("timeline");
+}
+
 function flush() {
   app.frame = 0;
   const box = $("timeline");
@@ -371,7 +399,7 @@ function flush() {
     const node = turn[0].kind !== "assistant" ? renderItem(turn[0], app.tl, app.prefs)
       : old && old.matches(".msg.assistant") && turn.some((item) => item.streaming) ? patchTurn(old, turn, app.tl, app.prefs)
       : renderTurn(turn, app.tl, app.prefs);
-    if (old) old.replaceWith(node); else box.append(node);
+    if (old) old.replaceWith(node); else turnContainer().append(node);
     for (const item of turn) { app.nodes.set(item.id, node); drawn.add(item.id); }
   }
   app.dirty.clear();
@@ -385,7 +413,7 @@ function renderTimeline() {
   const box = $("timeline");
   app.nodes.clear();
   app.dirty.clear();
-  box.replaceChildren(...turns(app.tl.items).map((turn) => {
+  turnContainer().replaceChildren(...turns(app.tl.items).map((turn) => {
     const node = turn[0].kind === "assistant" ? renderTurn(turn, app.tl, app.prefs) : renderItem(turn[0], app.tl, app.prefs);
     for (const item of turn) app.nodes.set(item.id, node);
     return node;
@@ -707,7 +735,7 @@ function pathTokenAt() {
 }
 
 let fileRequest = 0;
-function requestFiles(mention, locate = mentionAt) {
+function requestFiles(mention, locate = mentionAt, tabOut = false) {
   const seq = ++fileRequest;
   setTimeout(async () => {
     if (seq !== fileRequest) return;
@@ -715,6 +743,12 @@ function requestFiles(mention, locate = mentionAt) {
     const current = locate();
     if (seq !== fileRequest || !current || current.start !== mention.start) return;
     const paths = result && result.success && Array.isArray(result.data) ? result.data : [];
+    // A plain word can look like a path. Let Tab reach the controls when
+    // there is no match, unless the user has already moved on.
+    if (tabOut && tokyoActive() && !paths.length && current.query === mention.query && document.activeElement === prompt()) {
+      $("attachButton").focus();
+      return;
+    }
     app.completion = { items: paths.map((path) => ({ name: path, source: path.endsWith("/") ? "folder" : "file" })), active: 0, kind: "file", mention: current };
     renderCompletions();
   }, 80);
@@ -892,12 +926,15 @@ function renderAttachments() {
   box.hidden = !app.attachments.length;
   box.replaceChildren(...app.attachments.map((file, index) => {
     const remove = el("button", { type: "button", class: "btn icon", title: "Remove", onclick: () => removeAttachment(index) }, icon("close", "Remove"));
+    if (tokyoActive()) remove.setAttribute("aria-label", `Remove ${file.name}`);
     if (file.kind === "image") return el("div", { class: "attachment", title: file.name }, el("img", { src: file.url, alt: file.name }), remove);
     return el("div", { class: `attachment file ${file.kind}`, title: file.path || file.name },
       file.kind === "pending" ? el("span", { class: "spinner" }) : icon("file"),
       el("span", { class: "attachment-text" }, el("span", { class: "attachment-name", text: file.name }), el("span", { class: "attachment-detail", text: attachmentDetail(file) })),
       remove);
   }));
+  // One short attachment can share the input row, changing its wrap width.
+  if (tokyoActive()) autosize();
 }
 
 function biggerEditor() {
@@ -917,8 +954,7 @@ function modelLabel() {
 
 function renderHeader() {
   const info = app.info || {};
-  // The client the project file names, then the folder (D1m).
-  $("folderName").textContent = info.client ? `${info.client} · ${info.folder}` : (info.folder || "");
+  renderProjectLabel();
   $("folderName").title = info.contract ? `${info.cwd}\n${info.contract}` : (info.cwd || "");
   $("branchName").textContent = info.branch || "";
   $("branchName").hidden = !info.branch;
@@ -929,21 +965,59 @@ function renderHeader() {
   // The tab strip shows the same name.
   const first = app.tl.items.find((item) => item.kind === "user" && item.text);
   coop.tabLabel(name || (saved && saved.title) || (first ? first.text.split("\n")[0] : ""));
+  renderModelControls();
+}
+
+function renderProjectLabel() {
+  const info = app.info || {};
+  $("folderName").textContent = info.client && !tokyoActive() ? `${info.client} · ${info.folder}` : (info.folder || "");
+}
+
+function renderModelControls() {
   $("modelButton").replaceChildren(el("span", { class: "pill-label", text: modelLabel() }));
   const level = app.tl.thinkingLevel || (app.state && app.state.thinkingLevel) || "";
   const reasoning = app.state && app.state.model && app.state.model.reasoning;
   $("thinkingButton").hidden = !reasoning;
   $("thinkingButton").textContent = `Thinking: ${level || "off"}`;
+  const options = $("modelOptions");
+  options.hidden = !tokyoActive() || !reasoning;
+  if (!options.hidden) {
+    options.textContent = `${modelLabel()} · ${level || "off"}`;
+    options.title = `Model: ${modelLabel()} · ${$("thinkingButton").textContent}`;
+    options.setAttribute("aria-label", options.title);
+  }
 }
 
-/**
- * The working line above the composer: a spinner and the turn's vibe for the
- * whole turn, where the terminal keeps its working message. Pi's RPC mode does
- * not forward setWorkingMessage, so the window draws its own.
- */
+// The checklist button owns the working line when there are tasks. Keep
+// announcements outside the rebuilt widgets so a redraw never repeats one.
 function renderWorking() {
   const line = $("working");
   const busy = Boolean(app.running && app.tl.busy);
+  if (tokyoActive()) {
+    const head = document.querySelector(".checklist .todos-head");
+    const live = $("taskAnnouncement");
+    const text = busy ? workingTask(app.todos, busy) : restingTask(app.todos);
+    const previous = live.textContent;
+    if (previous !== text) live.textContent = text;
+    line.hidden = !busy || Boolean(head);
+    if (line.hidden && line.hasChildNodes()) line.replaceChildren();
+    if (head) {
+      head.querySelector(".spinner").hidden = !busy;
+      const title = head.querySelector(".task-current");
+      if (title.textContent !== text) {
+        title.replaceChildren(el("span", { text }));
+        if (text && previous && text !== previous) title.dataset.previous = previous;
+        else delete title.dataset.previous;
+      }
+      const count = head.querySelector(".task-count");
+      count.hidden = !busy && head.classList.contains("complete");
+      const name = count.hidden ? `Tasks, ${text}` : `Tasks, ${count.textContent} complete, ${text}`;
+      if (head.getAttribute("aria-label") !== name) head.setAttribute("aria-label", name);
+    } else if (busy && line.textContent !== text) {
+      line.replaceChildren(el("span", { class: "spinner", "aria-hidden": "true" }), el("span", { class: "working-text", text }));
+    }
+    return;
+  }
   line.hidden = !busy;
   if (!busy) { line.replaceChildren(); return; }
   const text = app.vibe || "Working";
@@ -959,12 +1033,18 @@ function renderBusy() {
   renderWorking();
   $("stopButton").hidden = !(busy || app.bashItem);
   $("queueButton").hidden = !busy;
-  $("sendButton").replaceChildren(icon("send"), el("span", { text: busy ? "Send now" : "Send" }));
-  $("sendButton").title = busy ? "Send now, while coop works (Enter)" : "Send (Enter)";
+  const send = $("sendButton");
+  if (tokyoActive()) renderTokyoSend(send, busy);
+  else {
+    send.removeAttribute("aria-label");
+    send.replaceChildren(icon("send"), el("span", { text: busy ? "Send now" : "Send" }));
+    send.title = busy ? "Send now, while coop works (Enter)" : "Send (Enter)";
+  }
   $("queueButton").title = "Wait until coop finishes (Alt+Enter)";
-  $("composerHint").textContent = busy
-    ? "Enter sends it to coop mid-task, Alt+Enter waits until coop finishes, Esc stops"
-    : app.bashItem ? "A shell command is running. Esc stops it" : "Shift+Enter adds a line";
+  const busyHint = "Enter sends it to coop mid-task, Alt+Enter waits until coop finishes, Esc stops";
+  $("composerHint").textContent = tokyoActive()
+    ? (busy ? "Enter sends now · Alt+Enter queues" : app.bashItem ? "Esc to stop" : "Enter to send")
+    : (busy ? busyHint : app.bashItem ? "A shell command is running. Esc stops it" : "Shift+Enter adds a line");
   prompt().disabled = !app.running;
   const queue = app.tl.queue;
   const queued = [...queue.steering.map((text) => ["Steering", text]), ...queue.followUp.map((text) => ["Queued", text])];
@@ -1003,14 +1083,43 @@ function renderWidgets() {
     const widgets = [...app.widgets.entries()].filter(([, widget]) => widget.placement === placement);
     const collapsed = placement === "above" && app.widgetsCollapsed;
     // The todo panel first, as the extension's overlay sits right above the prompt.
-    const todo = placement === "above" ? todoLines(app.todos, { collapsed, rows: app.prefs.expandTools ? Infinity : undefined }) : [];
+    const checklist = placement === "above" && tokyoActive() ? todoChecklist(app.todos) : null;
+    const todo = placement === "above" && !tokyoActive() ? todoLines(app.todos, { collapsed, rows: app.prefs.expandTools ? Infinity : undefined }) : [];
     if (todo.length) widgets.unshift(["coop-todos", { lines: todo, placement, rendered: true }]);
-    box.hidden = !widgets.length;
+    box.hidden = !widgets.length && !checklist;
     box.replaceChildren(...widgets.map(([key, widget]) => key === "coop-todos" ? todoPanel(widget.lines, collapsed)
       : el("pre", { class: `widget${collapsed ? " collapsed" : ""}`, title: key }, el("code", { text: (widget.rendered ? widget.lines : widgetView(widget, collapsed)).join("\n") }))));
+    if (checklist) box.append(checklistPanel(checklist));
   }
+  if (tokyoActive()) renderWorking();
   const head = headFocused && document.querySelector("#widgetsAbove .todos-head");
   if (head) head.focus();
+}
+
+function toggleChecklist() {
+  const timeline = $("timeline");
+  const stick = nearBottom(timeline);
+  app.checklistCollapsed = !app.checklistCollapsed;
+  renderWidgets();
+  if (stick) timeline.scrollTop = timeline.scrollHeight;
+}
+
+function checklistPanel({ rows, done }) {
+  const collapsed = app.checklistCollapsed;
+  const count = `${done} of ${rows.length}`;
+  const labels = { completed: "Completed", in_progress: "In progress", pending: "Pending" };
+  const items = rows.map(({ subject, status, after }) => {
+    const mark = el("span", { class: "task-mark", role: "img", "aria-label": labels[status] || "Pending" },
+      status === "completed" ? icon("check") : null);
+    const dependency = after.length ? el("span", { class: "task-after", text: `After “${after.join("”, “")}”` }) : null;
+    return el("li", { dataset: { status } }, mark, el("span", {}, subject, dependency));
+  });
+  return el("div", { class: "checklist" },
+    el("button", { type: "button", class: done === rows.length ? "todos-head complete" : "todos-head", "aria-expanded": String(!collapsed), "aria-controls": "todosBody",
+      title: `${collapsed ? "Expand" : "Collapse"} tasks (${COLLAPSE_KEY})`, onclick: toggleChecklist },
+      el("span", { class: "spinner", "aria-hidden": "true" }), el("span", { class: "task-current" }),
+      el("span", { class: "task-count", text: count }), icon("chevron")),
+    el("ul", { id: "todosBody", hidden: collapsed, "aria-label": "Tasks" }, items));
 }
 
 // The todo panel: its heading is a button that folds the panels above the
@@ -1038,11 +1147,38 @@ function showBanner(level, text, actions = [], detail = "") {
 
 // --- Theme --------------------------------------------------------------------
 
+const defaultPlaceholder = prompt().placeholder;
+
 function applyTheme({ theme, systemDark }) {
   if (app.info) { app.info.theme = theme; app.info.systemDark = systemDark; }
-  const resolved = theme === "auto" ? (systemDark ? "modern-dark" : "modern-light") : theme;
-  document.documentElement.dataset.theme = resolved;
-  document.documentElement.dataset.style = resolved.startsWith("retro") ? "retro" : "modern";
+  const picker = $("themePicker");
+  if (picker) picker.value = theme;
+  const entering = isTokyo(theme);
+  const box = $("timeline");
+  const changeLayout = entering !== Boolean($("readingColumn"));
+  const scroll = changeLayout && !nearBottom(box) ? box.scrollTop : null;
+  applyWindowTheme({ theme, systemDark });
+  if (!changeLayout) return;
+  prompt().placeholder = entering ? "Message coop" : defaultPlaceholder;
+  $("taskAnnouncement").hidden = !entering;
+  $("taskAnnouncement").textContent = "";
+  $("working").removeAttribute("title");
+  $("working").replaceChildren();
+
+  // The column changes only when crossing into or out of Tokyo. Rebuild
+  // opened tools with the new summary rules and keep the reader's place.
+  document.querySelector(".topbar :popover-open")?.hidePopover();
+  renderProjectLabel();
+  renderModelControls();
+  renderAttachments();
+  $("moreActions").hidden = !entering;
+  box.replaceChildren();
+  if (entering) box.append(el("div", { id: "readingColumn", class: "timeline reading-column" }));
+  renderWidgets();
+  renderBusy();
+  autosize();
+  renderTimeline();
+  if (scroll !== null) box.scrollTop = scroll;
 }
 
 async function chooseTheme() {
@@ -1091,7 +1227,7 @@ async function switchSession(path) {
     toast(`${result.error || "Could not open a new tab."} Opening it here.`, "info");
   }
   const result = await cmdOrToastSwitch(path);
-  if (result.success && !(result.data && result.data.cancelled)) await refreshAll();
+  if (result.success && !(result.data && result.data.cancelled)) await refreshAll({ sessionChanged: true });
 }
 
 async function cmdOrToastSwitch(path) {
@@ -1229,7 +1365,7 @@ async function forkSession() {
 async function doFork(entryId) {
   const fork = await cmdOrToast({ type: "fork", entryId }, "Could not fork");
   if (!fork.success || (fork.data && fork.data.cancelled)) return;
-  await refreshAll();
+  await refreshAll({ sessionChanged: true });
   if (fork.data && typeof fork.data.text === "string") setPrompt(fork.data.text);
   toast("Forked into a new session.", "info");
 }
@@ -1335,7 +1471,7 @@ async function newSession() {
   if (tab.success) return;
   if (app.tl.busy) { toast(tab.error || "Could not open a new tab.", "warning"); return; }
   const result = await cmdOrToast({ type: "new_session" }, "Could not start a new session");
-  if (result.success && !(result.data && result.data.cancelled)) { await refreshAll(); prompt().focus(); }
+  if (result.success && !(result.data && result.data.cancelled)) { await refreshAll({ sessionChanged: true }); prompt().focus(); }
 }
 
 async function newTab(path = "") {
@@ -1347,7 +1483,7 @@ async function newTab(path = "") {
 
 async function cloneSession() {
   const result = await cmdOrToast({ type: "clone" }, "Could not clone the session");
-  if (result.success && !(result.data && result.data.cancelled)) { await refreshAll(); toast("Cloned into a new session.", "info"); }
+  if (result.success && !(result.data && result.data.cancelled)) { await refreshAll({ sessionChanged: true }); toast("Cloned into a new session.", "info"); }
 }
 
 async function settingsPanel() {
@@ -1362,8 +1498,10 @@ async function settingsPanel() {
     return node;
   };
   const toggle = (checked, onChange) => el("input", { type: "checkbox", class: "switch", role: "switch", checked, onchange: (event) => onChange(event.target.checked) });
+  const themePicker = select(Object.entries(THEME_LABELS), app.info.theme, (v) => coop.setTheme(v));
+  themePicker.id = "themePicker";
   const body = el("div", { class: "settings" },
-    row("Theme", select(Object.entries(THEME_LABELS), app.info.theme, (v) => coop.setTheme(v))),
+    row("Theme", themePicker),
     row("Auto-compact", toggle(Boolean(s.autoCompactionEnabled), async (v) => { await cmdOrToast({ type: "set_auto_compaction", enabled: v }, "Could not change auto-compact"); refreshState(); }), "Compact the conversation when the context is nearly full"),
     row("Show thinking", toggle(app.prefs.showThinking, (v) => { app.prefs.showThinking = v; app.prefs.thinkingOpen.clear(); rerenderAll(); }), "Ctrl+T"),
     row("Expand tool output", toggle(app.prefs.expandTools, (v) => { app.prefs.expandTools = v; app.prefs.toolOpen.clear(); rerenderAll(); }), "Ctrl+O"),
@@ -1483,6 +1621,19 @@ async function pickSession() {
   if (value) await switchSession(value);
 }
 
+// Build the menu as it opens so the thinking level follows the current model.
+function headerMenu(event) {
+  if (event.newState !== "open" || !tokyoActive()) return;
+  const menu = event.currentTarget;
+  const ids = menu.id === "modelMenu" ? ["model", "thinking"] : ["palette", "pane", "settings", "feedback"];
+  menu.replaceChildren(...ids.map((id, index) => el("button", {
+    type: "button", class: "btn ghost", autofocus: index === 0,
+    title: ACTIONS[id].keys,
+    text: id === "thinking" ? $("thinkingButton").textContent : ACTIONS[id].label,
+    onclick: () => { menu.hidePopover(); runAction(id); },
+  })));
+}
+
 // Ctrl+K: what the window itself can do. Slash commands, prompts and skills
 // are one list, under "/" in the prompt box, not a second copy here.
 async function palette() {
@@ -1511,7 +1662,7 @@ function onPromptKey(event) {
   }
   if (event.key === "Tab" && !event.shiftKey && !list.length) {
     const token = pathTokenAt();
-    if (token) { event.preventDefault(); requestFiles(token, pathTokenAt); return; }
+    if (token) { event.preventDefault(); requestFiles(token, pathTokenAt, tokyoActive()); return; }
   }
   if (event.key === "Tab" && event.shiftKey) { event.preventDefault(); cycleThinking(); return; }
   if ((event.key === "Enter" && event.altKey) || (event.key.toLowerCase() === "q" && event.ctrlKey && !event.shiftKey)) { event.preventDefault(); submit({ followUp: true }); return; }
@@ -1547,6 +1698,7 @@ function onGlobalKey(event) {
   const ctrl = event.ctrlKey || event.metaKey;
   const key = event.key.toLowerCase();
   const inPane = event.target instanceof Element && event.target.closest("#pane");
+  if (event.key === "Escape" && tokyoActive() && document.querySelector(".topbar :popover-open")) return;
   if (event.key === "Escape" && !modalOpen()) {
     // Esc in the side pane leaves it (a field keeps its own Esc); it never stops coop.
     if (inPane) { if (!event.target.matches("input, select, textarea")) { closePane(); prompt().focus(); } return; }
@@ -1556,7 +1708,12 @@ function onGlobalKey(event) {
   if (modalOpen()) return;
   if (ctrl && !event.shiftKey && !event.altKey && (event.key === "\\" || event.code === "Backslash")) { event.preventDefault(); togglePane(app.lastPane); return; }
   if (ctrl && !event.shiftKey && key === "f") { event.preventDefault(); app.finder.open(); return; }
-  if (event.altKey && !ctrl && !event.shiftKey && key === "t") { event.preventDefault(); app.widgetsCollapsed = !app.widgetsCollapsed; renderWidgets(); return; }
+  if (event.altKey && !ctrl && !event.shiftKey && key === "t") {
+    event.preventDefault();
+    if (tokyoActive() && $("todosBody")) toggleChecklist();
+    else { app.widgetsCollapsed = !app.widgetsCollapsed; renderWidgets(); }
+    return;
+  }
   if (ctrl && (event.key === "ArrowUp" || event.key === "ArrowDown")) { event.preventDefault(); jumpPrompt(event.key === "ArrowUp" ? -1 : 1); return; }
   // Page keys scroll the conversation from the prompt, as in the terminal,
   // unless the prompt itself is long enough to need them.
@@ -1626,6 +1783,8 @@ function wire() {
   $("modelButton").addEventListener("click", () => runAction("model"));
   $("thinkingButton").addEventListener("click", () => runAction("thinking"));
   $("menuButton").addEventListener("click", palette);
+  $("modelMenu").addEventListener("beforetoggle", headerMenu);
+  $("headerOverflow").addEventListener("beforetoggle", headerMenu);
   $("feedbackButton").addEventListener("click", () => runAction("feedback"));
   $("paneButton").addEventListener("click", () => togglePane(app.lastPane));
   initPanes({ onOpen: (id) => { app.lastPane = id; } });
@@ -1678,8 +1837,8 @@ async function boot() {
       toast("The phone restarted coop on this session.", "info");
       return;
     }
-    await refreshAll();
     const what = { new: "started a new session", resume: "opened a saved session", fork: "forked the session", clone: "cloned the session" }[change && change.action];
+    await refreshAll({ sessionChanged: Boolean(what) });
     if (what) toast(`The phone ${what}.`, "info");
   });
   app.info = await coop.ready();

@@ -3,7 +3,8 @@
 // what Ctrl+K already holds. This builds Electron's menu template from plain
 // callbacks, so tests can read it without Electron; main.mjs wires it.
 
-export const THEME_LABELS = Object.freeze({ auto: "Match Windows", "modern-dark": "Modern dark", "modern-light": "Modern light", "retro-dark": "Retro dark", "retro-light": "Retro light" });
+import { THEME_LABELS } from "../renderer/styles/themes.mjs";
+export { THEME_LABELS };
 
 export const INSTALL_GUIDE_URL = "https://github.com/kabukisensei/coop-agent/blob/main/docs/install-windows.md";
 

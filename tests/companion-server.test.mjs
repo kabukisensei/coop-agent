@@ -12,6 +12,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
+import { THEMES } from "../desktop/lib/settings.mjs";
 import { CompanionHub, messageText, toolLabel } from "../desktop/lib/companion-hub.mjs";
 import { DeviceStore } from "../desktop/lib/companion-devices.mjs";
 import { createCompanionServer, readCookie } from "../desktop/lib/companion-server.mjs";
@@ -257,6 +258,37 @@ await check("panel (MC8): status line, widgets and the todo panel above the prom
   assert.deepEqual(snap.usage, { contextPercent: 3.85, contextTokens: 15400, contextWindow: 400000, tokensIn: 12000, tokensOut: 3400, cost: 0.12 });
   pi.emit("event", { type: "extension_ui_request", id: "s2", method: "setStatus", statusKey: "std" });
   assert.deepEqual(panels.at(-1).status, []);
+  pi.emit("event", { type: "agent_start" });
+  assert.equal(panels.at(-1).todoActivity, "Reading");
+  assert.equal((await hub.snapshot()).panel.todoActivity, "Reading");
+  pi.emit("event", { type: "agent_end" });
+  assert.equal(hub.panel().todoActivity, undefined);
+});
+
+await check("Tokyo phone captions follow the turn even without a usage change and clear on session renewal", () => {
+  const { pi, hub } = newHub();
+  const events = [];
+  hub.on("event", event => events.push(event));
+  const tasks = Array.from({ length: 14 }, (_, i) => ({ id: i + 1, status: "in_progress", subject: `Check ${i + 1}` }));
+  tasks[0].activeForm = "checking files";
+  tasks[13].status = "pending";
+  const update = () => pi.emit("event", { type: "tool_execution_end", toolName: "todo", toolCallId: "list", result: { details: { tasks, nextId: 15 } } });
+  pi.emit("event", { type: "agent_start" });
+  update();
+  assert.equal(hub.panel().todoActivity, "Checking files +12");
+  assert.equal(hub.panel().todoNext, undefined);
+  pi.emit("event", { type: "agent_end" });
+  assert.equal(events.at(-1).type, "status");
+  assert.equal(events.at(-1).data.todoNext, "Check 14");
+  assert.equal(hub.panel().todoNext, "Check 14");
+  assert.ok(!hub.panel().todo.join(" ").includes("Check 14"), "the selected row is beyond the phone budget");
+  for (const task of tasks) task.status = "completed";
+  update();
+  assert.equal(hub.panel().todoNext, "All 14 done");
+  hub.renew();
+  assert.deepEqual(hub.panel().todo, []);
+  assert.equal(hub.panel().todoNext, undefined);
+  assert.equal(hub.panel().todoActivity, undefined);
 });
 
 await check("panel: a compaction shows on the phone, and context and usage refresh after it and after each turn", async () => {
@@ -593,6 +625,48 @@ try {
     assert.equal(res.json.snapshot.windowsUser, "VM\\aaron");
     assert.equal(res.json.snapshot.incarnation, hub.incarnation);
     assert.equal(res.headers["cache-control"], "no-store");
+    // The extra caption is opt-in, even when the active row is beyond the tree budget.
+    pi.emit("event", { type: "agent_start" });
+    const tasks = Array.from({ length: 15 }, (_, i) => ({ id: i + 1, subject: `Task ${i + 1}`, status: "pending" }));
+    tasks[14] = { ...tasks[14], status: "in_progress", activeForm: "checking the retry (dev)" };
+    pi.emit("event", { type: "tool_execution_end", toolName: "todo", toolCallId: "long-list", result: { details: { tasks, nextId: 16 } } });
+    const normal = (await call(port, "GET", "/api/snapshot", { cookie })).json.snapshot.panel;
+    const detailed = (await call(port, "GET", "/api/snapshot?activity=1", { cookie })).json.snapshot.panel;
+    assert.equal(Object.hasOwn(normal, "todoActivity"), false);
+    assert.deepEqual(detailed, { ...normal, todoActivity: "Checking the retry (dev)" });
+    pi.emit("event", { type: "agent_end" });
+  });
+
+  await check("Tokyo resting captions are opt-in on snapshots and on replay of the idle status", async () => {
+    const tasks = [{ id: 1, status: "pending", subject: "Compare counts" }];
+    pi.emit("event", { type: "tool_execution_end", toolName: "todo", toolCallId: "ready", result: { details: { tasks, nextId: 2 } } });
+    const plain = (await call(port, "GET", "/api/snapshot", { cookie })).json.snapshot;
+    const detailed = (await call(port, "GET", "/api/snapshot?activity=1", { cookie })).json.snapshot;
+    assert.equal(Object.hasOwn(plain.panel, "todoNext"), false);
+    assert.deepEqual(detailed.panel, { ...plain.panel, todoNext: "Compare counts" });
+    pi.emit("event", { type: "agent_start" });
+    pi.emit("event", { type: "agent_settled" });
+    // Read through the end-of-turn event on each connection, with no timer.
+    const replay = (suffix) => new Promise((resolve, reject) => {
+      const headers = { Host: new URL(ORIGIN).host, Cookie: cookie, "Last-Event-ID": plain.lastEventId };
+      const req = httpRequest({ host: "127.0.0.1", port, path: "/api/events" + suffix, headers }, res => {
+        let data = "";
+        res.on("end", () => reject(new Error("Stream ended before idle")));
+        res.setEncoding("utf8");
+        res.on("data", chunk => {
+          data += chunk;
+          if (data.includes('"state":"idle"') && data.endsWith("\n\n")) {
+            req.destroy();
+            resolve(data);
+          }
+        });
+      });
+      req.on("error", reject);
+      req.setTimeout(5000, () => req.destroy(new Error("Waiting for idle replay")));
+      req.end();
+    });
+    assert.doesNotMatch(await replay(""), /todoNext|todoActivity/);
+    assert.match(await replay("?activity=1"), /"todoNext":"Compare counts"/);
   });
 
   await check("server: no cookie, a forged cookie, a cross-site origin or a missing header are refused", async () => {
@@ -911,14 +985,24 @@ await check("page: every file the page names ships, from this origin only, with 
   }
   assert.ok(!/<script(?![^>]*src=)/i.test(html) && !/ on[a-z]+=/i.test(html) && !/ style=/i.test(html), "no inline script, handler or style (the CSP forbids them)");
   const js = readFileSync(join(pageDir, "app.js"), "utf8");
-  for (const [, ref] of js.matchAll(/from "\.\/(shared\/[^"]+)"/g)) assert.ok(["shared/dialogs.mjs", "shared/markdown.mjs", "shared/attach-note.mjs"].includes(ref));
+  for (const [, ref] of js.matchAll(/from "\.\/(shared\/[^"]+)"/g)) assert.ok(["shared/dialogs.mjs", "shared/markdown.mjs", "shared/attach-note.mjs", "shared/themes.mjs"].includes(ref));
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/.test(js), "VM text never becomes HTML");
   assert.ok(!/localStorage\.setItem\((?!"coop-theme")/.test(js), "only the theme is kept on the phone");
   const sw = readFileSync(join(pageDir, "sw.js"), "utf8");
+  assert.ok(sw.includes('"shared/themes.mjs"'), "the theme module is available offline");
+  assert.ok(readFileSync(join(ROOT, "desktop", "main.mjs"), "utf8").includes('"/shared/themes.mjs": join(RENDERER, "styles", "themes.mjs")'));
   assert.match(sw, /startsWith\("\/api\/"\)\) return;/, "the service worker never touches /api");
   const manifest = JSON.parse(readFileSync(join(pageDir, "manifest.webmanifest"), "utf8"));
   assert.equal(manifest.display, "standalone");
   for (const icon of manifest.icons) assert.ok(existsSync(join(pageDir, icon.src)));
+});
+
+await check("Tokyo Send uses the same local icon module in the window and the offline phone shell", () => {
+  const shared = join(ROOT, "desktop", "renderer", "styles");
+  assert.ok(readFileSync(join(pageDir, "sw.js"), "utf8").includes('"shared/icons.mjs"'));
+  assert.ok(readFileSync(join(ROOT, "desktop", "main.mjs"), "utf8").includes('"/shared/icons.mjs": join(RENDERER, "styles", "icons.mjs")'));
+  assert.ok(readFileSync(join(shared, "themes.mjs"), "utf8").includes('from "./icons.mjs"'));
+  assert.ok(existsSync(join(shared, "icons.mjs")));
 });
 
 await check("page: never blank before its script runs or when the phone cannot reach the computer", async () => {
@@ -965,11 +1049,12 @@ await check("page: hidden means hidden, a wide table scrolls inside its message,
   assert.match(readFileSync(join(pageDir, "index.html"), "utf8"), /<div id="menu-identity" class="drawer-id"><\/div>/);
 });
 
-await check("page: four themes from the menu, Retro in the coop site's look (MC5), its font from this origin under its licence", () => {
+await check("page: six themes from the menu, Retro in the coop site's look (MC5), its font from this origin under its licence", () => {
   const html = readFileSync(join(pageDir, "index.html"), "utf8");
   for (const part of ['data-style="modern"', 'data-style="retro"', 'data-mode="dark"', 'data-mode="light"']) assert.ok(html.includes(part), part);
   assert.ok(!/<select/.test(html), "the menu replaces the theme list");
-  assert.match(readFileSync(join(pageDir, "app.js"), "utf8"), /const THEMES = \["modern-dark", "modern-light", "retro-dark", "retro-light"\];/);
+  assert.match(readFileSync(join(pageDir, "app.js"), "utf8"), /const THEMES = \["modern-dark", "modern-light", "retro-dark", "retro-light", "tokyo-dark", "tokyo-light"\];/);
+  assert.ok(html.includes('data-style="tokyo">Tokyo</button>'));
   const css = readFileSync(join(pageDir, "style.css"), "utf8");
   const fonts = [...css.matchAll(/url\("([^"]+)"\)/g)].map((m) => m[1]);
   assert.ok(fonts.length >= 2, "the pixel face is declared");
@@ -983,6 +1068,17 @@ await check("page: four themes from the menu, Retro in the coop site's look (MC5
   assert.match(html, /<button id="attach"[^>]*aria-label="Attach a photo or file"[^>]*><svg[^>]*aria-hidden="true"/);
   assert.match(css, /\.btn \{[^}]*justify-content: center;[^}]*white-space: nowrap;/);
   const app = readFileSync(join(pageDir, "app.js"), "utf8");
+  const phoneThemes = JSON.parse(app.match(/const THEMES = (\[[^;]+\]);/)[1]);
+  assert.deepEqual(phoneThemes, THEMES.filter(theme => theme !== "auto"));
+  const readTheme = app.slice(app.indexOf("function storedTheme()"), app.indexOf("function applyTheme("));
+  const stored = (value, light) => vm.runInNewContext(`${readTheme}\nstoredTheme()`, {
+    THEMES: phoneThemes, localStorage: { getItem: key => key === "coop-theme" ? value : null },
+    matchMedia: () => ({ matches: light }),
+  });
+  for (const theme of phoneThemes) assert.equal(stored(theme, false), theme);
+  assert.equal(stored("site-dark", true), "retro-dark");
+  assert.equal(stored("tokyo-garbage", false), "modern-dark");
+  assert.equal(stored("tokyo-garbage", true), "modern-light");
   // Aaron, 2026-10-07: the line is only context used and the plan usage left; the rest opens on tap.
   assert.match(app, /panel\.compacting \? "Compacting…" : "", contextLine\(panel\.usage\), plan\.text\]/);
   assert.match(app, /if \(rest\.length\) blocks\.push\(\["status", rest\]\);/);

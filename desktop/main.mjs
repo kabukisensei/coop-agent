@@ -19,11 +19,12 @@ import { PiSession } from "./lib/pi-session.mjs";
 import { IMAGE_LIMITS, buildCommand } from "./lib/rpc-commands.mjs";
 import { listSessions, isSessionPath } from "./lib/sessions.mjs";
 import { ownerOf, markOpenElsewhere, SessionArbiter } from "./lib/session-owners.mjs";
-import { MAX_TABS, TAB_STRIP_HEIGHT, afterClose, moveTab, stripRows, tabFor, tabKey, tabLabel } from "./lib/tabs.mjs";
+import { MAX_TABS, afterClose, moveTab, stripHeight, stripRows, tabFor, tabKey, tabLabel } from "./lib/tabs.mjs";
 import { consoleProcess } from "./lib/terminal.mjs";
 import { resolveAsset, isAppUrl, CSP, APP_ORIGIN } from "./lib/serve.mjs";
 import { readBranch } from "./lib/git.mjs";
 import { listFiles, rankFiles } from "./lib/files.mjs";
+import { isTokyo } from "./renderer/styles/themes.mjs";
 import { fitToScreen, loadSettings, saveSettings, THEMES } from "./lib/settings.mjs";
 import { changeRepos, pickDefaultChangeRepo, listChanges, listDrafts, fileDiff } from "./lib/changes.mjs";
 import { editorPlan } from "./lib/editors.mjs";
@@ -103,6 +104,13 @@ const checkout = createHash("sha256").update(HERE.toLowerCase()).digest("hex").s
 app.setPath("userData", join(isAbsolute(dataRoot) ? dataRoot : join(app.getPath("appData"), "coop", "desktop"), checkout));
 const settingsFile = join(app.getPath("userData"), "settings.json");
 let settings = loadSettings(settingsFile);
+
+// Match the native backing surface to the page while its styles load.
+function windowBackground() {
+  if (isTokyo(settings.theme)) return settings.theme.endsWith("-dark") ? "#1a1b26" : "#e1e2e7";
+  return nativeTheme.shouldUseDarkColors ? "#0f1318" : "#f6f7f9";
+}
+
 // The native chrome (the Windows title bar and the File/Edit/View menu bar)
 // follows the chosen theme: dark themes get a dark title bar and menu bar, light
 // themes a light one, "auto" follows the OS. Set before any window opens; a
@@ -151,11 +159,23 @@ function send(state, channel, payload) {
 }
 
 function broadcast(channel, payload) {
-  for (const state of windows.values()) send(state, channel, payload);
-  for (const frame of frames.values()) sendStrip(frame, channel, payload);
+  const background = channel === "coop:theme" && windowBackground();
+  for (const state of windows.values()) {
+    if (background && !state.contents.isDestroyed()) state.view.setBackgroundColor(background);
+    send(state, channel, payload);
+  }
+  for (const frame of frames.values()) {
+    if (background && !frame.win.isDestroyed()) {
+      frame.win.setBackgroundColor(background);
+      if (frame.stripHeight !== sessionTop(frame)) layout(frame);
+    }
+    sendStrip(frame, channel, payload);
+  }
   // The project picker and the setup progress follow the theme too.
   for (const win of [picker.win, setup.win]) {
-    if (win && !win.isDestroyed()) { try { win.webContents.send(channel, payload); } catch { /* gone */ } }
+    if (!win || win.isDestroyed()) continue;
+    if (background) win.setBackgroundColor(background);
+    try { win.webContents.send(channel, payload); } catch { /* gone */ }
   }
 }
 
@@ -336,7 +356,7 @@ function openWindow(rawSpec, token) {
     // The client the project file names, then the folder (D1m).
     title: windowTitle(project),
     show: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0f1318" : "#f6f7f9",
+    backgroundColor: windowBackground(),
     autoHideMenuBar: !settings.menuBar,
     icon: existsSync(join(HERE, "..", "themes", "coop.ico")) ? join(HERE, "..", "themes", "coop.ico") : undefined,
     webPreferences: { ...tabPreferences(), spellcheck: false },
@@ -379,7 +399,7 @@ function openWindow(rawSpec, token) {
 function addTab(frame, { spec, rawSpec, token, extraArgs = [], noticesShown = false, ownershipHeld = false, project = null }) {
   if (frame.tabs.length >= MAX_TABS) return null;
   const view = new WebContentsView({ webPreferences: tabPreferences() });
-  view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0f1318" : "#f6f7f9");
+  view.setBackgroundColor(windowBackground());
   const contents = view.webContents;
   const state = {
     frame, win: frame.win, view, contents, tabId: nextTabId++, label: "", title: "", working: false, asking: false,
@@ -459,11 +479,19 @@ function selectTab(state) {
   installMenu();
 }
 
+// Reserve the full pointer target above the session view. A hidden strip
+// still takes no space, and the built-in themes keep their original height.
+function sessionTop(frame) {
+  const height = stripHeight(settings.theme, frame.tabs.length);
+  return height && isTokyo(settings.theme) ? 40 : height;
+}
+
 function layout(frame) {
   if (frame.win.isDestroyed()) return;
   const [width, height] = frame.win.getContentSize();
+  frame.stripHeight = sessionTop(frame);
   for (const tab of frame.tabs) {
-    tab.view.setBounds({ x: 0, y: TAB_STRIP_HEIGHT, width, height: Math.max(0, height - TAB_STRIP_HEIGHT) });
+    tab.view.setBounds({ x: 0, y: frame.stripHeight, width, height: Math.max(0, height - frame.stripHeight) });
     tab.view.setVisible(tab === frame.active);
   }
 }
@@ -806,7 +834,7 @@ function pickProject(parent) {
       parent: parent && !parent.isDestroyed() ? parent : undefined,
       title: "coop - client folder",
       show: false,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#0f1318" : "#f6f7f9",
+      backgroundColor: windowBackground(),
       autoHideMenuBar: true,
       icon: existsSync(join(HERE, "..", "themes", "coop.ico")) ? join(HERE, "..", "themes", "coop.ico") : undefined,
       webPreferences: { preload: join(HERE, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, devTools: process.env.COOP_DESKTOP_DEVTOOLS === "1" },
@@ -888,7 +916,7 @@ function openSetupWindow() {
     minHeight: 320,
     title: "coop - setting up",
     show: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0f1318" : "#f6f7f9",
+    backgroundColor: windowBackground(),
     autoHideMenuBar: true,
     icon: existsSync(join(HERE, "..", "themes", "coop.ico")) ? join(HERE, "..", "themes", "coop.ico") : undefined,
     webPreferences: { preload: join(HERE, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, devTools: process.env.COOP_DESKTOP_DEVTOOLS === "1" },
@@ -1384,6 +1412,8 @@ async function startCompanion() {
           "/shared/dialogs.mjs": join(RENDERER, "dialogs.mjs"),
           "/shared/markdown.mjs": join(RENDERER, "markdown.mjs"),
           "/shared/attach-note.mjs": join(RENDERER, "attach-note.mjs"),
+          "/shared/icons.mjs": join(RENDERER, "styles", "icons.mjs"),
+          "/shared/themes.mjs": join(RENDERER, "styles", "themes.mjs"),
           "/shared/themes.css": join(RENDERER, "styles", "themes.css"),
         },
         audit: companionAudit,
@@ -1539,7 +1569,11 @@ function harden() {
     const asset = resolveAsset(RENDERER, request.url);
     if (!asset) return new Response("Not found", { status: 404 });
     try {
-      const body = await readFile(asset.file);
+      let body = await readFile(asset.file);
+      // Seed the validated Tokyo theme before the first paint, ahead of renderer IPC.
+      if (asset.type.startsWith("text/html") && isTokyo(settings.theme)) {
+        body = body.toString("utf8").replace('data-theme="modern-dark"', `data-theme="${settings.theme}"`);
+      }
       return new Response(body, { headers: { "content-type": asset.type, "content-security-policy": CSP, "x-content-type-options": "nosniff", "cache-control": "no-store" } });
     } catch {
       return new Response("Not found", { status: 404 });

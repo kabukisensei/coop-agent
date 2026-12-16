@@ -149,7 +149,15 @@ export function createCompanionServer({ store, tabs = null, active = null, origi
     for (const id of [...streams.keys()]) if (!store.get(id)) closeStreams(id);
   }
 
-  function openStream(req, res, hub, deviceId, after, secret) {
+  // One hub can serve several phones with different themes. Never change
+  // the buffered event when projecting a panel for a particular connection.
+  function captionsFor(data, activity) {
+    if (activity || !("todoActivity" in data || "todoNext" in data)) return data;
+    const { todoActivity, todoNext, ...original } = data;
+    return original;
+  }
+
+  function openStream(req, res, hub, deviceId, after, secret, activity) {
     res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/event-stream", Connection: "keep-alive", "X-Accel-Buffering": "no" });
     // A stream that has ended (access went off, the phone went away) takes no
     // more writes: the hub can push in the same step that ends it.
@@ -159,7 +167,11 @@ export function createCompanionServer({ store, tabs = null, active = null, origi
       if (!streamGranted(hub, deviceId, secret)) { res.end(); return; }
       res.write(text);
     };
-    const write = (event) => send(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    const write = (event) => {
+      const view = event.type === "panel" || event.type === "status"
+        ? { ...event, data: captionsFor(event.data, activity) } : event;
+      send(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(view)}\n\n`);
+    };
     // EventSource repeats the last id on its own; the page passes the snapshot's as `after`.
     const start = hub.resume(req.headers["last-event-id"] || after);
     if (start.mode === "replay") start.events.forEach(write);
@@ -274,10 +286,13 @@ export function createCompanionServer({ store, tabs = null, active = null, origi
         audit({ kind: "tab", device: device.id, tab: next.id });
         return sendJson(res, 200, { ok: true });
       }
-      case "snapshot":
-        return reply(200, { ok: true, snapshot: await hub.snapshot(authorize), device: { id: device.id, name: device.name } });
+      case "snapshot": {
+        const snapshot = await hub.snapshot(authorize);
+        snapshot.panel = captionsFor(snapshot.panel, query.get("activity") === "1");
+        return reply(200, { ok: true, snapshot, device: { id: device.id, name: device.name } });
+      }
       case "events":
-        return openStream(req, res, hub, device.id, String(query.get("after") || "").slice(0, 100), cookie.secret);
+        return openStream(req, res, hub, device.id, String(query.get("after") || "").slice(0, 100), cookie.secret, query.get("activity") === "1");
       case "chat": {
         const result = hub.chat(device.id, request);
         audit({ kind: "chat", device: device.id, outcome: result.ok ? "sent" : result.code });

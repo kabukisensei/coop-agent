@@ -2,8 +2,8 @@
 // own files so the home-screen app opens quickly. It never stores anything
 // from /api: no message, question or credential is cached on the phone.
 // Notices (MC11) arrive empty and show one fixed line.
-const CACHE = "coop-companion-v7";
-const SHELL = ["./", "index.html", "style.css", "app.js", "shared/themes.css", "shared/dialogs.mjs", "shared/markdown.mjs", "shared/attach-note.mjs", "icon.svg", "manifest.webmanifest"];
+const CACHE = "coop-companion-v9";
+const SHELL = ["./", "index.html", "style.css", "app.js", "shared/themes.css", "shared/themes.mjs", "shared/icons.mjs", "shared/dialogs.mjs", "shared/markdown.mjs", "shared/attach-note.mjs", "icon.svg", "manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -4,6 +4,8 @@
 // them: the name, a dot while coop works, a mark while it waits on a question.
 // A tab can be dragged along the strip to a new place (the main process keeps
 // the order, so Ctrl+1..9 follow it); Ctrl+Shift+PageUp/PageDown move it too.
+import { applyWindowTheme as applyTheme } from "./styles/themes.mjs";
+
 const coop = window.coop;
 const $ = (id) => document.getElementById(id);
 let canAdd = true;
@@ -19,12 +21,6 @@ function el(tag, attrs = {}, ...children) {
   }
   node.append(...children.filter(Boolean));
   return node;
-}
-
-function applyTheme({ theme, systemDark }) {
-  const resolved = theme === "auto" ? (systemDark ? "modern-dark" : "modern-light") : theme;
-  document.documentElement.dataset.theme = resolved;
-  document.documentElement.dataset.style = resolved.startsWith("retro") ? "retro" : "modern";
 }
 
 function state(tab) {

@@ -71,6 +71,45 @@ function visibleTasks(state) {
   return state.tasks.filter((task) => task.status !== "deleted" && !(task.status === "completed" && state.hidden.has(task.id)));
 }
 
+const phrase = value => typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+
+/** One activity for the current turn. Read the full list before the phone's row budget. */
+export function workingTask(state, busy) {
+  if (!busy) return "";
+  const tasks = visibleTasks(state);
+  if (tasks.length && tasks.every(t => t.status === "completed")) return "Finishing up";
+  const active = tasks.filter(t => t.status === "in_progress");
+  const first = active[0];
+  const form = phrase(first?.activeForm);
+  const text = form ? form.charAt(0).toUpperCase() + form.slice(1) : phrase(first?.subject) || "Working";
+  return active.length > 1 ? `${text} +${active.length - 1}` : text;
+}
+
+/** Resolve outstanding dependencies by name, retaining the original task order. */
+export function todoChecklist(state) {
+  const tasks = visibleTasks(state);
+  if (!tasks.length) return null;
+  const pending = new Map(tasks.filter((t) => t.status !== "completed").map((t) => [String(t.id), t.subject]));
+  const rows = tasks.map((task) => {
+    const ids = Array.isArray(task.blockedBy) ? task.blockedBy : [];
+    const after = ids.map((id) => pending.get(String(id))).filter(Boolean);
+    return { subject: task.subject, status: task.status, after };
+  });
+  const active = rows.find((r) => r.status === "in_progress");
+  const next = rows.find((r) => r.status === "pending" && !r.after.length)
+    || rows.find((r) => r.status === "pending");
+  const done = rows.filter((r) => r.status === "completed").length;
+  return { rows, done, current: (active || next)?.subject || "All done", next: (next || active)?.subject };
+}
+
+/** At rest name the next available step, or a paused task if none is waiting. */
+export function restingTask(state) {
+  const list = todoChecklist(state);
+  if (!list) return "";
+  if (list.done === list.rows.length) return list.done === 1 ? "1 task done" : `All ${list.done} done`;
+  return phrase(list.next) || "Tasks";
+}
+
 // The extension's selectOverlayLayout: drop completed rows first, then the
 // tail of the unfinished ones, with one row kept for the summary.
 function layout(tasks, budget) {
