@@ -5,6 +5,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- Pi core is now 1.10.0. The memory extension now uses Node's built-in SQLite.
+  You can add several todos at once. The window and phone now show updates
+  made by scripts when you resume a session. Cancelling a typed answer takes
+  you back to the question's options.
+
 ## [0.47.4] — 2026-12-16
 
 ### Fixed

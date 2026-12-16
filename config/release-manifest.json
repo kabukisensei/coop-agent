@@ -6,18 +6,18 @@
   },
   "pi": {
     "package": "@earendil-works/pi-coding-agent",
-    "version": "1.7.0",
+    "version": "1.10.0",
     "overrides": {
-      "undici": "8.14.0"
+      "undici": "8.14.1"
     }
   },
   "extensions": {
     "pi-mcp-adapter": "7.0.1",
-    "pi-hermes-memory": "0.11.0",
+    "pi-hermes-memory": "0.13.0",
     "pi-better-openai": "0.1.22",
     "pi-web-access": "0.48.0",
-    "@juicesharp/rpiv-ask-user-question": "2.12.0",
-    "@juicesharp/rpiv-todo": "2.12.0",
+    "@juicesharp/rpiv-ask-user-question": "2.16.0",
+    "@juicesharp/rpiv-todo": "2.16.0",
     "@xl0/pi-lovely-rename": "0.1.5"
   },
   "python_tools": {
