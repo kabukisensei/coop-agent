@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.47.3] — 2026-12-16
+
 ### Changed
 - **Bundled runtime refresh:** Node 22.24.0 (a security release that fixes
   15 vulnerabilities, mostly in TLS and HTTP/2), Azure CLI 2.94.1 (updated
