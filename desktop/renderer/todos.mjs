@@ -1,10 +1,8 @@
 // The todo panel (`@juicesharp/rpiv-todo`) in the window. The extension draws
 // its panel in the terminal as a TUI component (the factory form of Pi's
 // `setWidget`), which Pi's RPC mode drops, so the window rebuilds the same
-// panel from the session itself, the way the extension does: every `todo` tool
-// result carries the full task list in `details`, the last one wins, and the
-// list is read from `get_messages` on load and from each `tool_execution_end`
-// after that. Nothing is stored; a session switch starts over.
+// panel from the session. Live results carry the full list in `details`.
+// On resume, some snapshots are only on the active session branch.
 //
 // The lines follow the extension's overlay (its docs/overlay.md): a heading
 // with the done/total count, one row per task with the status glyph, the
@@ -45,8 +43,7 @@ export function applyTodoResult(state, result) {
 }
 
 /**
- * The list a session carries: the last `todo` tool result in its messages, as
- * the extension replays it. `found` says whether the messages carried one at
+ * The last direct `todo` tool result. `found` says whether the messages carried one at
  * all: after a compaction `get_messages` holds the summary and what came after
  * it, so a caller keeps the list it has when nothing was found and the session
  * is the same.
@@ -60,6 +57,52 @@ export function todosFromMessages(messages) {
   // Rows completed in earlier turns stay out of the way on a resume.
   startTurn(state);
   return state;
+}
+
+// Pi keeps a nested call in codemode's call log without its result details.
+// A compaction also drops earlier results. Only fetch the tree when the last
+// direct result might be missing or stale.
+export function needsTodoTree(messages) {
+  if (!Array.isArray(messages)) return false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role === "compactionSummary") return true;
+    if (m?.role !== "toolResult") continue;
+    if (m.toolName === TODO_TOOL && isTaskDetails(m.details)) return false;
+    if (m.toolName === "codemode" && Array.isArray(m.details?.calls) && m.details.calls.some((c) => c?.name === TODO_TOOL)) return true;
+  }
+  return false;
+}
+
+function isSavedTask(task) {
+  return Number.isSafeInteger(task?.id) && typeof task.subject === "string"
+    && typeof task.status === "string" && Object.hasOwn(GLYPH, task.status)
+    && (task.activeForm === undefined || typeof task.activeForm === "string")
+    && (task.blockedBy === undefined || (Array.isArray(task.blockedBy) && task.blockedBy.every(Number.isSafeInteger)));
+}
+
+// rpiv-todo 2.16 saves a custom entry for each mutation. Carry the latest
+// valid snapshot down each path and stop at Pi's leaf, even if it has children.
+export function todosFromTree(data) {
+  if (!data?.leafId || !Array.isArray(data.tree)) return undefined;
+  const stack = data.tree.map((node) => ({ node }));
+  while (stack.length) {
+    const { node, snapshot } = stack.pop();
+    const entry = node?.entry;
+    if (!entry) continue;
+    const saved = entry.type === "custom" && entry.customType === "rpiv-todo-state" && isTaskDetails(entry.data)
+      && Number.isSafeInteger(entry.data.nextId) && entry.data.tasks.every(isSavedTask);
+    const latest = saved ? entry.data : snapshot;
+    if (entry.id === data.leafId) {
+      if (!latest) return undefined;
+      const state = createTodos();
+      applyTodoResult(state, { details: latest });
+      startTurn(state);
+      return state;
+    }
+    if (Array.isArray(node.children)) for (const child of node.children) stack.push({ node: child, snapshot: latest });
+  }
+  return undefined;
 }
 
 /** A new turn: the rows completed during the last one leave the panel. */

@@ -42,6 +42,7 @@ import { diffStats, parseEditDiff } from "../desktop/renderer/diff.mjs";
 import { matchOffsets } from "../desktop/renderer/find.mjs";
 import { widgetView } from "../desktop/renderer/widgets.mjs";
 import { COLLAPSE_KEY, MAX_ROWS, applyTodoResult, createTodos, startTurn, todoLines, todosFromMessages } from "../desktop/renderer/todos.mjs";
+import { needsTodoTree, todosFromTree } from "../desktop/renderer/todos.mjs";
 import { lockProblems, runtimePackageJson } from "../desktop/scripts/runtime-lock.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -190,12 +191,15 @@ const KNOWN_EVENTS = new Set([
   "message_start", "message_update", "message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end",
   "queue_update", "session_info_changed", "thinking_level_changed", "compaction_start", "compaction_end",
   "auto_retry_start", "auto_retry_end", "extension_error", "bash_execution_update",
+  // rpiv-todo 2.16 persists a snapshot before the tool result updates the panel.
+  "entry_appended",
 ]);
 const UI_METHODS = new Set(["select", "confirm", "input", "editor", "notify", "setStatus", "setWidget", "setTitle", "set_editor_text"]);
 
 await check("replay: every recorded event type and extension request is one the window knows", () => {
   for (const msg of out(() => true)) {
     assert.ok(KNOWN_EVENTS.has(msg.type), `event ${msg.type}`);
+    if (msg.type === "entry_appended") assert.equal(msg.entry.customType, "rpiv-todo-state");
     if (msg.type === "extension_ui_request") assert.ok(UI_METHODS.has(msg.method), `extension request ${msg.method}`);
   }
   const app = readFileSync(join(ROOT, "desktop", "renderer", "app.mjs"), "utf8");
@@ -477,6 +481,19 @@ await check("dialogs: ask_user_question's RPC select and multi-select are read i
   assert.equal(multiAnswer(new Set([3, 1]), ""), "1,3");
   assert.equal(multiAnswer(new Set([1]), " my own answer "), "my own answer");
   assert.equal(multiAnswer(new Set(), ""), "");
+});
+
+await check("dialogs: ask_user_question 2.16 distinguishes multi-select from the numbered typed-answer prompt", () => {
+  const hint = 'Enter the numbers of all that apply, comma-separated (e.g. "1,3"). Add "; custom answer" to include your own text, or type only custom text.';
+  const multi = parseQuestionMulti(`[Checks] Which checks should run?\n\n1. Lint \u2014 Style rules\n2. Tests \u2014 Unit tests\n3. Docs \u2014 Rebuild docs\n\n${hint}`);
+  assert.equal(multi.header, "Checks");
+  assert.equal(multi.question, "Which checks should run?");
+  assert.deepEqual(multi.options.map((o) => [o.index, o.label, o.description]), [[1, "Lint", "Style rules"], [2, "Tests", "Unit tests"], [3, "Docs", "Rebuild docs"]]);
+  assert.equal(multi.hint, hint);
+  assert.equal(multiAnswer(new Set(), "1,3; custom answer"), "1,3; custom answer");
+  // The typed-answer box lists the options too, but it is not a multi-select.
+  const typed = "[Layout] Which layout should report.sql use?\n\n1. House style \u2014 Upper-case keywords\n2. Keep as is \u2014 Fix the spacing only\n\nType your answer:";
+  assert.equal(parseQuestionMulti(typed), null);
 });
 
 await check("restart: overlapping requests share one restart, a closed window starts nothing (#286)", async () => {
@@ -1060,6 +1077,59 @@ await check("todos: a saved conversation (get_messages) loads the list; after a 
   assert.deepEqual(todosFromMessages(undefined).tasks, []);
 });
 
+await check("todos: look up the branch only when a script or compaction can hide the last result", () => {
+  const direct = { role: "toolResult", toolName: "todo", details: { tasks: [], nextId: 1 } };
+  const script = { role: "toolResult", toolName: "codemode", details: { calls: [{ name: "todo", status: "ok" }] } };
+  const summary = { role: "compactionSummary" };
+  assert.equal(needsTodoTree([direct, script]), true);
+  assert.equal(needsTodoTree([summary]), true);
+  assert.equal(needsTodoTree([summary, script, direct]), false);
+  assert.equal(needsTodoTree([{ ...script, details: { calls: [{ name: "read" }] } }]), false);
+  assert.equal(needsTodoTree(undefined), false);
+});
+
+await check("todos: replay only valid 2.16 snapshots on the path to the current leaf", () => {
+  const saved = (id, tasks, children = []) => ({
+    entry: { id, type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: tasks.length + 1 } }, children,
+  });
+  const task = { id: 1, subject: "Review", status: "pending" };
+  const active = { ...task, status: "in_progress", activeForm: "checking" };
+  const tree = [saved("first", [task], [
+    saved("script", [active], [saved("bad", ["truncated"], [saved("clear", [])])]),
+    saved("other", [{ ...task, subject: "Other branch" }]),
+  ])];
+  assert.deepEqual(todosFromTree({ tree, leafId: "first" }).tasks, [task]);
+  assert.deepEqual(todosFromTree({ tree, leafId: "bad" }).tasks, [active]);
+  const cleared = todosFromTree({ tree, leafId: "clear" });
+  assert.equal(cleared.found, true);
+  assert.deepEqual(cleared.tasks, []);
+  assert.equal(todosFromTree({ tree, leafId: "missing" }), undefined);
+  assert.equal(todosFromTree({ tree: [{ entry: { id: "old", type: "message" } }], leafId: "old" }), undefined);
+  const done = saved("done", [{ ...task, status: "completed" }]);
+  assert.deepEqual(todoLines(todosFromTree({ tree: [done], leafId: "done" })), []);
+});
+
+await check("todos: a 2.16 batch builds the same panel live and on resume, without a duplicate from the session entry", () => {
+  const tasks = [
+    { id: 1, subject: "Batch A", status: "pending", activeForm: "doing A" },
+    { id: 2, subject: "Batch B", status: "pending" },
+  ];
+  const params = { action: "create", tasks: [{ subject: "Batch A", activeForm: "doing A" }, { subject: "Batch B" }] };
+  const details = { action: "create", params, tasks, nextId: 3 };
+  const entry = { type: "custom", customType: "rpiv-todo-state", data: details };
+  const { changed, status } = applyEvent(createTimeline(), { type: "entry_appended", entry });
+  assert.deepEqual(changed, []);
+  assert.equal(status, false);
+  assert.equal(todosFromMessages([entry]).found, false);
+
+  const state = createTodos();
+  assert.equal(applyTodoResult(state, { details }), true);
+  assert.deepEqual(todoLines(state), ["● Todos (0/2)", "├─ ○ Batch A", "└─ ○ Batch B"]);
+  const loaded = todosFromMessages([{ role: "toolResult", toolName: "todo", details }]);
+  assert.deepEqual(loaded, state);
+  assert.deepEqual(loaded.tasks, tasks);
+});
+
 await check("todos: the panel's lines follow the terminal overlay (glyphs, activeForm, dependencies, ids, budget, collapse)", () => {
   const state = createTodos();
   const task = (id, status, extra = {}) => ({ id, subject: `Task ${id}`, status, ...extra });
@@ -1137,6 +1207,7 @@ const MAPPINGS = new Set(["rpc", "window", "Pi", "terminal", "native"]);
 
 await check("parity: every Pi built-in command is a window built-in or terminal-only, and each built-in has a row", () => {
   const rows = paritySection("Pi built-in commands");
+  assert.equal(SURFACE.pi, MANIFEST.pi.version, "record the surface with the pinned Pi");
   const piCommands = new Set(SURFACE.slashCommands);
   // Pi's built-in MCP extension is off in every coop session (`--no-mcp`, and `-builtin:mcp` in the
   // settings coop sync writes), so its /mcp (Pi 1.5.2) never exists there: the /mcp the window sends

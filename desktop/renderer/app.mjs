@@ -15,7 +15,7 @@ import { mountDocs } from "./pane-docs.mjs";
 import { makeResizer, sidebarMaxWidth } from "./resize.mjs";
 import { attachmentNote } from "./attach-note.mjs";
 import { widgetView } from "./widgets.mjs";
-import { COLLAPSE_KEY, TODO_TOOL, applyTodoResult, createTodos, startTurn, todoLines, todosFromMessages } from "./todos.mjs";
+import { COLLAPSE_KEY, TODO_TOOL, applyTodoResult, createTodos, needsTodoTree, startTurn, todoLines, todosFromMessages, todosFromTree } from "./todos.mjs";
 import { setupItems, setupItem, setupSummary, noticeNotes, EXAMPLES } from "./welcome.mjs";
 import { parseConfirm, confirmLabels, parseQuestionSelect, parseQuestionMulti, multiAnswer } from "./dialogs.mjs";
 import { imageBudgetProblem, restoreDraft } from "./draft.mjs";
@@ -139,6 +139,16 @@ async function refreshAll() {
   refreshStats();
   refreshCommands();
   loadSessions();
+  if (messages.success && needsTodoTree(messages.data?.messages)) {
+    const tasks = app.todos.tasks;
+    const sessionId = app.state?.sessionId;
+    const tree = await cmd({ type: "get_tree" });
+    // A live result or a session switch while reading the tree wins.
+    if (tree.success && app.todos.tasks === tasks && app.state?.sessionId === sessionId) {
+      const saved = todosFromTree(tree.data);
+      if (saved) { app.todos = saved; renderWidgets(); }
+    }
+  }
 }
 
 // --- Events -------------------------------------------------------------------

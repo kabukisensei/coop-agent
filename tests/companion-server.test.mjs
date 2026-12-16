@@ -259,6 +259,41 @@ await check("panel (MC8): status line, widgets and the todo panel above the prom
   assert.deepEqual(panels.at(-1).status, []);
 });
 
+await check("panel: resume a todo updated through codemode without exposing the session tree", async () => {
+  const { pi, hub } = newHub();
+  const task = { id: 1, subject: "Review", status: "pending" };
+  pi.messages = [
+    { role: "toolResult", toolName: "todo", details: { tasks: [task], nextId: 2 } },
+    { role: "toolResult", toolName: "codemode", details: { calls: [{ name: "todo", status: "ok" }] } },
+  ];
+  const data = { tasks: [{ ...task, status: "in_progress", activeForm: "checking" }], nextId: 2 };
+  pi.tree = { leafId: "leaf", tree: [
+    { entry: { type: "custom", customType: "rpiv-todo-state", data }, children: [{ entry: { id: "leaf", type: "message" } }] },
+    { entry: { id: "other", type: "message", message: { content: "unrelated branch" } } },
+  ] };
+  const snapshot = await hub.snapshot();
+  assert.deepEqual(snapshot.panel.todo, ["● Todos (0/1)", "└─ ◐ Review (checking)"]);
+  assert.ok(!JSON.stringify(snapshot).includes("unrelated branch"));
+  await hub.snapshot();
+  assert.equal(pi.sent.filter((c) => c.type === "get_tree").length, 1);
+});
+
+await check("panel: a 2.16 todo batch pushes one phone update even when Pi also appends its session entry", async () => {
+  const { pi, hub } = newHub();
+  const panels = [];
+  hub.on("event", (e) => { if (e.type === "panel") panels.push(e.data); });
+  const params = { action: "create", tasks: [{ subject: "Batch A" }, { subject: "Batch B" }] };
+  const tasks = params.tasks.map((task, i) => ({ ...task, id: i + 1, status: "pending" }));
+  const details = { action: "create", params, tasks, nextId: 3 };
+  pi.emit("event", { type: "entry_appended", entry: { type: "custom", customType: "rpiv-todo-state", data: details } });
+  assert.equal(panels.length, 0);
+  assert.equal(hub.todos.found, false);
+  pi.emit("event", { type: "tool_execution_end", toolCallId: "batch", toolName: "todo", result: { details }, isError: false });
+  assert.equal(panels.length, 1);
+  assert.deepEqual(panels[0].todo, ["● Todos (0/2)", "├─ ○ Batch A", "└─ ○ Batch B"]);
+  assert.deepEqual((await hub.snapshot()).panel.todo, panels[0].todo);
+});
+
 await check("panel: a compaction shows on the phone, and context and usage refresh after it and after each turn", async () => {
   const { pi, hub } = newHub();
   const events = [];
