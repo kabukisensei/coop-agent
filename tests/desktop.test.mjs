@@ -1147,6 +1147,22 @@ await check("Tokyo at rest names the next available task without the active phra
   assert.equal(todoChecklist(state).rows.length, 3);
 });
 
+await check("Tokyo strips terminal text before choosing a task caption or naming a dependency", () => {
+  const state = createTodos();
+  const codes = "\x1b[31m\x1b[0m";
+  state.tasks = [{ id: 1, status: "in_progress", subject: codes, activeForm: codes }];
+  assert.equal(workingTask(state, true), "Working");
+  assert.equal(restingTask(state), "");
+  assert.equal(todoChecklist(state).next, "");
+  state.tasks[0].subject = "\x1b]0;title\x07Read\tfiles";
+  state.tasks.push({ id: 2, status: "pending", subject: "Check files", blockedBy: [1] });
+  assert.equal(workingTask(state, true), "Read files");
+  assert.equal(todoChecklist(state).current, "Read files");
+  assert.deepEqual(todoChecklist(state).rows[1].after, ["Read files"]);
+  state.tasks[0].activeForm = "\x1b[32mreading files\x1b[0m";
+  assert.equal(workingTask(state, true), "Reading files");
+});
+
 await check("Tokyo uses the active phrase while working and the subject when paused", () => {
   const state = createTodos();
   state.tasks = [{ id: 1, status: "in_progress", subject: "Run the refresh", activeForm: "running the refresh" }];

@@ -291,6 +291,28 @@ await check("Tokyo phone captions follow the turn even without a usage change an
   assert.equal(hub.panel().todoActivity, undefined);
 });
 
+await check("Tokyo phone captions strip terminal sequences and controls before the length limit", () => {
+  for (const [input, expected] of [
+    ["\x1b]0;hidden title\x07Read\x1b]2;another title\x1b\\ files", "Read files"],
+    ["\x1b[31mRead\x1b[0m\x00\x08\x7f\x80\t \r\nfiles\x1b(B", "Read files"],
+    ["\x9b32mRead\x9b0m\x1bPdata\x1b\\ files", "Read files"],
+    ["A".repeat(5000), "A".repeat(300)],
+    ["\x00\x07\x08\x1f\x7f\x80\x9f", ""],
+    ["\x1b[31m\x1b[0m", ""],
+    [" \t\r\n ", ""],
+    [null, ""],
+  ]) {
+    const { pi, hub } = newHub();
+    const tasks = [{ id: 1, status: "in_progress", subject: input, activeForm: input }];
+    pi.emit("event", { type: "agent_start" });
+    pi.emit("event", { type: "tool_execution_end", toolName: "todo", toolCallId: "caption", result: { details: { tasks, nextId: 2 } } });
+    assert.equal(hub.panel().todoActivity, expected || "Working");
+    pi.emit("event", { type: "agent_end" });
+    assert.equal(hub.panel().todoNext, expected || undefined);
+    assert.equal(Object.hasOwn(hub.panel(), "todoNext"), Boolean(expected));
+  }
+});
+
 await check("panel: a compaction shows on the phone, and context and usage refresh after it and after each turn", async () => {
   const { pi, hub } = newHub();
   const events = [];
@@ -635,6 +657,27 @@ try {
     assert.equal(Object.hasOwn(normal, "todoActivity"), false);
     assert.deepEqual(detailed, { ...normal, todoActivity: "Checking the retry (dev)" });
     pi.emit("event", { type: "agent_end" });
+  });
+
+  await check("server: without activity the original panel bytes survive caption cleanup", async () => {
+    const raw = "\x1b[32m\x1b]0;title\x07Read\x00 files\x1b[0m";
+    const legacy = "\x1b]0;title\x07Read\x00 files";
+    pi.emit("event", { type: "extension_ui_request", method: "setStatus", statusKey: "test", statusText: raw });
+    pi.emit("event", { type: "extension_ui_request", method: "setWidget", widgetKey: "test", widgetLines: [raw] });
+    const tasks = [{ id: 1, status: "in_progress", subject: raw }];
+    pi.emit("event", { type: "agent_start" });
+    pi.emit("event", { type: "tool_execution_end", toolName: "todo", toolCallId: "original", result: { details: { tasks, nextId: 2 } } });
+    const original = JSON.stringify({
+      status: [legacy], usage: hub.usage, compacting: false,
+      widgets: [{ key: "test", lines: [legacy] }], todo: ["● Todos (0/1)", `└─ ◐ ${raw}`],
+    });
+    for (const state of ["running", "idle"]) {
+      if (state === "idle") pi.emit("event", { type: "agent_end" });
+      const response = await call(port, "GET", "/api/snapshot", { cookie });
+      assert.ok(response.text.includes(`"panel":${original},`), state);
+    }
+    pi.emit("event", { type: "extension_ui_request", method: "setStatus", statusKey: "test" });
+    pi.emit("event", { type: "extension_ui_request", method: "setWidget", widgetKey: "test" });
   });
 
   await check("Tokyo resting captions are opt-in on snapshots and on replay of the idle status", async () => {

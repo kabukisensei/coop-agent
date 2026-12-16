@@ -71,7 +71,16 @@ function visibleTasks(state) {
   return state.tasks.filter((task) => task.status !== "deleted" && !(task.status === "completed" && state.hidden.has(task.id)));
 }
 
-const phrase = value => typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+// Clean Tokyo text before choosing a fallback or capitalizing an active form.
+// Leave the task snapshot intact for the original todoLines format.
+function phrase(value) {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g, "") // OSC and other control strings
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]/g, "") // CSI and short escapes
+    .replace(/[\t\r\n]+/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "")
+    .trim().replace(/\s+/g, " ");
+}
 
 /** One activity for the current turn. Read the full list before the phone's row budget. */
 export function workingTask(state, busy) {
@@ -87,7 +96,7 @@ export function workingTask(state, busy) {
 
 /** Resolve outstanding dependencies by name, retaining the original task order. */
 export function todoChecklist(state) {
-  const tasks = visibleTasks(state);
+  const tasks = visibleTasks(state).map(task => ({ ...task, subject: phrase(task.subject) }));
   if (!tasks.length) return null;
   const pending = new Map(tasks.filter((t) => t.status !== "completed").map((t) => [String(t.id), t.subject]));
   const rows = tasks.map((task) => {
@@ -107,7 +116,7 @@ export function restingTask(state) {
   const list = todoChecklist(state);
   if (!list) return "";
   if (list.done === list.rows.length) return list.done === 1 ? "1 task done" : `All ${list.done} done`;
-  return phrase(list.next) || "Tasks";
+  return list.next || "";
 }
 
 // The extension's selectOverlayLayout: drop completed rows first, then the
