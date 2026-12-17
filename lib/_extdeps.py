@@ -19,7 +19,7 @@ The same block pins the agent package itself (a peer of several extensions) so n
 never auto-installs a newer, unqualified agent into the tree (#122).
 When the agent is the release manifest's Pi, the block also carries the
 manifest's security overrides (``pi.overrides``) scoped to their major
-(``"undici@^8": "8.14.0"``): the agent peer pins its own exact undici, npm hoists
+(``"undici@^8": "8.14.1"``): the agent peer pins its own exact undici, npm hoists
 it for every extension in that major, and ``npm ci`` refuses
 config/extensions-lock.json (generated with the same keys by lib/extlock.js)
 without them. Another major (pi-mcp-adapter's undici ^6) is left alone. Under
@@ -230,7 +230,7 @@ def _manifest_pi():
 def _security_overrides(version):
     """The tree's scoped security overrides for agent ``version``.
 
-    Returns (wanted, managed_names): ``wanted`` is ``{"undici@^8": "8.14.0"}`` when
+    Returns (wanted, managed_names): ``wanted`` is ``{"undici@^8": "8.14.1"}`` when
     ``version`` is the manifest's Pi (the only Pi config/extensions-lock.json
     applies to) and ``{}`` otherwise; ``managed_names`` are the package names the
     manifest overrides, whose scoped keys align removes when they are not wanted.

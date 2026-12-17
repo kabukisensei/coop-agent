@@ -16,7 +16,7 @@ import { mountDocs } from "./pane-docs.mjs";
 import { makeResizer, sidebarMaxWidth } from "./resize.mjs";
 import { attachmentNote } from "./attach-note.mjs";
 import { widgetView } from "./widgets.mjs";
-import { COLLAPSE_KEY, TODO_TOOL, applyTodoResult, createTodos, restingTask, startTurn, todoChecklist, todoLines, todosFromMessages, workingTask } from "./todos.mjs";
+import { COLLAPSE_KEY, TODO_TOOL, applyTodoResult, createTodos, needsTodoTree, restingTask, startTurn, todoChecklist, todoLines, todosFromMessages, todosFromTree, workingTask } from "./todos.mjs";
 import { setupItems, setupItem, setupSummary, noticeNotes, EXAMPLES } from "./welcome.mjs";
 import { parseConfirm, confirmLabels, parseQuestionSelect, parseQuestionMulti, multiAnswer } from "./dialogs.mjs";
 import { imageBudgetProblem, restoreDraft } from "./draft.mjs";
@@ -125,8 +125,10 @@ async function refreshAll({ sessionChanged = false } = {}) {
     $("taskAnnouncement").textContent = "";
     renderWidgets();
   }
+  const tasksBeforeRefresh = app.todos.tasks;
   const [state, messages] = await Promise.all([cmd({ type: "get_state" }), cmd({ type: "get_messages" })]);
-  if (tokyoActive() && id !== refreshId) return;
+  if (id !== refreshId) return;
+  const liveTodos = app.todos.tasks !== tasksBeforeRefresh;
   const previousSession = app.state ? app.state.sessionId : undefined;
   if (state.success && state.data) {
     app.state = state.data;
@@ -137,7 +139,7 @@ async function refreshAll({ sessionChanged = false } = {}) {
     app.checklistCollapsed = true;
     $("taskAnnouncement").textContent = "";
     if (!messages.success || !messages.data) {
-      app.todos = createTodos();
+      if (!liveTodos) app.todos = createTodos();
       app.tl.busy = Boolean(app.state?.isStreaming);
       renderWidgets();
     }
@@ -147,7 +149,7 @@ async function refreshAll({ sessionChanged = false } = {}) {
     // The todo panel follows the session: a compaction leaves the list in the
     // session branch but out of get_messages, so the same session keeps its panel.
     const todos = todosFromMessages(messages.data.messages);
-    if (todos.found || !app.state || app.state.sessionId !== previousSession) app.todos = todos;
+    if (!liveTodos && (todos.found || !app.state || app.state.sessionId !== previousSession)) app.todos = todos;
     app.tl.busy = Boolean(app.state && app.state.isStreaming);
     renderWidgets();
     app.tl.sessionName = app.state ? app.state.sessionName : undefined;
@@ -159,6 +161,16 @@ async function refreshAll({ sessionChanged = false } = {}) {
   refreshStats();
   refreshCommands();
   loadSessions();
+  if (!liveTodos && messages.success && needsTodoTree(messages.data?.messages)) {
+    const tasks = app.todos.tasks;
+    const sessionId = app.state?.sessionId;
+    const tree = await cmd({ type: "get_tree" });
+    // A live result or a session switch while reading the tree wins.
+    if (tree.success && id === refreshId && app.todos.tasks === tasks && app.state?.sessionId === sessionId) {
+      const saved = todosFromTree(tree.data);
+      if (saved) { app.todos = saved; renderWidgets(); }
+    }
+  }
 }
 
 // --- Events -------------------------------------------------------------------

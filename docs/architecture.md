@@ -218,11 +218,12 @@ show all of it. Task logs stay in the repository.
    - `@juicesharp/rpiv-ask-user-question` — lets the model put a structured,
      typed-option question to the user instead of guessing (fits consent rounds).
    - `@juicesharp/rpiv-todo` — gives the model a `todo` tool and shows the task
-     list above the prompt (Alt+T collapses it, `/todos` prints it). The list is
-     rebuilt from the session's own `todo` tool results, so it survives
-     `/reload`, compaction and resume with no file on disk. The window draws the
-     same panel itself from those results (`desktop/renderer/todos.mjs`), since
-     the extension's TUI widget does not cross Pi's RPC.
+     list above the prompt (Alt+T collapses it, `/todos` prints it). The extension
+     saves a `rpiv-todo-state` entry on the active session branch for each
+     change. The window and phone rebuild the panel from live `todo` results
+     because the TUI widget does not cross Pi's RPC. On resume they use
+     `get_messages` and check the active branch in `get_tree` if compaction or
+     a codemode call could have hidden the last result (`desktop/renderer/todos.mjs`).
    - `@xl0/pi-lovely-rename` — names an unnamed session after three user turns
      (`/rename` regenerates; a manual `/name` always wins). The name shows in
      coop's footer and terminal title.

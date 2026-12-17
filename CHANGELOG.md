@@ -15,6 +15,18 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   paper plane after it. With one session open the tab strip is hidden. The
   other themes are unchanged, aside from the new Tokyo option in the theme pickers.
 
+### Changed
+- Pi core is now 1.10.0. The memory extension now uses Node's built-in SQLite.
+  You can add several todos at once. The window and phone now show updates
+  made by scripts when you resume a session. Cancelling a typed answer takes
+  you back to the question's options.
+
+### Fixed
+- **The hook-setting guard now checks `git config -- <key> <value>`.** It blocks
+  writes to settings such as `core.hooksPath` and `diff.external` after a bare `--`.
+- On Windows, schema compare and live docs now find the installed tools even
+  when an earlier match on PATH links back to a file in the working folder.
+
 ## [0.47.4] — 2026-12-16
 
 ### Fixed

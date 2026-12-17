@@ -44,6 +44,21 @@ for (const change of ["attach", "renew", "revoke-and-restore"]) {
     const next = await hub.snapshot(); assert.equal(next.incarnation, hub.incarnation); assert.equal(next.messages[0].text, "SYNTHETIC_CURRENT_SESSION");
   });
 }
+await check("a delayed todo tree cannot populate a replacement phone session", async () => {
+  const { pi, hub } = fixture();
+  const messages = pi.hold("get_messages");
+  const tree = pi.hold("get_tree");
+  const rejected = stale(hub.snapshot());
+  await messages.entered;
+  messages.resolve({ success: true, data: { messages: [{ role: "compactionSummary" }] } });
+  await tree.entered;
+  hub.renew({ keepAccess: true });
+  const entry = { id: "old", type: "custom", customType: "rpiv-todo-state", data: { tasks: [], nextId: 1 } };
+  tree.resolve({ success: true, data: { leafId: entry.id, tree: [{ entry }] } });
+  await rejected;
+  assert.equal(hub.todos.found, false);
+});
+
 for (const action of ["model", "fork", "export"]) {
   await check(`delayed ${action} prerequisite never mutates replacement worker`, async () => {
     const exportWait = deferred();

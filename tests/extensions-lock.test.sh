@@ -33,6 +33,18 @@ fi
 #     the lock entries, and without the flag `npm ci` ran `node-gyp rebuild` for
 #     the nested better-sqlite3 and failed on the Windows VM (2026-10-01). Since
 #     context-mode (and its better-sqlite3 12) left, pi-hermes-memory's 13 is hoisted.
+#     From pi-hermes-memory 0.13.0 the driver is node:sqlite. Accept an
+#     absent native package only if no entry in the lock still requests it.
+if "$PY" - "$LOCK" <<'PYSQLITE'
+import json, sys
+p = json.load(open(sys.argv[1]))["packages"]
+installed = any(k.endswith("/better-sqlite3") for k in p)
+required = any("better-sqlite3" in v.get(group, {}) for v in p.values()
+               for group in ("dependencies", "optionalDependencies", "peerDependencies"))
+sys.exit(0 if not installed and not required else 1)
+PYSQLITE
+then ok "no package installs or requires better-sqlite3"
+else
 if "$PY" - "$LOCK" <<'PYGYP'
 import json, sys
 p = json.load(open(sys.argv[1]))["packages"]
@@ -41,6 +53,7 @@ sys.exit(0 if nested and all(p[k].get("gypfile") is False for k in nested) else 
 PYGYP
 then ok "lock entries for better-sqlite3 13 carry gypfile: false (no node-gyp rebuild from the lock)"
 else ko "the better-sqlite3 13 lock entry lacks gypfile: false (regenerate with node lib/extlock.js generate)"; fi
+fi
 
 # 2. A bumped pin without a regenerated lock fails the check (this is the gate).
 "$PY" - "$MANIFEST" "$TMP/bumped.json" <<'PY'

@@ -86,9 +86,9 @@ try {
 
   $piPkg = Join-Path $npmRoot '@earendil-works\pi-coding-agent'
   New-Item -ItemType Directory -Force -Path (Join-Path $piPkg 'dist\bundle') | Out-Null
-  [System.IO.File]::WriteAllText((Join-Path $piPkg 'package.json'), '{"name":"@earendil-works/pi-coding-agent","version":"1.7.0","bin":{"pi":"dist/bundle/cli.js"}}', $utf8)
+  [System.IO.File]::WriteAllText((Join-Path $piPkg 'package.json'), '{"name":"@earendil-works/pi-coding-agent","version":"1.10.0","bin":{"pi":"dist/bundle/cli.js"}}', $utf8)
   [System.IO.File]::WriteAllText((Join-Path $piPkg 'dist\bundle\cli.js'), "console.log('pi stub')`n", $utf8)
-  Write-Shim 'pi' 'if [ "$1" = "--version" ]; then echo "pi 1.7.0"; exit 0; fi; exit 0' 'if "%1"=="--version" (echo pi 1.7.0& exit /b 0)`r`nexit /b 0'
+  Write-Shim 'pi' 'if [ "$1" = "--version" ]; then echo "pi 1.10.0"; exit 0; fi; exit 0' 'if "%1"=="--version" (echo pi 1.10.0& exit /b 0)`r`nexit /b 0'
   $env:PATH = $script:bin + $sep + (Split-Path -Parent $node) + $sep + $env:PATH
 
   $marker = Join-Path $t 'window-marker.txt'

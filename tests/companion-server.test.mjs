@@ -313,6 +313,41 @@ await check("Tokyo phone captions strip terminal sequences and controls before t
   }
 });
 
+await check("panel: resume a todo updated through codemode without exposing the session tree", async () => {
+  const { pi, hub } = newHub();
+  const task = { id: 1, subject: "Review", status: "pending" };
+  pi.messages = [
+    { role: "toolResult", toolName: "todo", details: { tasks: [task], nextId: 2 } },
+    { role: "toolResult", toolName: "codemode", details: { calls: [{ name: "todo", status: "ok" }] } },
+  ];
+  const data = { tasks: [{ ...task, status: "in_progress", activeForm: "checking" }], nextId: 2 };
+  pi.tree = { leafId: "leaf", tree: [
+    { entry: { type: "custom", customType: "rpiv-todo-state", data }, children: [{ entry: { id: "leaf", type: "message" } }] },
+    { entry: { id: "other", type: "message", message: { content: "unrelated branch" } } },
+  ] };
+  const snapshot = await hub.snapshot();
+  assert.deepEqual(snapshot.panel.todo, ["● Todos (0/1)", "└─ ◐ Review (checking)"]);
+  assert.ok(!JSON.stringify(snapshot).includes("unrelated branch"));
+  await hub.snapshot();
+  assert.equal(pi.sent.filter((c) => c.type === "get_tree").length, 1);
+});
+
+await check("panel: a 2.16 todo batch pushes one phone update even when Pi also appends its session entry", async () => {
+  const { pi, hub } = newHub();
+  const panels = [];
+  hub.on("event", (e) => { if (e.type === "panel") panels.push(e.data); });
+  const params = { action: "create", tasks: [{ subject: "Batch A" }, { subject: "Batch B" }] };
+  const tasks = params.tasks.map((task, i) => ({ ...task, id: i + 1, status: "pending" }));
+  const details = { action: "create", params, tasks, nextId: 3 };
+  pi.emit("event", { type: "entry_appended", entry: { type: "custom", customType: "rpiv-todo-state", data: details } });
+  assert.equal(panels.length, 0);
+  assert.equal(hub.todos.found, false);
+  pi.emit("event", { type: "tool_execution_end", toolCallId: "batch", toolName: "todo", result: { details }, isError: false });
+  assert.equal(panels.length, 1);
+  assert.deepEqual(panels[0].todo, ["● Todos (0/2)", "├─ ○ Batch A", "└─ ○ Batch B"]);
+  assert.deepEqual((await hub.snapshot()).panel.todo, panels[0].todo);
+});
+
 await check("panel: a compaction shows on the phone, and context and usage refresh after it and after each turn", async () => {
   const { pi, hub } = newHub();
   const events = [];
@@ -1027,6 +1062,19 @@ await check("page: every file the page names ships, from this origin only, with 
     if (!ref.startsWith("shared/")) assert.ok(existsSync(join(pageDir, ref)), `ships: ${ref}`);
   }
   assert.ok(!/<script(?![^>]*src=)/i.test(html) && !/ on[a-z]+=/i.test(html) && !/ style=/i.test(html), "no inline script, handler or style (the CSP forbids them)");
+});
+
+// Compare a cached four-theme phone page with the current host when a prior checkout is available.
+const legacyRoot = process.env.COOP_TEST_LEGACY_ROOT;
+if (legacyRoot) await check("page: the current host still serves every shared import of the cached phone page", () => {
+  const pageDir = join(legacyRoot, "desktop", "companion");
+  const js = readFileSync(join(pageDir, "app.js"), "utf8");
+  for (const [, ref] of js.matchAll(/from "\.\/(shared\/[^"]+)"/g)) assert.ok(["shared/dialogs.mjs", "shared/markdown.mjs", "shared/attach-note.mjs"].includes(ref));
+  const host = readFileSync(join(ROOT, "desktop", "main.mjs"), "utf8");
+  for (const [, ref] of js.matchAll(/from "\.\/(shared\/[^"]+)"/g)) assert.ok(host.includes(`"/${ref}"`), ref);
+});
+
+await check("page: current shared imports, offline shell and manifest are local", () => {
   const js = readFileSync(join(pageDir, "app.js"), "utf8");
   for (const [, ref] of js.matchAll(/from "\.\/(shared\/[^"]+)"/g)) assert.ok(["shared/dialogs.mjs", "shared/markdown.mjs", "shared/attach-note.mjs", "shared/themes.mjs"].includes(ref));
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/.test(js), "VM text never becomes HTML");
@@ -1090,6 +1138,19 @@ await check("page: hidden means hidden, a wide table scrolls inside its message,
   assert.match(app, /\$\("identity"\)\.textContent = \[s\.client, s\.sessionName \|\| "this session"\]/);
   assert.match(app, /\$\("menu-identity"\)\.textContent = \[s\.windowsUser, s\.client, s\.sessionName \|\| "this session", app\.deviceName\]/);
   assert.match(readFileSync(join(pageDir, "index.html"), "utf8"), /<div id="menu-identity" class="drawer-id"><\/div>/);
+});
+
+if (legacyRoot)
+await check("page: four themes from the menu, Retro in the coop site's look (MC5), its font from this origin under its licence", () => {
+  const pageDir = join(legacyRoot, "desktop", "companion");
+  const html = readFileSync(join(pageDir, "index.html"), "utf8");
+  for (const part of ['data-style="modern"', 'data-style="retro"', 'data-mode="dark"', 'data-mode="light"']) assert.ok(html.includes(part), part);
+  assert.ok(!/<select/.test(html), "the menu replaces the theme list");
+  assert.match(readFileSync(join(pageDir, "app.js"), "utf8"), /const THEMES = \["modern-dark", "modern-light", "retro-dark", "retro-light"\];/);
+  const app = readFileSync(join(pageDir, "app.js"), "utf8");
+  const legacy = JSON.parse(app.match(/const THEMES = (\[[^;]+\]);/)[1]);
+  for (const theme of legacy) assert.ok(THEMES.includes(theme), theme);
+  assert.ok(app.includes('api("GET", "/api/snapshot")'));
 });
 
 await check("page: six themes from the menu, Retro in the coop site's look (MC5), its font from this origin under its licence", () => {

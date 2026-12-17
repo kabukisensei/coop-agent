@@ -126,7 +126,9 @@ so every machine on a release runs the same transitive dependency versions
 (issue #152). `generate` installs the resolved tree once (scripts off) and copies
 `gypfile: false` into the lock entry of every package that declares it: npm
 builds the nodes it installs from the lock entries, and without the flag it
-compiles better-sqlite3 13 from source on Windows. A machine where the lock
+compiled better-sqlite3 13 from source on Windows. Since 0.13.0,
+pi-hermes-memory uses Node's built-in SQLite, so the extension lock no longer
+includes better-sqlite3. A machine where the lock
 fails to install keeps a copy in `npm/.coop-lock-failed.json` and resolves live
 until a new lock ships. The gate lane fails when the lock and the manifest
 disagree.

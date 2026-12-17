@@ -74,6 +74,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sql_query  # noqa: E402
 import sql_targets as targets_lib  # noqa: E402
+import tool_lookup  # noqa: E402
 import warehouse_mcp as wmcp  # noqa: E402
 
 TOOL = "coop-data-doc"
@@ -110,75 +111,15 @@ _KIND_BY_FOLDER = {
 result = sql_query.result
 
 
-def _cwd_holds_home(cwd: Path) -> bool:
-    """A working folder that contains the home folder (the home itself, the users
-    folder, a drive root) is not a work repo, so tools installed under the profile
-    may sit in it (the same rule as warehouse_mcp._cwd_may_hold_tools)."""
-    try:
-        return Path.home().resolve(strict=True).is_relative_to(cwd)
-    except (OSError, RuntimeError):
-        return False
-
-
-def _in_work_folder(found: str) -> bool:
-    """True when a program found on PATH sits in the folder coop runs in (a work
-    repo): Windows looks in the current folder before PATH, so a repo could ship a
-    `coop-data-doc.bat` that runs instead of the installed package."""
-    try:
-        cwd = Path.cwd().resolve(strict=True)
-        return Path(found).resolve(strict=True).is_relative_to(cwd) and not _cwd_holds_home(cwd)
-    except (OSError, RuntimeError):
-        return True
-
-
-def _path_outside_work_folder() -> str:
-    """PATH without relative entries (`.`, an empty entry) and without folders inside
-    the working folder, which would find a copy the repo ships."""
-    try:
-        cwd = Path.cwd().resolve(strict=True)
-    except (OSError, RuntimeError):
-        return ""
-    keep = []
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        entry = entry.strip().strip('"')
-        if not entry or not os.path.isabs(entry):
-            continue
-        try:
-            if Path(entry).resolve().is_relative_to(cwd) and not _cwd_holds_home(cwd):
-                continue
-        except (OSError, RuntimeError):
-            continue
-        keep.append(entry)
-    return os.pathsep.join(keep)
-
-
 def _which_outside_work_folder() -> str:
-    """The installed program on PATH (`_path_outside_work_folder`), or ''. On Windows
-    `shutil.which` looks in the current folder first even when it is given a path, so
-    a copy in the working folder hid the real install behind a refusal; there each
-    folder is looked at in turn, with no current folder."""
-    path = _path_outside_work_folder()
+    path = tool_lookup.path_outside_work_folder()
     if os.name != "nt":
         return shutil.which(TOOL, path=path) or ""
     return _scan_path_for_tool(path, os.environ.get("PATHEXT", ""))
 
 
 def _scan_path_for_tool(path: str, pathext: str) -> str:
-    """The first PATH folder holding the program with a runnable extension, or ''. A
-    folder this account cannot read is skipped, as `shutil.which` skips it, and an
-    empty PATHEXT means the usual four extensions."""
-    extensions = [e.strip().lower() for e in pathext.split(";") if e.strip()] or [".com", ".exe", ".bat", ".cmd"]
-    for folder in path.split(os.pathsep):
-        if not folder:
-            continue
-        for extension in extensions:
-            candidate = Path(folder) / (TOOL + extension)
-            try:
-                if candidate.is_file():
-                    return str(candidate)
-            except OSError:
-                continue
-    return ""
+    return tool_lookup.scan_path_for_tool(TOOL, path, pathext)
 
 
 def find_tool() -> str:
@@ -188,16 +129,9 @@ def find_tool() -> str:
     if override:
         return override if Path(override).is_file() else ""
     found = _which_outside_work_folder()
-    if found and not _in_work_folder(found):
+    if found and not tool_lookup.in_work_folder(found):
         return found
-    folders = [Path(p) for p in (os.environ.get("PIPX_BIN_DIR", ""),) if p and os.path.isabs(p)] + [
-        Path.home() / ".local" / "bin"
-    ]
-    for folder in folders:
-        for name in (TOOL, TOOL + ".exe"):
-            if (folder / name).is_file():
-                return str(folder / name)
-    return ""
+    return tool_lookup.find_in_pipx(TOOL, tool_lookup.pipx_bin_dirs())
 
 
 # No console window for coop-data-doc on Windows: the daily refresh runs this
