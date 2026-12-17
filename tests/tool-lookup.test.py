@@ -15,6 +15,7 @@ import stat
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -171,5 +172,83 @@ body = shim[shim.index("function Get-CoopMachineShimBody"):shim.index("function 
 assert "'\"%SystemRoot%\\System32\\findstr.exe\" /I" in body, "the machine shim runs findstr by full path"
 assert "'findstr " not in body, "no bare findstr"
 checks += 4
+
+
+def windows_lookup(mod, base: Path) -> int:
+    """Exercise find_tool's Windows branch without changing pathlib's host OS."""
+    work, scripts, home = base / "work", base / "Scripts", base / "home"
+    for folder in (work, scripts, home):
+        folder.mkdir()
+    planted = work / (mod.TOOL + ".bat")
+    installed = scripts / (mod.TOOL + ".exe")
+    command = scripts / (mod.TOOL + ".cmd")
+    for file in (planted, installed, command):
+        file.touch()
+    env = {mod.TOOL_ENV: "", "PIPX_BIN_DIR": "", "PATHEXT": ".BAT;.EXE;.CMD"}
+    windows = SimpleNamespace(name="nt", environ=os.environ, path=os.path, pathsep=os.pathsep)
+    before = Path.cwd()
+    try:
+        os.chdir(work)
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(mod, "os", windows),
+            mock.patch.object(Path, "home", return_value=home),
+            # Windows which can prepend the current folder even with a filtered PATH.
+            mock.patch.object(mod.shutil, "which", return_value=str(planted)),
+        ):
+            non_dir = base / "file"
+            non_dir.touch()
+            entries = ["", ".", str(work), str(base / "missing"), str(non_dir), ""]
+            os.environ["PATH"] = os.pathsep.join([*entries, str(scripts), ""])
+            assert mod.find_tool() == str(installed), mod.TOOL
+            os.environ["PATHEXT"] = ".BAT;.CMD;.EXE"
+            assert mod.find_tool() == str(command), mod.TOOL
+
+            # Model a file link without requiring Windows symlink privileges.
+            # The directory is outside the repo, but its first match leads back in.
+            link = scripts / planted.name
+            link.touch()
+            resolve = Path.resolve
+
+            def resolve_link(path, *args, **kwargs):
+                return planted if path == link else resolve(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "resolve", resolve_link):
+                found = mod.find_tool()
+                assert found == str(command), (mod.TOOL, "link hid installed tool", found)
+                os.environ["PATHEXT"] = ".BAT"
+                assert mod.find_tool() == "", (mod.TOOL, "only the link matched")
+                later = base / "later" / planted.name
+                later.parent.mkdir()
+                later.touch()
+                os.environ["PATH"] = os.pathsep.join([str(scripts), str(later.parent)])
+                assert mod.find_tool() == str(later), mod.TOOL
+
+            for path in ("", os.pathsep, os.pathsep.join([".", str(work), ""])):
+                os.environ["PATH"] = path
+                assert mod.find_tool() == "", (mod.TOOL, path)
+
+            fallback = base / "pipx" / installed.name
+            fallback.parent.mkdir()
+            fallback.touch()
+            os.environ["PIPX_BIN_DIR"] = str(fallback.parent)
+            assert mod.find_tool() == str(fallback), mod.TOOL
+            profile = home / ".local" / "bin" / installed.name
+            profile.parent.mkdir(parents=True)
+            profile.touch()
+            os.environ["PIPX_BIN_DIR"] = ""
+            assert mod.find_tool() == str(profile), mod.TOOL
+            os.environ["PATH"] = str(scripts)
+            os.environ["PATHEXT"] = ".EXE"
+            assert mod.find_tool() == str(installed), mod.TOOL
+            return 11
+    finally:
+        os.chdir(before)
+
+
+for module_name in ("compare_tool", "live_docs"):
+    with tempfile.TemporaryDirectory() as tmp:
+        checks += windows_lookup(load(module_name), Path(tmp).resolve())
+
 
 print(f"✓ tool lookup: {checks} checks")
