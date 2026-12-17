@@ -178,4 +178,20 @@ try {
     } finally { await server.close(); }
   });
 } finally { rmSync(temp, { recursive: true, force: true }); }
+await check("a live todo arriving during recovery wins on the phone", async () => {
+  const { pi, hub } = fixture();
+  const messages = pi.hold("get_messages");
+  const tree = pi.hold("get_tree");
+  const snapshot = hub.snapshot();
+  await messages.entered;
+  messages.resolve({ success: true, data: { messages: [{ role: "compactionSummary" }] } });
+  await tree.entered;
+  const details = subject => ({ tasks: [{ id: 1, status: "pending", subject }], nextId: 2 });
+  pi.emit("event", { type: "tool_execution_end", toolName: "todo", toolCallId: "live", result: { details: details("Live") } });
+  const entry = { id: "old", type: "custom", customType: "rpiv-todo-state", data: details("Old") };
+  tree.resolve({ success: true, data: { leafId: entry.id, tree: [{ entry }] } });
+  const { panel } = await snapshot;
+  assert.equal(panel.todoNext, "Live");
+  assert.deepEqual(panel.todo, ["● Todos (0/1)", "└─ ○ Live"]);
+});
 console.log(`✓ companion async authorization: ${checks} checks`);

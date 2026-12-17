@@ -46,12 +46,6 @@ function tokenCount(value) {
 }
 const panelText = (text) => String(text === undefined || text === null ? "" : text).replace(ANSI, "").slice(0, PANEL_CHARS);
 
-// The shared task helpers strip terminal sequences before choosing a caption.
-// Apply the phone limit last, independently of status and widget formatting.
-function captionText(todos, busy) {
-  return (busy ? workingTask(todos, true) : restingTask(todos)).slice(0, PANEL_CHARS);
-}
-
 /** The text parts of a Pi message's content, joined; thinking and tool calls are left out. */
 export function messageText(content) {
   if (typeof content === "string") return content;
@@ -357,7 +351,7 @@ export class CompanionHub extends EventEmitter {
   }
 
   #restingCaption() {
-    const next = this.status === "idle" && captionText(this.todos, false);
+    const next = this.status === "idle" && restingTask(this.todos);
     return next ? { todoNext: next } : {};
   }
 
@@ -371,7 +365,7 @@ export class CompanionHub extends EventEmitter {
       todo: todoLines(this.todos),
       // The formatted rows can omit the active task or include parentheses in
       // its subject. Keep its plain caption separate from the bounded tree.
-      ...(this.todos.found && this.status === "running" ? { todoActivity: captionText(this.todos, true) } : this.#restingCaption()),
+      ...(this.todos.found && this.status === "running" ? { todoActivity: workingTask(this.todos, true) } : this.#restingCaption()),
     };
   }
 

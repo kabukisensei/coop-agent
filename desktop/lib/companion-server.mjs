@@ -8,6 +8,7 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize, sep } from "node:path";
+import { cleanTaskText } from "../renderer/todos.mjs";
 import { pushEndpointOk } from "./companion-push.mjs";
 import { CODES, DETAIL_ID, LIMITS, ProtocolError, ROUTES, bodyLimit, checkGrant, checkOrigin, validateRequest } from "./companion-protocol.mjs";
 
@@ -152,7 +153,8 @@ export function createCompanionServer({ store, tabs = null, active = null, origi
   // One hub can serve several phones with different themes. Never change
   // the buffered event when projecting a panel for a particular connection.
   function captionsFor(data, activity) {
-    if (activity || !("todoActivity" in data || "todoNext" in data)) return data;
+    if (activity) return data.todo ? { ...data, todo: data.todo.map(cleanTaskText) } : data;
+    if (!("todoActivity" in data || "todoNext" in data)) return data;
     const { todoActivity, todoNext, ...original } = data;
     return original;
   }

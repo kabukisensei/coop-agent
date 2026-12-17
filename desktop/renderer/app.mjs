@@ -1022,8 +1022,8 @@ function renderWorking() {
         else delete title.dataset.previous;
       }
       const count = head.querySelector(".task-count");
-      count.hidden = !busy && head.classList.contains("complete");
-      const name = count.hidden ? `Tasks, ${text}` : `Tasks, ${count.textContent} complete, ${text}`;
+      count.hidden = !busy && Boolean(text) && head.classList.contains("complete");
+      const name = count.hidden ? `Tasks, ${text}` : `Tasks, ${count.textContent} complete${text ? ", " + text : ""}`;
       if (head.getAttribute("aria-label") !== name) head.setAttribute("aria-label", name);
     } else if (busy && line.textContent !== text) {
       line.replaceChildren(el("span", { class: "spinner", "aria-hidden": "true" }), el("span", { class: "working-text", text }));

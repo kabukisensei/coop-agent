@@ -747,6 +747,52 @@ try {
     assert.match(await replay("?activity=1"), /"todoNext":"Compare counts"/);
   });
 
+  await check("Tokyo phone resumes the active branch, cleans captions and leaves the original panel bytes intact", async () => {
+    const resumed = newHub({ appAccess: () => true });
+    const blank = "\x1b[31m\x1b[0m\u200b";
+    const tasks = [
+      { id: 1, status: "in_progress", subject: blank, activeForm: blank },
+      { id: 2, status: "in_progress", subject: "Read\u200b files", activeForm: "re\u202eading files" },
+      { id: 3, status: "pending", subject: "\u200d\u2060\ufeff" },
+      { id: 4, status: "pending", subject: "Compare\ud800\ufeff counts" },
+    ];
+    const details = { tasks, nextId: 5 };
+    const saved = (id, data) => ({ id, type: "custom", customType: "rpiv-todo-state", data });
+    resumed.pi.messages = [{ role: "compactionSummary" }];
+    resumed.pi.tree = { leafId: "leaf", tree: [
+      { entry: saved("active", details), children: [{ entry: { id: "leaf", type: "compaction" } }] },
+      { entry: saved("other", { tasks: [{ ...tasks[1], subject: "Unrelated" }], nextId: 3 }) },
+    ] };
+    const snapshot = (suffix = "") => call(port, "GET", "/api/snapshot" + suffix, { cookie });
+    activeHub = resumed.hub;
+    try {
+      const idle = await snapshot("?activity=1");
+      assert.equal(idle.json.snapshot.panel.todoNext, "Compare counts");
+      assert.equal(idle.json.snapshot.panel.todo[2], "├─ ◐ Read files (reading files)");
+      assert.doesNotMatch(idle.text, /Unrelated|rpiv-todo-state|leafId|activeForm/);
+      const original = JSON.stringify({
+        status: [], usage: resumed.hub.usage, compacting: false, widgets: [],
+        todo: ["● Todos (0/4)", `├─ ◐ ${blank} (${blank})`, "├─ ◐ Read\u200b files (re\u202eading files)",
+          "├─ ○ \u200d\u2060\ufeff", "└─ ○ Compare\ud800\ufeff counts"],
+      });
+      assert.ok((await snapshot()).text.includes(`"panel":${original},`));
+      resumed.pi.emit("event", { type: "agent_start" });
+      const running = (await snapshot("?activity=1")).json.snapshot.panel;
+      assert.equal(running.todoActivity, "Reading files");
+      assert.ok((await snapshot()).text.includes(`"panel":${original},`));
+      const update = () => resumed.pi.emit("event", { type: "tool_execution_end", toolName: "todo", toolCallId: "live", result: { details } });
+      update();
+      assert.deepEqual((await snapshot("?activity=1")).json.snapshot.panel, running);
+      const boundary = "A".repeat(299) + "😀";
+      tasks[1].activeForm = "\udfff" + boundary + "Z";
+      update();
+      const caption = (await snapshot("?activity=1")).json.snapshot.panel.todoActivity;
+      assert.equal(caption, boundary);
+      assert.ok(caption.isWellFormed());
+      assert.equal(resumed.pi.sent.filter(c => c.type === "get_tree").length, 1);
+    } finally { activeHub = hub; }
+  });
+
   await check("server: no cookie, a forged cookie, a cross-site origin or a missing header are refused", async () => {
     assert.equal((await call(port, "GET", "/api/snapshot")).json.code, "not-paired");
     assert.equal((await call(port, "GET", "/api/snapshot", { cookie: `${cookie.split(".")[0]}.${"A".repeat(43)}` })).json.code, "not-paired");
