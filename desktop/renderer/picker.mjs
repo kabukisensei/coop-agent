@@ -4,14 +4,10 @@
 // (coop:picker-choose in main.mjs), finds the project file from it and opens
 // the window there. This page only draws the question. Also behind File >
 // Switch client, with the folder recorded today shown under the lead.
+import { applyWindowTheme as applyTheme } from "./styles/themes.mjs";
+
 const coop = window.coop;
 const $ = (id) => document.getElementById(id);
-
-function applyTheme({ theme, systemDark }) {
-  const resolved = theme === "auto" ? (systemDark ? "modern-dark" : "modern-light") : theme;
-  document.documentElement.dataset.theme = resolved;
-  document.documentElement.dataset.style = resolved.startsWith("retro") ? "retro" : "modern";
-}
 
 async function load() {
   const result = await coop.pickerInfo();

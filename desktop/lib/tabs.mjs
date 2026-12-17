@@ -5,8 +5,15 @@
 // uses (keys, the strip's rows, which tab comes forward after a close), so
 // tests can run them without Electron.
 
+import { isTokyo } from "../renderer/styles/themes.mjs";
+
 export const TAB_STRIP_HEIGHT = 34;
 export const MAX_TABS = 12;
+
+export function stripHeight(theme, count) {
+  return isTokyo(theme) && count === 1 ? 0 : TAB_STRIP_HEIGHT;
+}
+
 const LABEL_MAX = 60;
 
 /**

@@ -114,6 +114,65 @@ function visibleTasks(state) {
   return state.tasks.filter((task) => task.status !== "deleted" && !(task.status === "completed" && state.hidden.has(task.id)));
 }
 
+// Clean Tokyo text before choosing a fallback or capitalizing an active form.
+// Leave the task snapshot intact for the original todoLines format.
+export function cleanTaskText(value) {
+  if (typeof value !== "string") return "";
+  return value
+    // In Unicode mode a valid surrogate pair matches as one code point.
+    .replace(/[\ud800-\udfff\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/gu, "")
+    .replace(/(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g, "") // OSC and other control strings
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]/g, "") // CSI and short escapes
+    .replace(/[\t\r\n]+/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "")
+    .trim().replace(/\s+/g, " ");
+}
+
+// Bound the final caption, including capitalization and the concurrent count.
+// Unicode mode counts code points and cannot split a surrogate pair.
+function captionText(text) {
+  return text.match(/^.{0,300}/su)[0];
+}
+
+/** One activity for the current turn. Read the full list before the phone's row budget. */
+export function workingTask(state, busy) {
+  if (!busy) return "";
+  const tasks = visibleTasks(state);
+  if (tasks.every(t => t.status === "completed") && tasks.some(t => cleanTaskText(t.subject))) return "Finishing up";
+  const active = tasks.filter(t => t.status === "in_progress").map(task => {
+    const form = cleanTaskText(task.activeForm);
+    return form ? form.charAt(0).toUpperCase() + form.slice(1) : cleanTaskText(task.subject);
+  }).filter(Boolean);
+  if (!active.length) return "Working";
+  return captionText(active.length > 1 ? `${active[0]} +${active.length - 1}` : active[0]);
+}
+
+/** Resolve outstanding dependencies by name, retaining the original task order. */
+export function todoChecklist(state) {
+  const tasks = visibleTasks(state).map(task => ({ ...task, subject: cleanTaskText(task.subject) }));
+  if (!tasks.length) return null;
+  const pending = new Map(tasks.filter((t) => t.status !== "completed").map((t) => [String(t.id), t.subject]));
+  const rows = tasks.map((task) => {
+    const ids = Array.isArray(task.blockedBy) ? task.blockedBy : [];
+    const after = ids.map((id) => pending.get(String(id))).filter(Boolean);
+    return { subject: task.subject, status: task.status, after };
+  });
+  // Unnamed tasks still count and can block another task, but cannot name a caption.
+  const active = tasks.find(t => t.status === "in_progress" && t.subject);
+  const waiting = tasks.filter(t => t.status === "pending" && t.subject);
+  const next = waiting.find(t => !Array.isArray(t.blockedBy) || !t.blockedBy.some(id => pending.has(String(id)))) || waiting[0];
+  const done = rows.filter((r) => r.status === "completed").length;
+  const complete = done === rows.length && rows.some(r => r.subject);
+  return { rows, done, current: complete ? "All done" : (active || next)?.subject || "", next: (next || active)?.subject || "" };
+}
+
+/** At rest name the next available step, or a paused task if none is waiting. */
+export function restingTask(state) {
+  const list = todoChecklist(state);
+  if (!list) return "";
+  if (list.done === list.rows.length && list.rows.some(r => r.subject)) return list.done === 1 ? "1 task done" : `All ${list.done} done`;
+  return captionText(list.next);
+}
+
 // The extension's selectOverlayLayout: drop completed rows first, then the
 // tail of the unfinished ones, with one row kept for the summary.
 function layout(tasks, budget) {

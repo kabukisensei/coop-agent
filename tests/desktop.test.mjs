@@ -31,9 +31,14 @@ import { PiSession, endLeftovers, killTree } from "../desktop/lib/pi-session.mjs
 import { BUILTINS, KEYS, SLASH_ANSWER_MS, TERMINAL_ONLY, completions, describe, noticePlace, parseInput } from "../desktop/renderer/commands.mjs";
 import { setupItems, setupItem, setupSummary, noticeNotes, EXAMPLES } from "../desktop/renderer/welcome.mjs";
 import { parseConfirm, confirmLabels, parseQuestionSelect, parseQuestionMulti, multiAnswer } from "../desktop/renderer/dialogs.mjs";
+import { FakeElement } from "./fixtures/fake-dom.mjs";
+import { renderTokyoSend } from "../desktop/renderer/styles/themes.mjs";
+import { isTokyo } from "../desktop/renderer/styles/themes.mjs";
 import { menuTemplate, notificationFor } from "../desktop/lib/menu.mjs";
+import { THEME_LABELS } from "../desktop/lib/menu.mjs";
 import { restartOnce } from "../desktop/lib/restart.mjs";
 import { markOpenElsewhere, ownerOf, sameSessionPath, SessionArbiter } from "../desktop/lib/session-owners.mjs";
+import { stripHeight } from "../desktop/lib/tabs.mjs";
 import { MAX_TABS, TAB_STRIP_HEIGHT, afterClose, moveTab, stripRows, tabFor, tabKey, tabLabel } from "../desktop/lib/tabs.mjs";
 import { imageBudgetProblem, imageBytes, restoreDraft } from "../desktop/renderer/draft.mjs";
 import { activitySummary, applyEvent, codemodeCalls, createTimeline, finishBash, loadMessages, startBash, toolSummary, turnOf, turns } from "../desktop/renderer/timeline.mjs";
@@ -41,6 +46,9 @@ import { isSafeLink, parseMarkdown } from "../desktop/renderer/markdown.mjs";
 import { diffStats, parseEditDiff } from "../desktop/renderer/diff.mjs";
 import { matchOffsets } from "../desktop/renderer/find.mjs";
 import { widgetView } from "../desktop/renderer/widgets.mjs";
+import { restingTask } from "../desktop/renderer/todos.mjs";
+import { workingTask } from "../desktop/renderer/todos.mjs";
+import { todoChecklist } from "../desktop/renderer/todos.mjs";
 import { COLLAPSE_KEY, MAX_ROWS, applyTodoResult, createTodos, startTurn, todoLines, todosFromMessages } from "../desktop/renderer/todos.mjs";
 import { needsTodoTree, todosFromTree } from "../desktop/renderer/todos.mjs";
 import { lockProblems, runtimePackageJson } from "../desktop/scripts/runtime-lock.mjs";
@@ -211,6 +219,19 @@ await check("theme: the native title bar and menu bar follow the chosen theme", 
   const main = readFileSync(join(ROOT, "desktop", "main.mjs"), "utf8");
   assert.match(main, /nativeTheme\.themeSource = theme === "auto" \? "system" : theme\.endsWith\("-dark"\) \? "dark" : "light"/, "themeSource maps auto/dark/light");
   assert.ok(main.includes("applyNativeTheme(settings.theme);"), "applied at start, before any window opens");
+  const background = main.match(/function windowBackground\(\) \{[\s\S]*?\n\}/)[0];
+  for (const [theme, dark, color] of [
+    ["tokyo-dark", false, "#1a1b26"], ["tokyo-light", true, "#e1e2e7"],
+    ["auto", true, "#0f1318"], ["auto", false, "#f6f7f9"],
+  ]) {
+    assert.equal(runInNewContext(`${background}\nwindowBackground()`, {
+      isTokyo, settings: { theme }, nativeTheme: { shouldUseDarkColors: dark },
+    }), color);
+  }
+  for (const page of ["index", "tabs", "picker", "setup"]) {
+    const html = readFileSync(join(ROOT, "desktop", "renderer", page + ".html"), "utf8");
+    assert.match(html, /<html [^>]*data-theme="modern-dark" data-style="modern"/, "first paint can seed " + page);
+  }
   // Every place a theme is chosen (the IPC handler and the menu) applies it natively.
   assert.equal((main.match(/applyNativeTheme\(theme\);/g) || []).length, 2, "the IPC theme handler and the menu both apply it");
 });
@@ -560,6 +581,13 @@ await check("menu: the template runs window actions, themes are radios, notifica
   const theme = view.find((item) => item.label === "Theme");
   assert.deepEqual(theme.submenu.map((item) => [item.label, item.checked]), [["Match Windows", false], ["Modern dark", false], ["Modern light", false], ["Retro dark", true], ["Retro light", false]]);
   for (const menu of template) for (const item of menu.submenu) if (item.click && item.label && !item.role && !item.submenu && item.type !== "checkbox" && !/Install guide|About/.test(item.label)) item.click();
+  const picked = [];
+  const full = menuTemplate({ theme: "tokyo-light", themes: THEMES, setTheme: id => picked.push(id) });
+  const radios = full[2].submenu.find(item => item.label === "Theme").submenu;
+  assert.deepEqual(radios.map(item => item.label), THEMES.map(id => THEME_LABELS[id]));
+  assert.deepEqual(radios.filter(item => item.checked).map(item => item.label), ["Tokyo Day"]);
+  for (const radio of radios) radio.click();
+  assert.deepEqual(picked, THEMES);
   const tabbed = [];
   const withTabs = menuTemplate({ run() {}, setTheme() {}, theme: "auto", themes, menuBar: true, toggleMenuBar() {}, openExternal() {}, about() {}, tabs: { add: () => tabbed.push("add"), close: () => tabbed.push("close"), next() {}, prev() {}, newWindow: () => tabbed.push("window") } });
   const file = withTabs[0].submenu;
@@ -616,6 +644,11 @@ await check("tabs: keys, order after a close, labels and the strip's rows", () =
   assert.equal(tabLabel("line one\nline two"), "line one line two");
   assert.ok(tabLabel("x".repeat(90)).length <= 60);
   assert.deepEqual(stripRows(tabs, b).map((row) => [row.id, row.working, row.asking, row.active]), [[1, false, false, false], [2, true, false, true], [3, false, true, false]]);
+  assert.equal(stripHeight("tokyo-dark", 1), 0);
+  assert.equal(stripHeight("tokyo-dark", 2), TAB_STRIP_HEIGHT);
+  assert.equal(stripHeight("tokyo-light", 1), 0);
+  assert.equal(stripHeight("tokyo-light", 2), TAB_STRIP_HEIGHT);
+  for (const theme of THEMES) assert.equal(stripHeight(theme, 1), isTokyo(theme) ? 0 : TAB_STRIP_HEIGHT);
   assert.ok(MAX_TABS >= 8 && TAB_STRIP_HEIGHT > 0);
 });
 
@@ -696,12 +729,44 @@ await check("serve: the page loads only its own files, with no inline script or 
   }
 });
 
+const originalThemes = THEMES.filter(theme => !isTokyo(theme));
 await check("settings: unknown values fall back, the four themes and auto are kept", () => {
+  const THEMES = originalThemes;
   assert.deepEqual(THEMES, ["auto", "modern-dark", "modern-light", "retro-dark", "retro-light"]);
+  const file = join(temp, "legacy-window.json");
+  for (const theme of [...THEMES, "unknown"]) {
+    writeFileSync(file, JSON.stringify({ theme }));
+    assert.equal(loadSettings(file).theme, theme === "unknown" ? "auto" : theme);
+  }
+});
+
+await check("settings: unknown values fall back, the six themes and auto are kept", () => {
+  assert.deepEqual(THEMES, ["auto", "modern-dark", "modern-light", "retro-dark", "retro-light", "tokyo-dark", "tokyo-light"]);
+  assert.deepEqual(THEMES.filter(isTokyo), ["tokyo-dark", "tokyo-light"]);
+  for (const other of ["tokyo", "tokyo-day", "tokyo-dark-extra", "Tokyo-dark", "", null, undefined]) assert.equal(isTokyo(other), false);
+  assert.equal(THEME_LABELS["tokyo-dark"], "Tokyo Night");
+  assert.equal(THEME_LABELS["tokyo-light"], "Tokyo Day");
+  const css = readFileSync(join(ROOT, "desktop", "renderer", "styles", "themes.css"), "utf8");
+  const palettes = new Map([...css.matchAll(/\[data-theme="([^"]+)"\]\s*\{([^}]+)\}/g)].map(([, name, body]) => [name, body]));
   const file = join(temp, "settings", "window.json");
   assert.equal(loadSettings(file).theme, "auto");
   assert.deepEqual(saveSettings(file, { theme: "retro-light", width: 99999, height: 900, maximized: "yes", extra: 1 }), { theme: "retro-light", width: 1280, height: 900, maximized: false, lastFolder: "", notify: true, menuBar: true, daxEditor: "tabular-editor", phoneAccess: false, companionOrigin: "" });
   assert.equal(loadSettings(file).theme, "retro-light");
+  const preview = join(temp, "settings", "preview.json");
+  saveSettings(preview, { theme: "tokyo-dark" });
+  assert.equal(loadSettings(preview).theme, "tokyo-dark");
+  for (const theme of THEMES) {
+    assert.ok(THEME_LABELS[theme]?.trim(), theme);
+    assert.equal(saveSettings(preview, { theme }).theme, theme);
+    assert.equal(loadSettings(preview).theme, theme);
+    if (theme === "auto") continue; // Match Windows resolves to one of the Modern palettes.
+    const block = palettes.get(theme);
+    assert.ok(block, theme);
+    assert.match(block, /--bg:\s*#[a-f0-9]{6};/, theme);
+    assert.ok(block.includes(`color-scheme: ${theme.split("-")[1]};`), theme);
+  }
+  writeFileSync(preview, JSON.stringify({ theme: "tokyo-garbage" }));
+  assert.equal(loadSettings(preview).theme, "auto");
   assert.equal(saveSettings(file, { phoneAccess: true }).phoneAccess, true, "phone access (pair once) is kept across restarts");
   assert.equal(saveSettings(file, { phoneAccess: "yes" }).phoneAccess, false);
   // The picker's old list and "open next time" (D1m) are dropped on read: the client folder record decides (F1).
@@ -1077,6 +1142,93 @@ await check("todos: a saved conversation (get_messages) loads the list; after a 
   assert.deepEqual(todosFromMessages(undefined).tasks, []);
 });
 
+await check("Tokyo Send keeps one trailing decorative plane and names mid-task delivery", () => {
+  const previous = globalThis.document;
+  globalThis.document = { createElementNS: (_, tag) => new FakeElement(tag) };
+  try {
+    const button = new FakeElement("button");
+    for (const busy of [false, true, false]) {
+      renderTokyoSend(button, busy);
+      assert.equal(button.textContent, "Send");
+      assert.equal(button.childNodes.length, 2);
+      assert.equal(button.childNodes[0].textContent, "Send");
+      const plane = button.childNodes[1];
+      assert.ok(plane.matches("svg.icon-plane"));
+      assert.equal(plane.getAttribute("aria-hidden"), "true");
+      assert.equal(button.title, busy ? "Send now, while coop works (Enter)" : "Send (Enter)");
+      assert.equal(button.getAttribute("aria-label"), button.title);
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+});
+
+await check("Tokyo at rest names the next available task without the active phrase", () => {
+  const state = createTodos();
+  applyTodoResult(state, { details: { nextId: 5, tasks: [
+    { id: 1, status: "deleted", subject: "Old step" },
+    { id: 2, status: "pending", subject: "Publish results", blockedBy: [3] },
+    { id: 3, status: "pending", subject: " Compare row counts\nwith yesterday " },
+    { id: 4, status: "in_progress", subject: "Check the input", activeForm: "checking the input" },
+  ] } });
+  assert.equal(restingTask(state), "Compare row counts with yesterday");
+  assert.equal(todoChecklist(state).rows.length, 3);
+});
+
+await check("Tokyo strips terminal text before choosing a task caption or naming a dependency", () => {
+  const state = createTodos();
+  const codes = "\x1b[31m\x1b[0m";
+  state.tasks = [{ id: 1, status: "in_progress", subject: codes, activeForm: codes }];
+  assert.equal(workingTask(state, true), "Working");
+  assert.equal(restingTask(state), "");
+  assert.equal(todoChecklist(state).next, "");
+  state.tasks[0].subject = "\x1b]0;title\x07Read\tfiles";
+  state.tasks.push({ id: 2, status: "pending", subject: "Check files", blockedBy: [1] });
+  assert.equal(workingTask(state, true), "Read files");
+  assert.equal(todoChecklist(state).current, "Read files");
+  assert.deepEqual(todoChecklist(state).rows[1].after, ["Read files"]);
+  state.tasks[0].activeForm = "\x1b[32mreading files\x1b[0m";
+  assert.equal(workingTask(state, true), "Reading files");
+});
+
+await check("Tokyo uses the active phrase while working and the subject when paused", () => {
+  const state = createTodos();
+  state.tasks = [{ id: 1, status: "in_progress", subject: "Run the refresh", activeForm: "running the refresh" }];
+  assert.equal(workingTask(state, true), "Running the refresh");
+  assert.equal(restingTask(state), "Run the refresh");
+});
+
+await check("Tokyo counts completed rows once and retires them on the next turn", () => {
+  const state = createTodos();
+  state.tasks = Array.from({ length: 4 }, (_, id) => ({ id, status: "completed", subject: `Step ${id}` }));
+  assert.equal(workingTask(state, true), "Finishing up");
+  assert.equal(restingTask(state), "All 4 done");
+  state.tasks = state.tasks.slice(0, 1);
+  assert.equal(restingTask(state), "1 task done");
+  startTurn(state);
+  assert.equal(restingTask(state), "");
+});
+
+await check("Tokyo has no resting caption for an empty or cleared list", () => {
+  const state = createTodos();
+  assert.equal(workingTask(state, true), "Working");
+  assert.equal(restingTask(state), "");
+  state.tasks = [{ id: 1, status: "pending", subject: "Old step" }];
+  applyTodoResult(state, { details: { nextId: 1, tasks: [] } });
+  assert.equal(restingTask(state), "");
+});
+
+await check("Tokyo counts concurrent work only while busy", () => {
+  const state = createTodos();
+  state.tasks = [
+    { id: 1, status: "in_progress", subject: "Check files", activeForm: "checking files" },
+    { id: 2, status: "in_progress", subject: "Check rows" },
+  ];
+  assert.equal(workingTask(state, true), "Checking files +1");
+  assert.equal(restingTask(state), "Check files");
+});
+
 await check("todos: look up the branch only when a script or compaction can hide the last result", () => {
   const direct = { role: "toolResult", toolName: "todo", details: { tasks: [], nextId: 1 } };
   const script = { role: "toolResult", toolName: "codemode", details: { calls: [{ name: "todo", status: "ok" }] } };
@@ -1135,17 +1287,31 @@ await check("todos: the panel's lines follow the terminal overlay (glyphs, activ
   const task = (id, status, extra = {}) => ({ id, subject: `Task ${id}`, status, ...extra });
   applyTodoResult(state, { details: { nextId: 4, tasks: [task(1, "completed"), task(2, "in_progress", { activeForm: "doing two" }), task(3, "pending")] } });
   assert.deepEqual(todoLines(state), ["● Todos (1/3)", "├─ ✓ Task 1", "├─ ◐ Task 2 (doing two)", "└─ ○ Task 3"]);
+  // The working caption follows the same snapshots even without a busy-state change.
+  assert.equal(workingTask(state, true), "Doing two");
+  assert.equal(workingTask(state, false), "", "a settled turn has no task caption");
+  assert.equal(workingTask(createTodos(), true), "Working");
+  assert.equal(todoChecklist(state).done, 1);
+  assert.equal(todoChecklist(state).current, "Task 2");
   // Folded, the panel keeps the task being worked on in sight.
   assert.deepEqual(todoLines(state, { collapsed: true }), ["● Todos (1/3)", "└─ ◐ Task 2 (doing two)"]);
   applyTodoResult(state, { details: { nextId: 4, tasks: [task(1, "completed"), task(2, "pending"), task(3, "pending")] } });
+  assert.equal(workingTask(state, true), "Working", "do not guess the next pending task");
   assert.deepEqual(todoLines(state, { collapsed: true }), ["● Todos (1/3)", "└─ ○ Task 2"], "nothing in progress: the next one waiting");
   applyTodoResult(state, { details: { nextId: 4, tasks: [task(1, "in_progress"), task(2, "in_progress"), task(3, "pending")] } });
+  assert.equal(workingTask(state, true), "Task 1 +1");
   assert.deepEqual(todoLines(state, { collapsed: true }), ["● Todos (0/3)", "├─ ◐ Task 1", "└─ ◐ Task 2"]);
   applyTodoResult(state, { details: { nextId: 4, tasks: [task(1, "completed"), task(2, "completed")] } });
+  assert.equal(workingTask(state, true), "Finishing up");
   assert.deepEqual(todoLines(state, { collapsed: true }), ["○ Todos (2/2)", `└─ collapsed, ${COLLAPSE_KEY} expands`]);
   // Ids show only when a dependency points at them; deleted tasks never show.
   applyTodoResult(state, { details: { nextId: 5, tasks: [task(1, "deleted"), task(2, "in_progress"), task(3, "pending", { blockedBy: [2] }), task(4, "pending")] } });
   assert.deepEqual(todoLines(state), ["● Todos (0/3)", "├─ ◐ #2 Task 2", "├─ ○ #3 Task 3 ⛓ #2", "└─ ○ #4 Task 4"]);
+  const list = todoChecklist(state);
+  assert.deepEqual(list.rows.map((r) => r.after), [[], ["Task 2"], []]);
+  assert.equal(list.current, "Task 2");
+  assert.equal(workingTask(state, true), "Task 2", "use the subject without an active form");
+  assert.equal(todoChecklist(createTodos()), null);
   // A result without the snapshot changes nothing; a `clear` resets the hidden set.
   assert.equal(applyTodoResult(state, { details: { error: "nope" } }), false);
   assert.equal(applyTodoResult(state, undefined), false);
@@ -1153,6 +1319,7 @@ await check("todos: the panel's lines follow the terminal overlay (glyphs, activ
   // Budget: completed rows drop first, then the tail of the unfinished ones.
   const many = Array.from({ length: 15 }, (_, i) => task(i + 1, i < 5 ? "completed" : "pending"));
   applyTodoResult(state, { details: { nextId: 16, tasks: many } });
+  assert.equal(todoChecklist(state).rows.length, 15, "the scrollable checklist keeps every row");
   const full = todoLines(state);
   assert.equal(full.length, MAX_ROWS);
   assert.equal(full[0], "○ Todos (5/15)".replace("○", "●"));

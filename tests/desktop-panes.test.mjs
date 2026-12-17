@@ -1240,6 +1240,12 @@ await check("bridge: every pane call in preload.cjs has a handler in main.mjs", 
 
 await check("styles: the pane draws in all four themes", () => {
   const css = readFileSync(join(ROOT, "desktop", "renderer", "styles", "app.css"), "utf8");
+  assert.ok(css.includes('[data-style="retro"] .pane'));
+  assert.ok(css.includes(".pane-tab.active"));
+});
+
+await check("styles: the pane draws in all six themes", () => {
+  const css = readFileSync(join(ROOT, "desktop", "renderer", "styles", "app.css"), "utf8");
   const themes = readFileSync(join(ROOT, "desktop", "renderer", "styles", "themes.css"), "utf8");
   const start = css.indexOf("/* ---------- side pane (D1b2)");
   const retroStart = css.indexOf("/* Retro panes");
@@ -1256,6 +1262,9 @@ await check("styles: the pane draws in all four themes", () => {
   const themeBody = (name) => { const i = themes.indexOf(`[data-theme="${name}"]`); return themes.slice(i, themes.indexOf("}", i)); };
   const colours = tokens(modern).filter((t) => !/^--(pane-width|sidebar-width|change-list-height|font|radius|shadow)/.test(t));
   for (const theme of ["modern-dark", "modern-light", "retro-dark", "retro-light"]) {
+    assert.ok(themeBody(theme).includes(`color-scheme: ${theme.split("-")[1]};`), theme);
+  }
+  for (const theme of ["modern-dark", "modern-light", "retro-dark", "retro-light", "tokyo-dark", "tokyo-light"]) {
     const body = themeBody(theme);
     for (const token of colours) assert.match(body, new RegExp(`${token}\\s*:`), `${theme} defines ${token}`);
   }

@@ -1,4 +1,4 @@
-/* The four coop window themes. Modern dark and light are flat and rounded;
+/* The coop window themes. Modern dark and light are flat and rounded;
    Retro dark and light reuse the coop website's pi95 tokens (css/styles.css
    in coop-website): Windows 95/98 bevels and gradient title bars. Colours
    live here only; app.css uses the tokens. */
@@ -170,4 +170,156 @@
   --font: Tahoma, "Segoe UI", "MS Sans Serif", Geneva, Verdana, sans-serif;
   --font-mono: Consolas, "Cascadia Mono", "Lucida Console", "Courier New", monospace;
   --font-display: "Silkscreen", "Courier New", monospace;
+}
+
+[data-theme^="tokyo"] {
+  --radius: 9px;
+  --radius-lg: 18px;
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
+  --font-display: var(--font-mono);
+}
+
+/* Tokyo Night (night). Use dark5 for control edges, a lighter tint for labels. */
+[data-theme="tokyo-dark"] {
+  color-scheme: dark;
+  --bg: #1a1b26;
+  --panel: #16161e;
+  --surface: #202335;
+  --surface-2: #292e42;
+  --surface-3: #3b4261;
+  --field: #13141d;
+  --border: #3b4261;
+  --border-strong: #737aa2;
+  --text: #c0caf5;
+  --text-strong: #e0e6ff;
+  --text-muted: #a9b1d6;
+  --text-faint: #949dc4;
+  --accent: #7aa2f7;
+  --accent-strong: #7dcfff;
+  --accent-text: #0c0e14;
+  --accent-soft: #252e48;
+  --accent-2: #bb9af7;
+  --brand-navy: #7aa2f7;
+  --brand-forest: #7dcfff;
+  --brand-olive: #73daca;
+  --brand-lime: #bb9af7;
+  --success: #9ece6a;
+  --warning: #ff9e64;
+  --danger: #f7768e;
+  --danger-soft: #352336;
+  --diff-add: #1c302d;
+  --diff-del: #34212e;
+  --code-bg: #10121b;
+  --selection: #b4f9f8;
+  --shadow: 0 20px 64px #0c0e14cc;
+  --shadow-soft: 0 2px 5px #0c0e143d, 0 10px 28px #0c0e1459;
+  --tn-rail: #24283b;
+  --tn-shade: #0c0e14b8;
+}
+
+/* Tokyo Day: tokyonight.nvim colors/day.lua and extras/lua/tokyonight_day.lua.
+   Keep the canvas, panel and diff surfaces. Deepen the inks for small labels,
+   including the line numbers on the darker add and delete backgrounds. */
+[data-theme="tokyo-light"] {
+  color-scheme: light;
+  --bg: #e1e2e7;
+  --panel: #d0d5e3;
+  --surface: #ebeef6;
+  --surface-2: #d8ddea;
+  --surface-3: #c4c8da;
+  --field: #eff1f8;
+  --border: #606888;
+  --border-strong: #5e678a;
+  --text: #29385e;
+  --text-strong: #192648;
+  --text-muted: #394569;
+  --text-faint: #464e6b;
+  --accent: #144ba2;
+  --accent-strong: #00536f;
+  --accent-text: #f5f7ff;
+  --accent-soft: #cbd7f1;
+  --accent-2: #6731a6;
+  --brand-navy: #144ba2;
+  --brand-forest: #00536f;
+  --brand-olive: #21544e;
+  --brand-lime: #6731a6;
+  --success: #375020;
+  --warning: #803c00;
+  --danger: #9c123e;
+  --danger-soft: #ecd6df;
+  --diff-add: #b7ced5;
+  --diff-del: #dababe;
+  --code-bg: #cdd3e2;
+  --selection: #2e5857;
+  --shadow: 0 20px 64px #19264840;
+  --shadow-soft: 0 2px 5px #19264812, 0 10px 28px #1926481a;
+  --tn-rail: #c1c9df;
+  --tn-shade: #19264855;
+}
+
+/* Shared by the desktop and phone task disclosures. The old caption is
+   decorative. With animation disabled only the new one is visible. */
+[data-theme^="tokyo"] #taskAnnouncement { position: fixed; inset: 0 auto auto 0; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+[data-theme^="tokyo"] .task-current { display: grid; min-width: 0; text-align: left; }
+[data-theme^="tokyo"] .task-current > span, [data-theme^="tokyo"] .task-current::before {
+  grid-area: 1 / 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+[data-theme^="tokyo"] .task-count { margin-left: auto; flex: none; font-size: 13px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-theme^="tokyo"] .task-current[data-previous]::before {
+    content: attr(data-previous) / ""; opacity: 0; animation: tn-task-out 120ms ease-out;
+  }
+  [data-theme^="tokyo"] .task-current[data-previous] > span { animation: tn-task-in 120ms ease-out; }
+  @keyframes tn-task-out { from { opacity: 1; } to { opacity: 0; } }
+  @keyframes tn-task-in { from { opacity: 0; } to { opacity: 1; } }
+}
+
+/* Text actions with small stop and queue marks. */
+[data-theme^="tokyo"] :is(#stopButton, #queueButton, #stop, #queue-send) {
+  gap: 7px; min-width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--text-muted);
+}
+[data-theme^="tokyo"] :is(#stopButton, #stop)::before {
+  content: ""; width: 9px; height: 9px; background: currentColor; border-radius: 2px;
+}
+[data-theme^="tokyo"] :is(#queueButton, #queue-send)::before {
+  content: ""; width: 12px; height: 10px;
+  background: linear-gradient(currentColor 0 0) top left / 100% 1.5px no-repeat,
+    linear-gradient(currentColor 0 0) center left / 100% 1.5px no-repeat,
+    linear-gradient(currentColor 0 0) bottom left / 65% 1.5px no-repeat;
+}
+[data-theme^="tokyo"] :is(#stopButton, #stop):enabled:is(:hover, :focus-visible, :active) {
+  background: var(--danger-soft); color: var(--danger);
+}
+[data-theme^="tokyo"] :is(#queueButton, #queue-send):enabled:is(:hover, :focus-visible, :active) {
+  background: var(--surface-2); color: var(--accent-strong);
+}
+[data-theme^="tokyo"] :is(#stopButton, #queueButton, #stop, #queue-send):enabled:active {
+  box-shadow: inset 0 0 0 2px currentColor; transition: none;
+}
+
+/* One quiet primary action on both clients. The plane follows the label. */
+[data-theme^="tokyo"] :is(#sendButton, #send) {
+  min-height: 44px; min-width: 44px; padding-inline: 16px; gap: 7px;
+  font-weight: 500; border-radius: 9px; transition: none;
+}
+[data-theme^="tokyo"] :is(#sendButton, #send) .icon-plane {
+  width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+}
+[data-theme^="tokyo"] :is(#sendButton, #send):enabled {
+  color: var(--accent); background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 75%, var(--bg));
+}
+[data-theme^="tokyo"] :is(#sendButton, #send):enabled:hover {
+  color: var(--accent-strong); border-color: currentColor;
+}
+[data-theme^="tokyo"] :is(#sendButton, #send):focus-visible {
+  outline: 2px solid var(--accent-strong); outline-offset: 2px;
+}
+[data-theme^="tokyo"] :is(#sendButton, #send):enabled:active {
+  color: var(--accent-text); background: var(--accent); border-color: var(--accent);
+}
+[data-theme^="tokyo"] :is(#sendButton, #send):disabled {
+  color: var(--text-faint); background: var(--surface); border: 1px dashed var(--border-strong);
 }
