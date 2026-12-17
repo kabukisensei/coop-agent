@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { IMAGE_LIMITS, buildUiResponse } from "./rpc-commands.mjs";
 import { attachmentNote } from "../renderer/attach-note.mjs";
 import { imageBudgetProblem } from "../renderer/draft.mjs";
-import { TODO_TOOL, applyTodoResult, createTodos, startTurn, todoLines, todosFromMessages } from "../renderer/todos.mjs";
+import { TODO_TOOL, applyTodoResult, createTodos, needsTodoTree, startTurn, todoLines, todosFromMessages, todosFromTree } from "../renderer/todos.mjs";
 import {
   LIMITS, ProtocolError, classifyQuestion, decideAnswer, eventEnvelope, newIncarnation, phoneCommand, phoneCommandList, resumePoint,
 } from "./companion-protocol.mjs";
@@ -856,8 +856,17 @@ export class CompanionHub extends EventEmitter {
         const response = await scope.request({ type: "get_messages" });
         scope.check();
         const list = response.success && response.data && Array.isArray(response.data.messages) ? response.data.messages : [];
-        // A resumed session's list is in its history; after that the events keep it.
-        if (!this.todos.found) { const todos = todosFromMessages(list); if (todos.found) this.todos = todos; }
+        // Rebuild once on resume. Only the panel lines go to the phone.
+        if (!this.todos.found) {
+          let todos = todosFromMessages(list);
+          if (needsTodoTree(list)) {
+            try {
+              const tree = await scope.request({ type: "get_tree" });
+              if (tree.success) todos = todosFromTree(tree.data) || todos;
+            } catch (error) { if (error instanceof ProtocolError) throw error; }
+          }
+          if (!this.todos.found && todos.found) this.todos = todos;
+        }
         messages = list
           .filter((m) => m && (m.role === "user" || m.role === "assistant"))
           .map((m, i) => ({ id: `h${i}`, role: m.role, text: messageText(m.content), final: true, content: m.content, ...(m.role === "user" && imageCount(m.content) ? { images: imageCount(m.content) } : {}) }))
