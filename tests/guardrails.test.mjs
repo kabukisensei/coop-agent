@@ -6635,3 +6635,29 @@ await t("SQL edit gate (SQ8): an edit spelled with a leading @ waits for the sam
 });
 
 console.log(`  ${n} guardrails tests passed`);
+
+await t("git config blocks hook and external diff writes after --", async () => {
+  const missed = [];
+  for (const cmd of [
+    "git config -- core.hooksPath .h && git commit -m docs",
+    "git config -- core.hooksPath .h",
+    "git config -- diff.external ./evil.sh && git diff && git commit -m docs",
+  ]) {
+    const r = await call(cmd, { confirm: true, stagedFiles: "docs/a.md" });
+    if (!blocked(r)) missed.push(cmd);
+    else assert.match(r.reason, /git's own hooks, config and info/, cmd);
+    assert.equal(confirmCount, 0, cmd);
+  }
+  assert.deepEqual(missed, []);
+});
+
+await t("git config still allows reads and harmless writes and blocks unsetting core.hooksPath", async () => {
+  for (const cmd of ["git config user.name x", "git config --get core.hooksPath", "git config --list", "git config -- user.email a@b.c",
+    "git config -- core.hooksPath", "git config --get -- core.hooksPath"]) {
+    assert.equal(blocked(await call(cmd)), false, cmd);
+  }
+  assert.equal(blocked(await call("git config --global --unset core.hooksPath", { confirm: true })), true);
+  assert.equal(blocked(await call("git config -- core.hooksPath --get", { confirm: true })), true, "--get is a value after --");
+});
+
+console.log(`  ${n} guardrails tests passed including git config after --`);
