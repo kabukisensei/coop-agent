@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.48.0] — 2026-12-17
+
 ### Added
 - **A Tokyo theme for the coop window and the phone page:** Tokyo Night (dark)
   and Tokyo Day (light) join Modern and Retro in the theme picker, on the
