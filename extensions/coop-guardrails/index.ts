@@ -5029,18 +5029,21 @@ function shellWords(segment: string): { raw: string; word: string }[] {
  *  key. Any scope counts (--local, --global, --file). */
 function gitConfigHookWrite(git: ParsedGitCommand): string | null {
   const args = git.args;
+  // For config, words after -- are positional keys and values, never options.
+  const words = [...args, ...git.pathspecs];
   const long = (a: string, names: string[]) => names.includes(normalizeGitLongOption(a.split("=")[0], names).slice(2));
   // The action word of `git config set|unset|get|list|edit …` (git 2.46).
   const action = args.find((a) => !a.startsWith("-")) || "";
   if (args.some((a) => a === "-e" || (a.startsWith("--") && long(a, ["edit"]))) || action === "edit") return "git config --edit";
-  const keyAt = args.findIndex((a) => GIT_HOOK_CONFIG_KEY.test(a));
+  // Guard diff.external after -- without changing how other invocations are classified.
+  const keyAt = words.findIndex((a) => GIT_HOOK_CONFIG_KEY.test(a) || (git.pathspecs.length > 0 && /^diff\.external$/i.test(a)));
   if (keyAt < 0) return null;
   const reads = ["get", "get-all", "get-regexp", "get-urlmatch", "list"];
   if (args.some((a) => a === "-l" || (a.startsWith("--") && long(a, reads))) || reads.includes(action)) return null;
   const writes = ["add", "replace-all", "unset", "unset-all"];
   // `git config <key>` with no value reads it; a value after it, or a write action, sets it.
-  const valueAfter = args.slice(keyAt + 1).some((a) => !a.startsWith("-"));
-  if (valueAfter || args.some((a) => a.startsWith("--") && long(a, writes)) || ["set", "unset"].includes(action)) return `git config ${args[keyAt]}`;
+  const valueAfter = git.pathspecs.length ? keyAt + 1 < words.length : args.slice(keyAt + 1).some((a) => !a.startsWith("-"));
+  if (valueAfter || args.some((a) => a.startsWith("--") && long(a, writes)) || ["set", "unset"].includes(action)) return `git config ${words[keyAt]}`;
   return null;
 }
 

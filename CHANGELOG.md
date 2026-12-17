@@ -6,6 +6,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **The hook-setting guard now checks `git config -- <key> <value>`.** It blocks
+  writes to settings such as `core.hooksPath` and `diff.external` after a bare `--`.
 - On Windows, schema compare and live docs now find the installed tools even
   when an earlier match on PATH links back to a file in the working folder.
 
