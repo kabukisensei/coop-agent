@@ -1,2 +1,3 @@
 config/standards-bundle/** text eol=lf
 templates/client-home/** text eol=lf
+lib/git-hooks/** text eol=lf

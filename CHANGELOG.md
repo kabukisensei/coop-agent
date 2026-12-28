@@ -5,6 +5,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **Coop no longer commits source when a command hides which folder the commit
+  runs in.** Commands such as `pushd B && popd && git commit`, a `cd` inside
+  parentheses, or a `cd` sent to the background could commit staged source with
+  no question. Git now refuses such a commit itself in coop's shell, however the
+  command is written, and coop tells you what it was about to commit. Commits you
+  approve, commits of documentation, and your own terminal work as before.
+
 ## [0.48.0] — 2026-12-17
 
 ### Added

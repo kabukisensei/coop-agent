@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { canCreateFileSymlink } from "./symlink-rights.mjs";
@@ -373,6 +374,31 @@ if (existsSync(builtinIndex) && fauxIndex) {
       } finally {
         if (savedCoopDir === undefined) delete process.env.COOP_DIR; else process.env.COOP_DIR = savedCoopDir;
       }
+    }
+    // #670: Pi's own bash tool runs with coop's git hook, for a direct call and for
+    // one a script makes: a commit the command text hides is refused inside git, an
+    // approved one goes through, and git outside the agent's shell is untouched.
+    {
+      const work = mkdtempSync(join(scratch, "commit repo ")); // a space in the path, on purpose
+      const git = (...args) => { const r = spawnSync("git", ["-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+      git("init", "-q"); git("config", "user.name", "t"); git("config", "user.email", "t@example.com");
+      writeFileSync(join(work, "a.md"), "a\n"); git("add", "."); git("commit", "-qm", "base");
+      writeFileSync(join(work, "app.py"), "1\n"); git("add", ".");
+      const there = work.replace(/\\/g, "/"), base = git("rev-parse", "HEAD");
+      writeFileSync(join(cwd, "hidden.sh"), `cd "${there}" && git commit -m hidden\n`);
+      const bash = async (command) => {
+        core.setResponses([ai.fauxAssistantMessage(ai.fauxToolCall("bash", { command })), ai.fauxAssistantMessage("done")]);
+        await session.prompt("run the command");
+        return session.messages.filter((x) => x.role === "toolResult" && x.toolName === "bash").at(-1).content.map((c) => c.text ?? "").join("");
+      };
+      assert.match(await bash("sh hidden.sh"), /never commit source[\s\S]*app\.py/, "a direct call");
+      assert.match(await run(`try { return (await tools.bash({ command: "sh hidden.sh" })); } catch (e) { return String(e?.message ?? e); }`), /never commit source/, "a script's call");
+      assert.equal(git("rev-parse", "HEAD"), base);
+      answerConfirm = true;
+      const yes = await bash(`R="${there}"; cd "$R" && git commit -m approved`);
+      answerConfirm = false;
+      assert.equal(git("log", "-1", "--format=%s"), "approved", yes);
+      writeFileSync(join(work, "app.py"), "2\n"); git("commit", "-qam", "by a person");
     }
     // #372: Esc while a script's approval is open closes it as a no; the next
     // script is not held behind the old dialog, and a late answer grants nothing.
