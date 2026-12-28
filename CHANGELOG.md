@@ -5,6 +5,17 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **`coop cleanup` lists every kind of leftover it removes.** Next to sessions,
+  backups and drafts there is now always a row for each other kind (large
+  backups, the memory extension's copies, Pi's temp files, the old `coop web`
+  profile, old standards copies, old `.backups` folders, stray `NUL` files and
+  `%SystemDrive%` folders, old window data, old change history and live SQL
+  history): how much is there, how much the next daily run removes and by which
+  rule, and where it is. A kind with nothing shows zero; before, its row was
+  missing. One that cannot be read says so and the rest is still listed. What
+  the daily run removes has not changed.
+
 ## [0.48.0] — 2026-12-17
 
 ### Added
