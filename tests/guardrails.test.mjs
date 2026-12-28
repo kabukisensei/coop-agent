@@ -5058,6 +5058,48 @@ await t("a coop launch, the scripts behind coop sync and a cd into the agent fol
   });
 });
 
+await t("coop uninstall deletes the managed MCP config, so it asks; the other coop commands still run", async () => {
+  // #695: `coop uninstall` removes ~/.coop/agent with the MCP config in it, yet it
+  // was on the list of subcommands that leave the config as it is.
+  await withCoopHome(async ({ work, runIn }) => {
+    const run = runIn(work);
+    for (const cmd of [
+      "coop uninstall --yes",
+      "coop uninstall",
+      "coop uninstall --keep-tools -y",
+      "coop dev uninstall --yes",
+      "coop.cmd uninstall --yes",
+      "coop doctor && coop uninstall --yes",
+      'bash -c "coop uninstall --yes"',
+      // The script behind it, run directly.
+      "pwsh -NoProfile -File scripts/uninstall.ps1 --yes",
+      "pwsh -File ../coop-agent/scripts/uninstall.ps1 --keep-tools --yes",
+    ]) {
+      assert.equal(blocked(await run(cmd, false)), true, `${cmd}: a no blocks`);
+      assert.equal(confirmCount, 1, `${cmd}: asks exactly once`);
+      assert.match(lastConfirm, /dev, test or production/, cmd);
+      assert.equal(blocked(await run(cmd, true)), false, `${cmd}: a yes runs it`);
+      assert.equal(confirmCount, 1, `${cmd}: a yes is asked exactly once`);
+      const headless = await handle({ toolName: "bash", input: { command: cmd } }, { cwd: work, hasUI: false, ui: {} });
+      assert.equal(blocked(headless), true, `${cmd}: headless blocks`);
+    }
+    // Every other subcommand on the list still runs with no question.
+    const keeps = ["--no-launch", "doctor", "update", "install", "web", "profile", "teamai", "context-budget", "unlock-prod", "init", "project", "folders", "startup", "cleanup", "settings", "new-skill", "new-prompt", "release", "data-doc", "catalog", "schema", "support", "feedback", "fabric", "fab", "add", "remove", "list", "config", "pi", "version", "--version", "-V", "help", "--help", "-h"];
+    for (const cmd of [
+      ...keeps.map((sub) => `coop ${sub}`),
+      "coop update --check",
+      "coop dev version",
+      "cat scripts/uninstall.ps1",
+      'grep -rn "coop uninstall" docs',
+    ]) {
+      assert.equal(cg.touchesManagedMcpConfig(cmd, work), false, `${cmd}: leaves the config alone`);
+      if (cmd === "coop unlock-prod") continue; // the production unlock's own rule blocks it in a session
+      assert.equal(blocked(await run(cmd, false)), false, `${cmd}: runs`);
+      assert.equal(confirmCount, 0, `${cmd}: no prompt`);
+    }
+  });
+});
+
 await t("the powershell tool reads a doubled quote inside a quoted string as one quote character", async () => {
   // Second review: PowerShell reads '' inside '…' and "" inside "…" as one quote
   // character. coop dropped both, so `'SELECT ''--''; DELETE …'` read as a SELECT
