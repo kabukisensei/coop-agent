@@ -12,6 +12,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   instead of +0 -0 for missing line counts. The message for a file opened from
   a tool card follows the same rule. A repository Git refuses to read now shows
   Git's reason instead of "not in a git repository".
+- `standards_check` now says when Git could not read a file's change, instead of
+  reporting that the file has no change.
 
 ## [0.48.0] — 2026-12-17
 

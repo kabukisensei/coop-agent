@@ -34,6 +34,11 @@ assert.equal(change.skipped.length, 2);
 assert.match(change.skipped.join("|"), /same\.sql \(no change against the last commit\)/);
 assert.match(change.skipped.join("|"), /gone\.sql \(not found\)/);
 
+// A diff git could not read is not "no change" (#714's bug shape).
+const unread = collectChange(["sql/load.sql"], repo, (cwd, args) => { if (args[0] === "diff") throw new Error("exit 128"); return execFileSync("git", args, { cwd, encoding: "utf8" }); });
+assert.deepEqual(unread.checked, []);
+assert.deepEqual(unread.skipped, ["sql/load.sql (git could not read its change)"]);
+
 // Outside git every line is the change.
 const loose = mkdtempSync(join(tmpdir(), "coop-sc1-loose-"));
 writeFileSync(join(loose, "draft.sql"), "SELECT 1;\n");
