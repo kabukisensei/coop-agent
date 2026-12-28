@@ -1,4 +1,4 @@
-// Change history (CW2), extended lane: what a write waits for. 200 real write
+// Change history (CW2), extended lane: what a write waits for. 600 real write
 // calls through the bundled guardrails' tool_call and tool_result handlers, with
 // the switch off and on, each to its own file (so no cache is warm); the
 // per-write difference is the overhead the person can feel (the design's bar:
@@ -7,9 +7,11 @@
 // under 5 MB (read twice on the tool path) and one excluded path (a .csv: never
 // read). The recording itself runs after the result and is timed on its own.
 // A shared CI runner can stall for a stretch (issue #668: a 27 ms p95 beside a
-// 2.55 ms median), so the 200-write measurement runs up to three times, each on
-// its own new files, and the bar holds when one run meets it: noise rarely hits
-// all three, while a write path that really got slower misses the bar every time.
+// 2.55 ms median). So the sample is fixed, never repeated, and read in 15 blocks of
+// 40 consecutive writes: each block gives its own p95 overhead, and the bar is on
+// the median of the 15. A stall spoils the blocks it falls in, not the median; a
+// write path that really got slower, on every write or on one in ten, is slower in
+// every block.
 //   COOP_TEST_DIST=<bundled extensions> node tests/action-history-overhead.test.mjs
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
@@ -32,7 +34,9 @@ spawnSync("git", ["init", "-q", repo]);
 
 const cg = await import(pathToFileURL(`${process.env.COOP_TEST_DIST}/coop-guardrails.mjs`).href);
 const lib = await import(pathToFileURL(join(ROOT, "lib", "action-history.mjs")).href);
-const N = 200;
+const BLOCKS = 15;
+const BLOCK = 40;
+const N = BLOCKS * BLOCK;
 const text = (i) => Array.from({ length: 120 }, (_, n) => `SELECT ${n} AS c${n}, '${i}' AS v; -- line ${n}`).join("\n");
 
 function load(on) {
@@ -46,14 +50,14 @@ const ctx = { cwd: repo, hasUI: true, ui: { confirm: async () => true, notify() 
 
 // Off and on alternate write by write (two instances, each read its switch at
 // load), so warm-up and machine noise fall on both alike.
-async function run(attempt) {
+async function run() {
   const handlers = { off: load(false), on: load(true) };
   const times = { off: [], on: [] };
   for (let i = 0; i < N + 20; i++) {
     for (const mode of i % 2 ? ["on", "off"] : ["off", "on"]) {
       const h = handlers[mode];
-      const toolCallId = `${mode}-${attempt}-${i}`;
-      const input = { path: `docs/perf-${mode}-${attempt}-${i}.md`, content: text(`${mode}${attempt}-${i}`) };
+      const toolCallId = `${mode}-${i}`;
+      const input = { path: `docs/perf-${mode}-${i}.md`, content: text(`${mode}-${i}`) };
       const t0 = performance.now();
       await h.tool_call({ toolName: "write", toolCallId, input }, ctx);
       const t1 = performance.now();
@@ -93,23 +97,20 @@ async function one(path, content, reps = 5) {
 
 const BAR_MS = 10;
 const MEDIAN_BAR_MS = 5;
-const ATTEMPTS = 3;
-const attempts = [];
-for (let a = 1; a <= ATTEMPTS; a++) {
-  const { off, on } = await run(a);
-  // The measurement is of a recorder that records: every "on" write has its line.
-  await cg.historySettled();
-  const recorded = lib.readEntries(lib.storeFor(repo).store, { limit: Infinity }).filter((e) => e.session === "perf" && e.toolCallId.startsWith(`on-${a}-`));
-  assert.equal(recorded.length, N + 20, `history on recorded every write (run ${a})`);
-  assert.ok(recorded.every((e) => e.before && e.after && !e.excluded), "with its content");
-  attempts.push({ off, on, p95: pct(on, 95) - pct(off, 95), median: pct(on, 50) - pct(off, 50) });
-  if (attempts.at(-1).p95 < BAR_MS) break;
-}
-const best = attempts.reduce((x, y) => (y.p95 < x.p95 ? y : x));
-const { off, on } = best;
+const { off, on } = await run();
+// The measurement is of a recorder that records: every "on" write has its line.
+await cg.historySettled();
+const recorded = lib.readEntries(lib.storeFor(repo).store, { limit: Infinity }).filter((e) => e.session === "perf" && e.toolCallId.startsWith("on-"));
+assert.equal(recorded.length, N + 20, "history on recorded every write");
+assert.ok(recorded.every((e) => e.before && e.after && !e.excluded), "with its content");
+const blockP95 = Array.from({ length: BLOCKS }, (_, b) => {
+  const part = (xs) => xs.slice(b * BLOCK, (b + 1) * BLOCK);
+  return pct(part(on), 95) - pct(part(off), 95);
+});
+const overhead = { median: pct(on, 50) - pct(off, 50), p95: pct(blockP95, 50) };
 // The deferred recording, timed directly (off the critical path).
 const rec = [];
-for (let i = 0; i < N; i++) {
+for (let i = 0; i < 200; i++) {
   const file = join(repo, "docs", "rec.md");
   const before = (() => { try { return readFileSync(file); } catch { return null; } })();
   writeFileSync(file, text(`r${i}`));
@@ -127,10 +128,10 @@ assert.equal(lib.readEntries(lib.storeFor(repo).store, { limit: 5 }).find((e) =>
 const ms = (x) => `${x.toFixed(3)} ms`;
 const report = {
   writes: N,
-  runs: attempts.map((x) => ({ overheadMedian: x.median, overheadP95: x.p95 })),
+  blockP95,
   inlineOff: { median: pct(off, 50), p95: pct(off, 95) },
   inlineOn: { median: pct(on, 50), p95: pct(on, 95) },
-  overhead: { median: pct(on, 50) - pct(off, 50), p95: pct(on, 95) - pct(off, 95) },
+  overhead,
   deferredRecord: { median: pct(rec, 50), p95: pct(rec, 95) },
   file5MB: { off: big.off, on: big.on, overhead: big.on - big.off },
   excludedCsv: { off: excluded.off, on: excluded.on, overhead: excluded.on - excluded.off },
@@ -138,18 +139,15 @@ const report = {
 console.log(`  change history per-write cost over ${N} writes (4.7 KB files, a new file each write):`);
 console.log(`    guardrails handlers, history off: median ${ms(report.inlineOff.median)}, p95 ${ms(report.inlineOff.p95)}`);
 console.log(`    guardrails handlers, history on:  median ${ms(report.inlineOn.median)}, p95 ${ms(report.inlineOn.p95)}`);
-console.log(`    overhead a write waits for:       median ${ms(report.overhead.median)}, p95 ${ms(report.overhead.p95)}`);
-if (attempts.length > 1) console.log(`    runs needed: ${attempts.length} (p95 overhead per run: ${attempts.map((x) => ms(x.p95)).join(", ")}; the best is shown)`);
+console.log(`    overhead a write waits for:       median ${ms(overhead.median)}, p95 ${ms(overhead.p95)} (median of ${BLOCKS} blocks of ${BLOCK})`);
+console.log(`    p95 overhead per block: ${blockP95.map((x) => x.toFixed(2)).join(", ")} ms`);
 console.log(`    deferred recording (after the result): median ${ms(report.deferredRecord.median)}, p95 ${ms(report.deferredRecord.p95)}`);
 console.log(`    one file just under 5 MB (median of 5): off ${ms(big.off)}, on ${ms(big.on)}, overhead ${ms(big.on - big.off)}`);
 console.log(`    one excluded path (.csv, median of 5):  off ${ms(excluded.off)}, on ${ms(excluded.on)}, overhead ${ms(excluded.on - excluded.off)}`);
 if (process.env.COOP_HISTORY_PERF_JSON) writeFileSync(process.env.COOP_HISTORY_PERF_JSON, JSON.stringify(report, null, 2));
-assert.ok(best.p95 < BAR_MS, `p95 overhead is under ${BAR_MS} ms in at least one of ${attempts.length} runs (per run: ${attempts.map((x) => ms(x.p95)).join(", ")})`);
-// The retry forgives a stalled runner at the tail, and a quiet "off" side can let
-// one run's p95 difference under the bar by accident. A stall does not move the
-// median, so a write path that really got slower shows there: the smallest
-// median overhead across the runs stays under MEDIAN_BAR_MS.
-const bestMedian = Math.min(...attempts.map((x) => x.median));
-assert.ok(bestMedian < MEDIAN_BAR_MS, `median overhead is under ${MEDIAN_BAR_MS} ms in the best of ${attempts.length} run(s) (per run: ${attempts.map((x) => ms(x.median)).join(", ")})`);
+assert.ok(overhead.p95 < BAR_MS, `p95 overhead is under ${BAR_MS} ms (median of ${BLOCKS} blocks: ${ms(overhead.p95)}; per block: ${blockP95.map((x) => ms(x)).join(", ")})`);
+// A noisy "off" side can bring a block's p95 difference down by accident. That does
+// not move the median over all the writes, so a slower write path shows there too.
+assert.ok(overhead.median < MEDIAN_BAR_MS, `median overhead over ${N} writes is under ${MEDIAN_BAR_MS} ms (${ms(overhead.median)})`);
 console.log(`  ✓ change history adds under ${BAR_MS} ms per write at p95`);
-console.log(`  ✓ and under ${MEDIAN_BAR_MS} ms at the median (${ms(bestMedian)} in the best run)`);
+console.log(`  ✓ and under ${MEDIAN_BAR_MS} ms at the median (${ms(overhead.median)})`);
