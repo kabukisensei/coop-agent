@@ -132,6 +132,9 @@ export class CompanionHub extends EventEmitter {
     this.statuses = new Map();
     this.widgets = new Map();
     this.todos = createTodos();
+    // False while the list shown may be older than the session's own: nothing
+    // found yet, or only a fallback because the session tree could not be read.
+    this.todosRestored = false;
     // Context and usage, from get_session_stats after each turn (the window's
     // status bar), and whether a compaction is running: the phone's status line.
     this.usage = null;
@@ -315,7 +318,10 @@ export class CompanionHub extends EventEmitter {
         }
         this.#push("tool", { id, name: String(message.toolName || ""), label: "", state: message.isError ? "error" : "done", detail: true });
         // The todo panel, rebuilt from the `todo` results as the window does (MC8).
-        if (message.toolName === TODO_TOOL && applyTodoResult(this.todos, message.result)) this.#pushPanel();
+        if (message.toolName === TODO_TOOL && applyTodoResult(this.todos, message.result)) {
+          this.todosRestored = true;
+          this.#pushPanel();
+        }
         break;
       }
       case "queue_update":
@@ -865,16 +871,23 @@ export class CompanionHub extends EventEmitter {
         const response = await scope.request({ type: "get_messages" });
         scope.check();
         const list = response.success && response.data && Array.isArray(response.data.messages) ? response.data.messages : [];
-        // Rebuild once on resume. Only the panel lines go to the phone.
-        if (!this.todos.found) {
+        // Rebuild once on resume. Only the panel lines go to the phone. After a
+        // failed read the best list found is shown and the next snapshot retries.
+        if (!this.todosRestored) {
           let todos = todosFromMessages(list);
+          let complete = response.success;
           if (needsTodoTree(list)) {
+            complete = false;
             try {
               const tree = await scope.request({ type: "get_tree" });
-              if (tree.success) todos = todosFromTree(tree.data) || todos;
+              if (tree.success) { todos = todosFromTree(tree.data) || todos; complete = true; }
             } catch (error) { if (error instanceof ProtocolError) throw error; }
           }
-          if (!this.todos.found && todos.found) this.todos = todos;
+          // A live result, or another snapshot's restoration, that finished meanwhile wins.
+          if (!this.todosRestored) {
+            if (todos.found) this.todos = todos;
+            this.todosRestored = complete && this.todos.found;
+          }
         }
         messages = list
           .filter((m) => m && (m.role === "user" || m.role === "assistant"))
