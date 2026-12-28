@@ -5,6 +5,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **The Changes pane no longer calls a folder clean when Git could not finish
+  reading it.** When a Git read fails or returns too much, the pane names what
+  could not be read, keeps the rows it did get, and shows "lines unknown"
+  instead of +0 -0 for missing line counts. The message for a file opened from
+  a tool card follows the same rule. A repository Git refuses to read now shows
+  Git's reason instead of "not in a git repository".
+
 ## [0.48.0] — 2026-12-17
 
 ### Added
