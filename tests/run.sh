@@ -428,6 +428,7 @@ COOP_TEST_DIST="$TMP" node "$ROOT/tests/paths.test.mjs"
 echo "→ coop window (D1b): its modules, the recorded Pi RPC session, terminal parity"
 node "$ROOT/tests/desktop.test.mjs"
 node "$ROOT/tests/desktop-todo-captions.test.mjs"
+node "$ROOT/tests/desktop-spinner.test.mjs"
 node "$ROOT/desktop/scripts/runtime-lock.mjs" check
 echo "→ coop window side pane (D1b2): changes, standards, project form, docs setup"
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/desktop-panes.test.mjs"
@@ -480,6 +481,9 @@ if [ "${COOP_TEST_EXTENDED:-0}" = "1" ]; then
 
   echo "→ coop window: Pi as a real process (dialogs, hang, crash, leftover children)"
   node "$ROOT/tests/desktop-rpc.test.mjs"
+
+  echo "→ coop window: its spinners in headless Chrome (skips when no Chrome or Edge is installed)"
+  node "$ROOT/tests/desktop-spinner-motion.test.mjs"
 fi
 
 # The real home and this checkout are as they were before the run (#135).

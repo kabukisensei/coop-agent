@@ -4,7 +4,7 @@
 // listed); coop-data-doc stays the only writer of coop-data-doc.yml. Build
 // runs `coop-data-doc build` with its output streamed here, and the built
 // Markdown pages open in the pane, with the HTML portal one click away.
-import { el, fill, icon, toast } from "./ui.mjs";
+import { el, fill, icon, refill, toast } from "./ui.mjs";
 import { parseMarkdown, renderBlocks } from "./markdown.mjs";
 
 const MAX_LOG = 400;
@@ -162,7 +162,7 @@ export function mountDocs(box, options, { coop, codeBlock, sendSlash }) {
         el("p", { text: r.ok ? (r.notRunnable ? r.message : "Saved. The docs are ready to build.") : (r.message || "The setup stopped. Nothing was saved unless a message above says so.") }),
         r.ok && !r.notRunnable ? el("button", { type: "button", class: "btn primary", text: "Build the docs now", onclick: runBuild }) : null);
     }
-    fill(setup, el("h3", { text: "Setup" }), ...steps, current, end);
+    refill(setup, el("h3", { text: "Setup" }), ...steps, current, end);
   }
 
   function promptField(prompt) {
@@ -238,7 +238,7 @@ export function mountDocs(box, options, { coop, codeBlock, sendSlash }) {
   function renderBuild(done) {
     build.hidden = !(state.building || state.log.length);
     const pre = el("pre", { class: "output build-log" }, el("code", { text: state.log.join("\n") }));
-    fill(build, el("h3", {}, state.building ? el("span", { class: "spinner" }) : null, el("span", { text: state.building ? " Building the docs" : "Build" })), pre, done || null);
+    refill(build, el("h3", {}, state.building ? el("span", { class: "spinner" }) : null, el("span", { text: state.building ? " Building the docs" : "Build" })), pre, done || null);
     pre.scrollTop = pre.scrollHeight;
   }
 

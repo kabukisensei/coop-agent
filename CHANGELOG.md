@@ -46,6 +46,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   no question. Git now refuses such a commit itself in coop's shell, however the
   command is written, and coop tells you what it was about to commit. Commits you
   approve, commits of documentation, and your own terminal work as before.
+- **The window's spinners move again.** With animations turned off in Windows,
+  the spinners beside "Working" and the running steps stood still, so a step
+  looked hung. They now fade slowly in place, and nothing else moves. With
+  animations on, a step that printed a lot kept starting its spinner over, so
+  it looked stuck; it now keeps turning.
 
 ## [0.48.0] — 2026-12-17
 

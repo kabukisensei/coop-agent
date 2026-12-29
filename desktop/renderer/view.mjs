@@ -1,6 +1,6 @@
 // Draws one timeline item. Called again for an item whenever Pi changes it.
 import { tokyoActive } from "./styles/themes.mjs";
-import { el, icon } from "./ui.mjs";
+import { el, icon, spinner } from "./ui.mjs";
 import { renderMarkdown } from "./markdown.mjs";
 import { parseEditDiff, diffStats } from "./diff.mjs";
 import { toolSummary, activitySummary, formatTokens, codemodeCalls } from "./timeline.mjs";
@@ -109,8 +109,8 @@ function paneButtons(links, prefs) {
   })));
 }
 
-function statusIcon(status) {
-  if (status === "running" || status === "pending") return el("span", { class: "spinner", "aria-label": "Running" });
+function statusIcon(status, key) {
+  if (status === "running" || status === "pending") return spinner(key, { "aria-label": "Running" });
   if (status === "error") return icon("close", "Failed");
   return icon("check", "Done");
 }
@@ -139,7 +139,7 @@ function toolCard(block, tl, prefs) {
   const card = el("div", { class: `tool ${status}`, dataset: { tool: name } });
   const summary = toolSummary(name, args);
   const head = el("button", { type: "button", class: "tool-head", "aria-expanded": open ? "true" : "false" },
-    el("span", { class: "tool-status" }, statusIcon(status)),
+    el("span", { class: "tool-status" }, statusIcon(status, `tool:${key}`)),
     el("span", { class: "tool-name", text: name }),
     el("span", { class: "tool-summary", text: summary }),
     stats ? el("span", { class: "tool-stats" }, el("span", { class: "add", text: `+${stats.added}` }), el("span", { class: "del", text: `-${stats.removed}` })) : null,
@@ -163,8 +163,8 @@ function toolCard(block, tl, prefs) {
     const calls = name === "codemode" ? codemodeCalls(status === "running" ? tool.partialDetails : tool.result && tool.result.details) : [];
     if (calls.length) {
       body.append(el("div", { class: "tool-label", text: `Tool calls in this script (${calls.length})` }),
-        el("ul", { class: "codemode-calls" }, calls.map((call) => el("li", { class: call.status },
-          el("span", { class: "tool-status" }, statusIcon(call.status === "ok" ? "done" : call.status === "running" ? "running" : "error")),
+        el("ul", { class: "codemode-calls" }, calls.map((call, index) => el("li", { class: call.status },
+          el("span", { class: "tool-status" }, statusIcon(call.status === "ok" ? "done" : call.status === "running" ? "running" : "error", `call:${key}:${index}`)),
           el("code", { text: call.name }),
           call.status === "ok" || call.status === "running" ? null : el("span", { class: "chip bad", text: call.status })))));
     }
@@ -213,7 +213,7 @@ function activityView(entries, tl, prefs, { last }) {
   const steps = run.filter((block) => block.type === "tool").length;
   const details = el("details", { class: `activity ${running ? "running" : ""} ${failed ? "failed" : ""}`, open },
     el("summary", { class: "activity-head" },
-      el("span", { class: "activity-status" }, running ? el("span", { class: "spinner" }) : failed ? icon("close", "A step failed") : icon("check", "Done")),
+      el("span", { class: "activity-status" }, running ? spinner(`line:${key}`) : failed ? icon("close", "A step failed") : icon("check", "Done")),
       el("span", { class: "activity-text", text: activitySummary(run, tl.tools, { live: running, waiting: Boolean(running && prefs.asking && prefs.asking()) }) }),
       steps ? el("span", { class: "activity-count", text: `${steps} ${steps === 1 ? "step" : "steps"}` }) : null,
       icon("chevron")),
@@ -250,7 +250,7 @@ function assistantView(items, tl, prefs, reuse = null) {
     if (!prefs.activityFold) { for (const { block, index, item, blocks } of group.entries) node.append(block.type === "thinking" ? thinkingView(block, index, item, blocks, prefs) : toolCard(block, tl, prefs)); return; }
     node.append(activityView(group.entries, tl, prefs, { last: g === groups.length - 1 }));
   });
-  if (last.streaming && !last.blocks.filter(Boolean).length) node.append(el("div", { class: "working", title: "Working" }, el("span", { class: "spinner" })));
+  if (last.streaming && !last.blocks.filter(Boolean).length) node.append(el("div", { class: "working", title: "Working" }, spinner("waiting")));
   if (last.stopReason === "error" || last.errorMessage) {
     node.append(el("div", { class: "notice error" }, icon("warn"), el("span", { text: last.errorMessage || "The model stopped with an error." })));
   } else if (last.stopReason === "aborted") {
@@ -317,7 +317,7 @@ export function renderItem(item, tl, prefs) {
       const state = prefs.outputState(item.id);
       return el("article", { class: `shell ${item.running ? "running" : ""}`, dataset: { id: item.id } },
         el("div", { class: "shell-head" },
-          item.running ? el("span", { class: "spinner" }) : null,
+          item.running ? spinner("shell") : null,
           el("code", { text: `$ ${item.command}` }),
           item.excluded ? el("span", { class: "chip", text: "kept out of the model's context" }) : null,
           item.exitCode !== undefined && item.exitCode !== null && !item.running ? el("span", { class: `chip ${item.exitCode === 0 ? "ok" : "bad"}`, text: `exit ${item.exitCode}` }) : null,
