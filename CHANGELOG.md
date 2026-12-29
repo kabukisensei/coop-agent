@@ -10,6 +10,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   could not read the session when the phone reconnected, the phone kept showing
   an older task until the next todo change. It now tries again the next time
   the phone refreshes.
+- **`coop uninstall` asks before it runs inside a session.** It deletes coop's
+  agent folder, and with it the config that tells coop whether a SQL target is
+  dev, test or production, so an agent that runs it (or `scripts/uninstall.ps1`
+  directly) now needs your yes, and is blocked when nobody is there to answer.
+  In your own terminal nothing changes.
 
 ## [0.48.0] — 2026-12-17
 

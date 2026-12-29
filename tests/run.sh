@@ -471,7 +471,7 @@ if [ "${COOP_TEST_EXTENDED:-0}" = "1" ]; then
   node "$ROOT/tests/fabric-request-headers.test.mjs"
   COOP_TEST_DIST="$TMP" node "$ROOT/tests/fabric-sql-launcher.test.mjs"
 
-  echo "→ change history (CW2): per-write overhead over 200 writes (under 10 ms at p95)"
+  echo "→ change history (CW2): per-write overhead over 600 writes (under 10 ms at p95)"
   COOP_TEST_DIST="$TMP" node "$ROOT/tests/action-history-overhead.test.mjs"
 
   echo "→ coop window: Pi as a real process (dialogs, hang, crash, leftover children)"
