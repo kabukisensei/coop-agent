@@ -745,7 +745,10 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  /* A still spinner reads as a step that hung: it fades slowly in place, without turning. */
+  .spinner { animation: spinner-fade 2s ease-in-out infinite !important; }
 }
+@keyframes spinner-fade { 50% { opacity: 0.3; } }
 
 /* ============================================================
    Retro: Windows 95/98 chrome (pi95 from the coop website)
