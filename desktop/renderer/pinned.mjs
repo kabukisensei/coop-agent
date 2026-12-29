@@ -5,6 +5,7 @@
 import { el, icon } from "./ui.mjs";
 import { splitAttachmentNote } from "./attach-note.mjs";
 
+const MORE = "Your last message. Click it, or press Enter in the conversation, to see all of it";
 // A conversation lower than this (a small window with the checklist open) needs all its lines.
 const ROOM = 140;
 
@@ -15,7 +16,7 @@ const ROOM = 140;
 export function createPinned({ box, latest }) {
   const text = el("div", { class: "pinned-text", tabindex: "-1" }); // -1: Chrome lets Tab reach a box that scrolls
   const files = el("span", { class: "pinned-files" });
-  const message = el("div", { class: "pinned-message", title: "Your last message. Click it, or press Enter in the conversation, to see all of it" }, text, files, icon("chevron"));
+  const message = el("div", { class: "pinned-message" }, text, files, icon("chevron"));
   const band = el("div", { class: "pinned-band" }, el("div", { class: "pinned-column" }, message));
   const root = el("div", { class: "pinned", "aria-hidden": "true" }, band);
   root.hidden = true;
@@ -49,7 +50,10 @@ export function createPinned({ box, latest }) {
       return;
     }
     root.hidden = false;
-    if (!isOpen() && drawn()) root.classList.toggle("more", /\n/.test(text.textContent) || text.scrollWidth > text.clientWidth || files.scrollWidth > files.clientWidth);
+    if (isOpen() || !drawn()) return;
+    const more = /\n/.test(text.textContent) || text.scrollWidth > text.clientWidth || files.scrollWidth > files.clientWidth;
+    root.classList.toggle("more", more);
+    if (more) message.setAttribute("title", MORE); else message.removeAttribute("title");
   }
 
   function toggle() {

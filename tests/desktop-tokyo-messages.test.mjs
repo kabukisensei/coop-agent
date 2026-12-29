@@ -141,12 +141,19 @@ await check("pinned message: a message that fits on its line has nothing to open
   scroll(1000);
   click(root.querySelector(".pinned-message"));
   assert.deepEqual([root.classList.contains("open"), root.classList.contains("more")], [false, false]);
+  const tip = () => root.querySelector(".pinned-message").getAttribute("title");
+  assert.equal(tip(), null, "and does not offer to show more");
   say("Too long for the line", 1100);
   Object.assign(root.querySelector(".pinned-text"), { scrollWidth: 900, clientWidth: 400 });
   scroll(3000);
   assert.equal(root.classList.contains("more"), true);
+  assert.match(String(tip()), /to see all of it$/);
   click(root.querySelector(".pinned-message"));
   assert.equal(root.classList.contains("open"), true);
+  Object.assign(root.querySelector(".pinned-text"), { scrollWidth: 400 });
+  say("Short again", 3100);
+  scroll(5000);
+  assert.equal(tip(), null, "nor after a longer one");
 });
 
 await check("pinned message: a copy for the eye only, outside the conversation", () => {
