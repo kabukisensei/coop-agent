@@ -285,6 +285,28 @@ await check("pinned message: Enter in the conversation does not open it behind t
   assert.equal(root.classList.contains("open"), true);
 });
 
+await check("pinned message: one left open when a search starts is not Escape's to close until the search ends", () => {
+  const { say, scroll, pin, root, finder } = searchable();
+  say("Line one\nLine two", 120);
+  scroll(1000);
+  click(root.querySelector(".pinned-message"));
+  finder.open();
+  assert.equal(pin.collapse(), false, "not drawn: Escape is the search bar's, or stops coop");
+  assert.equal(root.classList.contains("open"), true);
+  finder.hide();
+  assert.equal(pin.collapse(), true);
+  assert.equal(root.classList.contains("open"), false);
+});
+
+await check("Page Up and Page Down go the right way under an open pinned message taller than the conversation", () => {
+  const line = app.match(/box\.scrollBy\(\{ top: \(event\.key === "PageUp".*\);/)[0];
+  const by = (key, clientHeight, height) => { let top; new Function("box", "app", "event", line)({ clientHeight, scrollBy: (options) => { top = options.top; } }, { pin: { height } }, { key }); return top; };
+  assert.equal(by("PageDown", 500, 100), 340);
+  assert.equal(by("PageUp", 500, 0), -425);
+  assert.equal(by("PageDown", 150, 260), 40);
+  assert.equal(by("PageUp", 150, 260), -40);
+});
+
 await check("pinned message: Tab during a search does not scroll for a message that is not drawn", async () => {
   const { box, say, scroll, root, finder } = searchable();
   globalThis.requestAnimationFrame = (callback) => callback();

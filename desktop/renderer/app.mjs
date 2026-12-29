@@ -1769,7 +1769,7 @@ function onGlobalKey(event) {
   if ((event.key === "PageUp" || event.key === "PageDown") && event.target === prompt() && prompt().scrollHeight <= prompt().clientHeight) {
     event.preventDefault();
     const box = $("timeline");
-    box.scrollBy({ top: (event.key === "PageUp" ? -1 : 1) * (box.clientHeight - app.pin.height) * 0.85 });
+    box.scrollBy({ top: (event.key === "PageUp" ? -1 : 1) * Math.max(40, (box.clientHeight - app.pin.height) * 0.85) });
     return;
   }
   if (ctrl && (key === "k" || (event.shiftKey && key === "p"))) { event.preventDefault(); palette(); return; }
