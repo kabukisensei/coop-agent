@@ -677,6 +677,7 @@ print("resume verdict contract OK")
   $fixtures = @(
     @{ Name = 'sync-knowledge-timeout'; Lane = 'extended'; Head = 'knowledge git timeout (PowerShell)' },
     @{ Name = 'cleanup';                Lane = 'gate';     Head = 'cleanup of old sessions, backups and drafts' },
+    @{ Name = 'cleanup-list';           Lane = 'gate';     Head = 'coop cleanup lists each kind it removes, and what is listed is what goes (#619)' },
     @{ Name = 'settings';               Lane = 'gate';     Head = 'coop settings: the Features list, four on and SQL source control off by default, through the one ~/.coop/config writer' },
     @{ Name = 'client-rules';           Lane = 'gate';     Head = 'client instructions (CW1): coop settings set instructions on, and the doctor row from the one loader' },
     @{ Name = 'history';                Lane = 'gate';     Head = 'change history (CW2): coop settings set history on, whole-month cleanup, and the doctor row' },
