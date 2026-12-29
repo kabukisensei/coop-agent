@@ -102,7 +102,11 @@ function render(tabs) {
     return item;
   }));
   $("newTab").disabled = !canAdd;
-  // Tokyo's strip scrolls when the tabs do not fit: keep the selected one in view.
+  showActive();
+}
+
+/** Tokyo's strip scrolls when the tabs do not fit: keep the selected one in view. */
+function showActive() {
   if (tokyoActive() && !drag) $("tabList").querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
@@ -119,6 +123,7 @@ $("tabList").addEventListener("drop", onDrop);
 document.querySelector(".tab-strip").addEventListener("dragover", onDragOver);
 document.querySelector(".tab-strip").addEventListener("drop", onDrop);
 document.addEventListener("dragleave", (event) => { if (drag && !event.relatedTarget) clearDropMarks(); });
-coop.onTheme(applyTheme);
+coop.onTheme((data) => { applyTheme(data); showActive(); });
+window.addEventListener("resize", showActive);
 coop.onTabs(update);
 coop.stripReady().then((data) => { if (data) { applyTheme(data); update(data); } });

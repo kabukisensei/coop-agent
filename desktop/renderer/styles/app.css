@@ -1040,19 +1040,34 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 [data-theme^="tokyo"] .split-resize::after { top: 4px; left: 0; }
 [data-theme^="tokyo"] .split-resize + .change-head { padding-left: 40px; }
 
-/* Native sessionTop reserves 40px for these tabs. */
-[data-theme^="tokyo"] .strip-body { background: var(--bg); }
+/* Native sessionTop reserves 40px for these tabs: 3px of room above them, the
+   tabs, and a 3px edge in the header's surface. The line over that edge stops at
+   the tab in front, so that tab is open to its page. */
+[data-theme^="tokyo"] .strip-body { background: var(--strip); }
 [data-theme^="tokyo"] .tab-strip:has(.tab:only-child) { display: none; }
-[data-theme^="tokyo"] .tab-strip { height: 40px; padding: 0 8px; border: 0; gap: 0; }
-[data-theme^="tokyo"] .tab-list { gap: 0; overflow-x: auto; scrollbar-width: none; }
-[data-theme^="tokyo"] .tab {
-  height: 40px; min-width: 114px; width: auto; flex: 0 1 auto; max-width: 240px;
-  border: 0; border-radius: 0; padding: 0 0 0 12px; gap: 8px; font-size: 12.5px; color: var(--text-faint);
+[data-theme^="tokyo"] .tab-strip {
+  height: 40px; padding: 0 8px; border: 0; gap: 2px;
+  background: linear-gradient(to top, var(--bg) 3px, var(--border-strong) 3px 4px, transparent 4px);
 }
-[data-theme^="tokyo"] .tab.asking:not(.active, :hover, :focus-within) { color: var(--text-faint); }
-[data-theme^="tokyo"] .tab.active { margin: 0; background: none; color: var(--text); font-weight: 600; }
-[data-theme^="tokyo"] .tab:is(:hover, :focus-within) { background: none; color: var(--text-strong); }
-[data-theme^="tokyo"] .tab.dragging { opacity: 1; color: var(--accent); }
+[data-theme^="tokyo"] .tab-list { height: 40px; padding-top: 3px; gap: 2px; overflow-x: auto; scrollbar-width: none; scroll-padding-inline: 28px; }
+[data-theme^="tokyo"] .tab-strip :is(.tab, .tab-new) {
+  height: 32px; min-height: 0; margin: 2px 0 0; background: var(--strip-tab); color: var(--text-muted);
+  border: 1px solid var(--border-strong); border-radius: var(--radius) var(--radius) 0 0;
+}
+[data-theme^="tokyo"] .tab-strip .tab { min-width: 114px; width: auto; flex: 0 1 auto; max-width: 240px; padding: 0 0 0 12px; gap: 8px; font-size: 12.5px; }
+[data-theme^="tokyo"] .tab:not(.drop-before)::before { content: ""; position: absolute; inset: -6px -1px auto; height: 40px; } /* the whole height of the strip selects the tab */
+[data-theme^="tokyo"] .tab.asking:not(.active, :hover, :focus-within) { color: var(--text-muted); }
+[data-theme^="tokyo"] :is(.tab:not(.active), .tab-new:enabled):is(:hover, :focus-within) { background: var(--surface-2); color: var(--text-strong); border-color: var(--border-strong); }
+[data-theme^="tokyo"] .tab-strip .tab.active {
+  height: 34px; margin: 0; border-top: 2px solid var(--accent); border-bottom: 0;
+  background: linear-gradient(var(--strip-active), var(--bg)); color: var(--text-strong); font-weight: 600;
+}
+[data-theme^="tokyo"] .tab.active:focus-visible { outline-offset: -4px; }
+[data-theme^="tokyo"] .tab-strip .tab.dragging { opacity: 1; color: var(--accent); }
+/* Over the borders of both tabs, and inside the list, which cuts what sticks out at its ends. */
+[data-theme^="tokyo"] .tab.drop-before::before, [data-theme^="tokyo"] .tab.drop-after::after { top: 0; width: 4px; background: var(--accent-strong); }
+[data-theme^="tokyo"] .tab.drop-before::before { left: -1px; }
+[data-theme^="tokyo"] .tab.drop-after::after { right: -1px; }
 /* Each session's own mark: a colour and a shape (lib/tabs.mjs chooseMark). */
 [data-theme^="tokyo"] .tab-id { display: block; flex: none; width: 10px; height: 10px; forced-color-adjust: none; }
 [data-theme^="tokyo"] .tab-id[data-colour="blue"] { background: var(--tab-blue); }
@@ -1066,9 +1081,11 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 [data-theme^="tokyo"] .tab-id[data-shape="diamond"] { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 [data-theme^="tokyo"] .tab-id[data-shape="up"] { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 [data-theme^="tokyo"] .tab-id[data-shape="down"] { clip-path: polygon(0 0, 100% 0, 50% 100%); }
-[data-theme^="tokyo"] .tab-mark.working { width: 5px; height: 5px; animation: none; background: var(--brand-olive); }
+[data-theme^="tokyo"] .tab-mark.working { width: 5px; height: 5px; animation: none; background: var(--brand-olive); forced-color-adjust: none; }
 [data-theme^="tokyo"] .tab-mark.asking { min-width: 8px; padding: 0; background: none; color: var(--warning); font-size: 12px; }
-[data-theme^="tokyo"] :is(.tab-close, .tab-new) { width: 40px; height: 40px; margin: 0; color: var(--text-faint); }
+[data-theme^="tokyo"] :is(.tab-close, .tab-mark) { position: relative; }
+[data-theme^="tokyo"] .tab-close { width: 28px; height: 100%; margin-left: -6px; border-radius: var(--radius); color: var(--text-muted); }
+[data-theme^="tokyo"] .tab-strip .tab-new { width: 40px; margin-bottom: 3px; }
 [data-theme^="tokyo"] .tab:not(.active, :hover, :focus-within) .tab-close { opacity: 0; pointer-events: none; }
 [data-theme^="tokyo"] :is(.tab-close, .tab-new):focus-visible { outline-offset: -2px; }
 [data-theme^="tokyo"] .tab-close:is(:hover, :focus-visible) { background: none; color: var(--danger); }

@@ -375,6 +375,19 @@ await check("pinned message: switching to Tokyo places it where the reader was, 
 
 // --- Messages at the right ----------------------------------------------------
 
+/** A Tokyo theme's colours by token name, and WCAG contrast between two. */
+function tokens(theme) {
+  const themes = read("styles", "themes.css");
+  const at = themes.indexOf(`[data-theme="${theme}"]`);
+  const body = themes.slice(at, themes.indexOf("}", at));
+  return (name) => { const found = body.match(new RegExp(`--${name}: (#[0-9a-f]{6});`)); assert.ok(found, `${theme} defines --${name}`); return found[1]; };
+}
+function contrast(a, b) {
+  const light = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const [high, low] = [light(a), light(b)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
+}
+
 /** The declarations of every rule for exactly this selector. */
 const rule = (selector) => css.split("\n").filter((line) => line.startsWith(`${selector} {`)).join("\n");
 
@@ -399,6 +412,39 @@ await check("your messages: every new rule is Tokyo's, with no colour of its own
     for (const one of line.split("{")[0].split(/,(?![^(]*\))/).filter((part) => /\.pinned/.test(part))) assert.match(one, /\[data-theme\^="tokyo"\]/, line);
     assert.doesNotMatch(line, /#[0-9a-f]{3,8}\b|rgba?\(/, line);
   }
+});
+
+// --- The tab strip ------------------------------------------------------------
+
+await check("tabs: the one in front has the accent bar and no bottom border, the others a thin border all round", () => {
+  const T = '[data-theme^="tokyo"]';
+  const block = (selector) => { const at = css.indexOf(`\n${selector} {`); assert.ok(at >= 0, selector); return css.slice(at, css.indexOf("}", at)); };
+  const front = block(`${T} .tab-strip .tab.active`);
+  assert.match(front, /border-top: 2px solid var\(--accent\); border-bottom: 0;/);
+  assert.match(front, /background: linear-gradient\(var\(--strip-active\), var\(--bg\)\);/, "down to the header's own surface");
+  const rest = block(`${T} .tab-strip :is(.tab, .tab-new)`);
+  assert.match(rest, /border: 1px solid var\(--border-strong\);/);
+  assert.match(rest, /background: var\(--strip-tab\);/);
+  assert.match(css, /\n\[data-theme\^="tokyo"\] :is\(\.tab:not\(\.active\), \.tab-new:enabled\):is\(:hover, :focus-within\) \{/, "pointer or keyboard on the tab in front leaves its highlight");
+});
+
+await check("tabs: text, marks, borders and the highlight read on every surface of the strip", () => {
+  for (const theme of ["tokyo-dark", "tokyo-light"]) {
+    const token = tokens(theme);
+    const reads = (ink, surface, need) => { const ratio = contrast(token(ink), token(surface)); assert.ok(ratio >= need, `${theme}: --${ink} on --${surface} ${ratio.toFixed(2)}, needs ${need}`); };
+    reads("text-muted", "strip-tab", 4.5);
+    for (const surface of ["strip-active", "bg", "surface-2"]) reads("text-strong", surface, 4.5);
+    for (const surface of ["strip-tab", "strip-active", "surface-2", "bg"]) for (const ink of ["warning", "brand-olive", "danger", "accent-strong", "tab-blue", "tab-cyan", "tab-green", "tab-purple", "tab-orange", "tab-red", "tab-yellow"]) reads(ink, surface, 3);
+    for (const surface of ["strip", "strip-active"]) reads("accent", surface, 3);
+    for (const surface of ["strip", "strip-tab"]) reads("border-strong", surface, 3);
+  }
+});
+
+await check("tabs: the strip's page keeps the tab in front in view when it is drawn, resized or enters Tokyo", () => {
+  const strip = read("tabs.mjs");
+  assert.match(strip, /\$\("newTab"\)\.disabled = !canAdd;\n  showActive\(\);/);
+  assert.match(strip, /coop\.onTheme\(\(data\) => \{ applyTheme\(data\); showActive\(\); \}\);/);
+  assert.match(strip, /addEventListener\("resize", showActive\);/);
 });
 
 await check("completions: the list over the prompt covers the pinned message in a low window", () => {
