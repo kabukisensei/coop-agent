@@ -19,7 +19,7 @@ after(async () => { if (browser) await browser.close(); });
 const NONE = "rgba(0, 0, 0, 0)";
 const TOKYO = ["tokyo-dark", "tokyo-light"];
 
-/** The strip's own page with `count` tabs, the one at `active` in front; `more` adds to the tab at its index. */
+/** The strip's own page with `count` tabs, the one at `active` in front; `more` adds to the row at its index. */
 async function strip(theme, count, active, { more = [], canAdd = true } = {}) {
   const page = await browser.open({ theme });
   await page.run(() => { location.assign("/tabs.html"); });
@@ -31,11 +31,11 @@ async function strip(theme, count, active, { more = [], canAdd = true } = {}) {
       await new Promise((done) => setTimeout(done, 20));
     }
   }
-  const tabs = Array.from({ length: count }, (_, i) => ({ tabId: i + 1, label: `A session with a long name ${i + 1}`, ...more[i] }));
+  const tabs = Array.from({ length: count }, (_, i) => ({ tabId: i + 1, label: `A session with a long name ${i + 1}` }));
   await page.run((theme, tabs, canAdd) => {
     window.__send("onTheme", { theme, systemDark: true });
     window.__send("onTabs", { tabs, canAdd });
-  }, theme, stripRows(tabs, tabs[active]), canAdd);
+  }, theme, stripRows(tabs, tabs[active]).map((row, i) => ({ ...row, ...more[i] })), canAdd);
   return page;
 }
 
