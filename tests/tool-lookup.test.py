@@ -251,4 +251,50 @@ for module_name in ("compare_tool", "live_docs"):
         checks += windows_lookup(load(module_name), Path(tmp).resolve())
 
 
+def windows_which(cmd, mode=os.F_OK | os.X_OK, path=None):
+    """What shutil.which does on Windows (simulated, so every platform runs it):
+    the current folder goes ahead of PATH, a `path` argument or not, and each
+    folder is tried with the PATHEXT endings."""
+    entries = (os.environ.get("PATH", "") if path is None else path).split(os.pathsep)
+    for folder in [os.curdir, *[e for e in entries if e]]:
+        for extension in os.environ["PATHEXT"].split(";"):
+            candidate = os.path.join(folder, cmd + extension.lower())
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+# #695: the .exe of the same name in the current folder and on PATH. Windows' own lookup
+# takes the one in the current folder; coop takes the one on PATH, and none when there is no other.
+for module_name in ("compare_tool", "live_docs"):
+    mod = load(module_name)
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        work, scripts, home = base / "work", base / "Scripts", base / "home"
+        for folder in (work, scripts, home):
+            folder.mkdir()
+        planted, installed = work / (mod.TOOL + ".exe"), scripts / (mod.TOOL + ".exe")
+        planted.touch()
+        installed.touch()
+        windows = SimpleNamespace(name="nt", environ=os.environ, path=os.path, pathsep=os.pathsep)
+        env = {mod.TOOL_ENV: "", "PIPX_BIN_DIR": "", "PATHEXT": ".COM;.EXE;.BAT;.CMD", "PATH": str(scripts)}
+        before = Path.cwd()
+        try:
+            os.chdir(work)
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(mod, "os", windows),
+                mock.patch.object(Path, "home", return_value=home),
+                mock.patch.object(mod.shutil, "which", windows_which),
+            ):
+                assert Path(mod.shutil.which(mod.TOOL)).resolve() == planted, "the simulated lookup takes the current folder first"
+                assert Path(mod.shutil.which(mod.TOOL, path=str(scripts))).resolve() == planted, "with a PATH of its own too"
+                assert mod.find_tool() == str(installed), (module_name, "the tool on PATH wins", mod.find_tool())
+                installed.unlink()
+                assert mod.find_tool() == "", (module_name, "the copy in the current folder is never the tool")
+                checks += 4
+        finally:
+            os.chdir(before)
+
+
 print(f"✓ tool lookup: {checks} checks")

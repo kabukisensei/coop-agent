@@ -1857,6 +1857,202 @@ await check("streaming turn: every patched frame serializes exactly as a fresh r
   assert.match(app, /turn\.some\(\(item\) => item\.streaming\) \? patchTurn\(old, turn, app\.tl, app\.prefs\)\n\s*: renderTurn\(turn, app\.tl, app\.prefs\)/, "flush patches only a streaming turn over its old node");
 });
 
+// --- A Git read that failed or overflowed is never "clean" (#714) -------------
+// One chain, as the window runs it: the real reader (listChanges, with a fake
+// execFile), the real coop:changes handler out of main.mjs, a structured clone
+// for the IPC, and the real pane on the live DOM.
+const OVERFLOW = Object.assign(new RangeError("stdout maxBuffer length exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
+const EXIT_128 = Object.assign(new Error("Command failed: git"), { code: 128 });
+const NOT_A_REPO = "fatal: not a git repository (or any of the parent directories): .git\n";
+const CLEAN = { repo: true, files: [], truncated: false };
+const SAYS_CLEAN = /no changes|nothing to compare|not in a git repository/i;
+
+/** A fake execFile: each read answers stdout text, or { error, stdout, stderr }. */
+function fakeGit(reads = {}, calls = []) {
+  return (_file, args, options, done) => {
+    calls.push({ args, options });
+    const read = args.includes("--show-toplevel") ? "top" : args.includes("--verify") ? "head" : args.includes("--name-status") ? "names" : args.includes("--numstat") ? "counts" : args.includes("--others") ? "others" : "diff";
+    const answer = read in reads ? reads[read] : { top: "/w\n", head: "abc123\n" }[read] || "";
+    const { error = null, stdout = "", stderr = "" } = typeof answer === "string" ? { stdout: answer } : answer;
+    setImmediate(() => done(error, stdout, stderr));
+  };
+}
+const readWith = (reads, calls) => listChanges("/w", { execFileImpl: fakeGit(reads, calls) });
+
+/** main.mjs's own coop:changes handler, over `repos` ([{ id, label, rel, reads }]). */
+function changesHandler(repos) {
+  const main = readFileSync(join(ROOT, "desktop", "main.mjs"), "utf8");
+  const from = main.indexOf('handle("coop:changes"');
+  const to = main.indexOf('handle("coop:change-diff"');
+  assert.ok(from > 0 && to > from, "the coop:changes handler is found in main.mjs");
+  const listed = repos.map((r) => ({ ...r, dir: r.id || "/w" }));
+  const list = (dir) => listChanges(dir, { execFileImpl: fakeGit(listed.find((r) => r.dir === dir).reads) });
+  const pickDefault = (all) => pickDefaultChangeRepo(all, { execFileImpl: (file, args, options, done) => fakeGit(listed.find((r) => r.dir === options.cwd).reads)(file, args, options, done) });
+  let handler;
+  new Function("handle", "changeRepos", "pickDefaultChangeRepo", "listChanges", "draftsDirFor", "toolEnv", "listDrafts", main.slice(from, to))(
+    (_name, fn) => { handler = fn; }, () => listed, pickDefault, list, () => "", () => ({}), () => []);
+  const state = { spec: { cwd: "/w" }, changeRepo: null, changes: [] };
+  return async (want) => structuredClone(await handler(state, want));
+}
+
+/** The mounted pane over that handler; `path` is a tool card's "View in Changes". */
+async function paneOver(reads, { path = "", repos = [{ id: "", label: "w", rel: "", reads }] } = {}) {
+  const dom = liveDom.installLiveDom();
+  const box = new liveDom.FakeElement("div");
+  dom.body.append(box);
+  const coop = { changes: changesHandler(repos), changeDiff: async () => ({ success: true, data: { diff: "@@ -1 +1 @@\n-a\n+b" } }) };
+  mountChanges(box, path ? { path } : {}, { coop, cwd: () => "/w", setPrompt: () => {}, getPrompt: () => "", commentsOn: () => false });
+  await dom.settle();
+  return {
+    summary: box.querySelector(".pane-summary").textContent,
+    rows: box.querySelectorAll(".change-file").map((row) => row.textContent),
+    row: (n = 0) => box.querySelectorAll(".change-file")[n],
+    toasts: dom.toasts.querySelectorAll(".toast-text").map((t) => t.textContent),
+  };
+}
+
+await check("incomplete reads (#714) (a): the clean control is exactly the clean result, and says so", async () => {
+  assert.deepEqual(await readWith({}), CLEAN);
+  const pane = await paneOver({}, { path: "/w/a.sql" });
+  assert.equal(pane.summary, "No changes since the last commit.");
+  assert.deepEqual(pane.toasts, ["a.sql has no changes since the last commit."]);
+});
+
+await check("incomplete reads (#714) (b): name-status exit 128 is not a clean folder", async () => {
+  const reads = { names: { error: EXIT_128, stderr: "fatal: bad object HEAD\n" } };
+  assert.deepEqual(await readWith(reads), { ...CLEAN, incomplete: ["tracked"] });
+  const pane = await paneOver(reads, { path: "/w/a.sql" });
+  assert.equal(pane.summary, "Could not tell whether anything changed since the last commit: Git did not finish reading the changed files.");
+  assert.deepEqual(pane.toasts, ["Could not tell whether a.sql changed since the last commit: Git did not finish reading the changed files."]);
+});
+
+await check("incomplete reads (#714) (c): an untracked list that overflows is not a clean folder", async () => {
+  const reads = { others: { error: OVERFLOW } };
+  assert.deepEqual(await readWith(reads), { repo: true, files: [], truncated: true, incomplete: ["untracked"] });
+  const pane = await paneOver(reads, { path: "/w/a.sql" });
+  assert.equal(pane.summary, "Could not tell whether anything changed since the last commit: Git did not finish reading the new files.");
+  assert.deepEqual(pane.toasts, ["Could not tell whether a.sql changed since the last commit: Git did not finish reading the new files."]);
+});
+
+await check("incomplete reads (#714) (d): counts that could not be read are unknown, and drawn unlike zero", async () => {
+  const names = "M\0test.sql\0";
+  const reads = { names, counts: { error: EXIT_128 } };
+  assert.deepEqual(await readWith(reads), { repo: true, files: [{ status: "modified", path: "test.sql", added: null, removed: null, binary: null }], truncated: false, incomplete: ["counts"] });
+  const unknown = await paneOver(reads);
+  assert.equal(unknown.summary, "1 file changed since the last commit. Incomplete: Git did not finish reading the line counts.");
+  assert.match(unknown.rows[0], /lines unknown/);
+  assert.doesNotMatch(unknown.rows[0], /[+-](\d|null|undefined|NaN)/);
+  assert.equal(unknown.row().querySelector(".tool-stats"), null);
+  // Real zeros (a mode change, a rename) still read +0 -0.
+  const zero = await paneOver({ names, counts: "0\t0\ttest.sql\0" });
+  assert.match(zero.rows[0], /\+0-0/);
+  assert.equal(zero.summary, "1 file changed since the last commit");
+  // Only the line counts failed and nothing is listed: still no clean claim.
+  const none = await paneOver({ counts: { error: EXIT_128 } }, { path: "/w/a.sql" });
+  assert.doesNotMatch([none.summary, ...none.toasts].join("\n"), SAYS_CLEAN);
+  // A row numstat answered without is unknown too, never 0.
+  assert.deepEqual((await readWith({ names })).files.map((f) => [f.added, f.removed]), [[null, null]]);
+});
+
+await check("incomplete reads (#714): the rows that were read stay, a record cut short does not become a file", async () => {
+  const reads = {
+    names: { error: OVERFLOW, stdout: "M\0a.sql\0M\0b.sql\0M\0very/lo" },
+    counts: { error: OVERFLOW, stdout: "3\t1\ta.sql\0" + "9\t9\tb.sq" },
+    others: { error: OVERFLOW, stdout: "n.sql\0half-a-na" },
+  };
+  const result = await readWith(reads);
+  assert.deepEqual(result, {
+    repo: true,
+    files: [
+      { status: "modified", path: "a.sql", added: 3, removed: 1, binary: false },
+      { status: "modified", path: "b.sql", added: null, removed: null, binary: null },
+      { status: "new", path: "n.sql", added: 0, removed: 0, binary: false },
+    ],
+    truncated: true,
+    incomplete: ["tracked", "counts", "untracked"],
+  });
+  const pane = await paneOver(reads, { path: "/w/c.sql" });
+  assert.equal(pane.summary, "3 files changed since the last commit (list cut short). Incomplete: Git did not finish reading the changed files, the line counts and the new files.");
+  assert.equal(pane.rows.length, 3);
+  assert.match(pane.rows[0], /\+3-1/);
+  assert.match(pane.rows[1], /lines unknown/);
+  assert.deepEqual(pane.toasts, ["Could not tell whether c.sql changed since the last commit: Git did not finish reading the changed files, the line counts and the new files."]);
+  // A rename whose new name was cut off.
+  assert.deepEqual((await readWith({ names: { error: OVERFLOW, stdout: "R100\0old.sql\0new.s" } })).files, []);
+});
+
+await check("incomplete reads (#714): a full list keeps its result; a list cut at the limit cannot clear a path", async () => {
+  const reads = { names: "M\0a.sql\0", counts: "2\t1\ta.sql\0", others: "n.sql\0" };
+  assert.deepEqual(await readWith(reads), { repo: true, files: [{ status: "modified", path: "a.sql", added: 2, removed: 1, binary: false }, { status: "new", path: "n.sql", added: 0, removed: 0, binary: false }], truncated: false });
+  const pane = await paneOver(reads, { path: "/w/b.sql" });
+  assert.equal(pane.summary, "2 files changed since the last commit");
+  assert.deepEqual(pane.toasts, ["b.sql has no changes since the last commit."]);
+  const many = { others: Array.from({ length: 501 }, (_, i) => `f${String(i).padStart(4, "0")}.sql\0`).join("") };
+  assert.equal((await readWith(many)).truncated, true);
+  const cut = await paneOver(many, { path: "/w/f0500.sql" });
+  assert.equal(cut.summary, "500 files changed since the last commit (list cut short)");
+  assert.deepEqual(cut.toasts, ["Could not tell whether f0500.sql changed since the last commit: the list was cut short."]);
+});
+
+await check("incomplete reads (#714): only Git saying so makes a folder 'not a repository'; any other probe error is one", async () => {
+  const not = { top: { error: EXIT_128, stderr: NOT_A_REPO } };
+  assert.deepEqual(await readWith(not), { repo: false, files: [], truncated: false });
+  assert.match((await paneOver(not)).summary, /^This folder is not in a git repository/);
+  const probes = {
+    "fatal: detected dubious ownership in repository at '/w'": { error: EXIT_128, stderr: "fatal: detected dubious ownership in repository at '/w'\nTo add an exception for this directory, call:\n" },
+    "fatal: not a git repository: /gone/worktrees/w": { error: EXIT_128, stderr: "fatal: not a git repository: /gone/worktrees/w\n" },
+    "": { error: Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" }) },
+  };
+  for (const [message, top] of Object.entries(probes)) {
+    assert.deepEqual(await readWith({ top }), { repo: null, files: [], truncated: false, incomplete: ["repository"], error: message });
+    const pane = await paneOver({ top }, { path: "/w/a.sql" });
+    assert.equal(pane.summary, `Could not check this folder for changes: Git could not read the repository${message ? ` (${message})` : ""}.`);
+    assert.doesNotMatch([pane.summary, ...pane.toasts].join("\n"), /no changes|nothing to compare|not in a git repository/i);
+  }
+  // Git's words are matched, so the probe asks for them in English.
+  const calls = [];
+  await readWith({}, calls);
+  assert.equal(calls.find((c) => c.args.includes("--show-toplevel")).options.env.LC_ALL, "C");
+});
+
+await check("incomplete reads (#714): a failed HEAD probe is not 'no commit yet' (which would list every file as added)", async () => {
+  const against = async (head) => {
+    const calls = [];
+    await readWith({ head }, calls);
+    return calls.find((c) => c.args.includes("--name-status")).args.at(-3);
+  };
+  assert.equal(await against("abc123\n"), "HEAD");
+  assert.equal(await against({ error: Object.assign(new Error("exit 1"), { code: 1 }) }), "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "git's own answer for a repository with no commit");
+  assert.equal(await against({ error: Object.assign(new Error("timed out"), { code: null, killed: true }) }), "HEAD");
+});
+
+await check("incomplete reads (#714): the default repository prefers changes, then one that could not be read, then the first", async () => {
+  const repo = (id, reads) => ({ id, label: id, rel: id, reads });
+  const failed = { names: { error: EXIT_128 } };
+  const pane = await paneOver(null, { repos: [repo("alpha", {}), repo("beta", failed)] });
+  assert.match(pane.summary, /^Could not tell whether anything changed/, "alpha's clean result does not hide beta");
+  const changed = await paneOver(null, { repos: [repo("alpha", failed), repo("beta", { names: "M\0b.sql\0", counts: "1\t1\tb.sql\0" })] });
+  assert.equal(changed.summary, "1 file changed since the last commit");
+  assert.equal((await paneOver(null, { repos: [repo("alpha", {}), repo("beta", {})] })).summary, "No changes since the last commit.");
+});
+
+await check("incomplete reads (#714): real git, an untracked list past the read bound", async () => {
+  const repo = join(temp, "overflow");
+  mkdirSync(repo);
+  git(repo, "init", "-q");
+  writeFileSync(join(repo, "base.txt"), "x\n");
+  git(repo, "add", "base.txt");
+  git(repo, "commit", "-q", "-m", "base");
+  assert.deepEqual(await listChanges(repo), CLEAN);
+  for (let i = 0; i < 200; i++) writeFileSync(join(repo, `untracked-file-${String(i).padStart(3, "0")}.sql`), "");
+  const bound = 2048;
+  const result = await listChanges(repo, { maxBuffer: bound });
+  assert.deepEqual([result.truncated, result.incomplete], [true, ["untracked"]]);
+  assert.ok(result.files.length > 0 && result.files.length < 200, "what was read is kept");
+  assert.ok(result.files.every((f) => existsSync(join(repo, f.path))), "every listed file is a real one");
+  assert.equal((await listChanges(repo)).incomplete, undefined);
+});
+
 rmSync(temp, { recursive: true, force: true });
 console.log(`\n${passed} desktop pane tests passed, ${failed} failed${skipped.length ? `, ${skipped.length} skipped` : ""}.`);
 if (failed) process.exit(1);
