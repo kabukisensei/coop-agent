@@ -1826,7 +1826,8 @@ function wire() {
   document.addEventListener("keydown", onGlobalKey);
   app.finder = createFinder({
     root: $("timeline"), bar: $("findBar"), input: $("findInput"), count: $("findCount"),
-    prev: $("findPrev"), next: $("findNext"), close: $("findClose"), onClose: () => prompt().focus(),
+    prev: $("findPrev"), next: $("findNext"), close: $("findClose"),
+    onClose: () => { app.pin.place(); prompt().focus(); }, // it could not be measured under the search bar
   });
   // Typing while the conversation has focus goes to the prompt.
   $("timeline").addEventListener("keydown", (event) => {

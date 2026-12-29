@@ -22,6 +22,8 @@ export function createPinned({ box, latest }) {
   let item = null;
 
   const isOpen = () => root.classList.contains("open");
+  /** Drawn now. While the search bar is open it is not (app.css), and all its sizes read 0. */
+  const drawn = () => !root.hidden && band.offsetHeight > 0;
 
   function fill(next) {
     item = next;
@@ -47,18 +49,18 @@ export function createPinned({ box, latest }) {
       return;
     }
     root.hidden = false;
-    if (!isOpen()) root.classList.toggle("more", /\n/.test(text.textContent) || text.scrollWidth > text.clientWidth || files.scrollWidth > files.clientWidth);
+    if (!isOpen() && drawn()) root.classList.toggle("more", /\n/.test(text.textContent) || text.scrollWidth > text.clientWidth || files.scrollWidth > files.clientWidth);
   }
 
   function toggle() {
-    if (root.hidden || !(isOpen() || root.classList.contains("more"))) return;
+    if (!drawn() || !(isOpen() || root.classList.contains("more"))) return;
     root.classList.toggle("open");
     text.scrollTop = 0;
   }
 
   /** Back to one line. False when there was nothing to close, so Escape keeps its other uses. */
   function collapse() {
-    if (!isOpen() || !band.offsetHeight) return false;
+    if (!isOpen() || !drawn()) return false;
     toggle();
     return true;
   }
@@ -74,7 +76,7 @@ export function createPinned({ box, latest }) {
   box.addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target === box) toggle(); });
   // Tab can land on a control the pinned message covers: bring it out below.
   box.addEventListener("focusin", (event) => requestAnimationFrame(() => {
-    if (root.hidden || event.target === box || !event.target.matches(":focus-visible")) return;
+    if (!drawn() || event.target === box || !event.target.matches(":focus-visible")) return;
     const over = band.getBoundingClientRect();
     const at = event.target.getBoundingClientRect();
     if (at.top < over.bottom && at.bottom > over.top) box.scrollBy({ top: at.top - over.bottom - 6 });

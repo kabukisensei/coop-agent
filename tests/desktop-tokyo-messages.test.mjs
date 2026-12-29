@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { installLiveDom } from "./fixtures/fake-dom.mjs";
 import { attachmentNote } from "../desktop/renderer/attach-note.mjs";
+import { createFinder } from "../desktop/renderer/find.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...parts) => readFileSync(join(ROOT, "desktop", "renderer", ...parts), "utf8");
@@ -203,6 +204,104 @@ await check("pinned message: a conversation only a few lines high keeps them all
   box.clientHeight = 500;
   resized();
   assert.equal(text(), "Hello");
+});
+
+// The search bar takes the pinned message's place (display: none), and a box
+// that is not laid out measures 0 everywhere.
+/** A conversation with the window's own search bar, wired as app.mjs wires it. */
+function searchable() {
+  const it = conversation();
+  const { root, pin, scroll } = it;
+  const finding = () => document.body.classList.contains("finding");
+  const sized = (node, sizes) => { for (const [name, size] of Object.entries(sizes)) Object.defineProperty(node, name, { configurable: true, get: () => (finding() ? 0 : size) }); };
+  sized(root.querySelector(".pinned-band"), { offsetHeight: 47 });
+  sized(root.querySelector(".pinned-text"), { scrollWidth: 900, clientWidth: 400 });
+  const at = Object.fromEntries(["timeline", "findBar", "findInput", "findCount", "findPrev", "findNext", "findClose", "prompt"].map((id) => [id, document.createElement("div")]));
+  at.findBar.hidden = true;
+  at.findInput.select = () => {};
+  // One match, 700px down: jumping to it scrolls the conversation.
+  const match = { nodeValue: "the zebra", parentElement: { closest: () => null, scrollIntoView: () => scroll(700) } };
+  document.createTreeWalker = () => { const nodes = [match]; return { nextNode: () => nodes.shift() || null }; };
+  document.createRange = () => ({ setStart(node) { this.startContainer = node; }, setEnd() {} });
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+  const window = { pin };
+  new Function("app", "createFinder", "$", "prompt", app.match(/\n  app\.finder = createFinder\(\{[\s\S]*?\n  \}\);/)[0])(window, createFinder, (id) => at[id], () => at.prompt);
+  return { ...it, at, finder: window.finder };
+}
+
+await check("pinned message: a cut one still opens after a search that jumped to a match", () => {
+  const { box, say, scroll, root, at, finder } = searchable();
+  const bubble = root.querySelector(".pinned-message");
+  const marks = () => ["more", "open"].map((name) => root.classList.contains(name));
+  say("One long line that is cut", 120);
+  scroll(1000);
+  assert.deepEqual(marks(), [true, false]);
+  finder.open();
+  at.findInput.value = "zebra";
+  fire(at.findInput, "input");
+  assert.equal(box.scrollTop, 700, "jumped to the match");
+  fire(at.findInput, "keydown", { key: "Escape" });
+  assert.equal(document.body.classList.contains("finding"), false);
+  assert.equal(at.prompt.focused, true, "the keyboard goes back to the prompt");
+  assert.deepEqual(marks(), [true, false], "still marked as cut");
+  click(bubble);
+  assert.deepEqual(marks(), [true, true], "a click opens it");
+  click(bubble);
+  fire(box, "keydown", { key: "Enter" });
+  assert.deepEqual(marks(), [true, true], "and so does Enter");
+});
+
+await check("pinned message: redraws during a search leave its mark alone", () => {
+  const { say, scroll, pin, root, finder } = searchable();
+  say("One long line that is cut", 120);
+  scroll(1000);
+  finder.open();
+  pin.place();
+  assert.equal(root.classList.contains("more"), true);
+  finder.hide();
+});
+
+await check("pinned message: one first pinned during a search is measured when the search closes", () => {
+  const { say, scroll, root, finder } = searchable();
+  say("One long line that is cut", 120);
+  finder.open();
+  scroll(1000);
+  assert.equal(root.classList.contains("more"), false, "nothing to measure yet");
+  finder.hide();
+  assert.equal(root.classList.contains("more"), true);
+  click(root.querySelector(".pinned-message"));
+  assert.equal(root.classList.contains("open"), true);
+});
+
+await check("pinned message: Enter in the conversation does not open it behind the search bar", () => {
+  const { box, say, scroll, root, finder } = searchable();
+  say("Line one\nLine two", 120);
+  scroll(1000);
+  finder.open();
+  fire(box, "keydown", { key: "Enter" });
+  assert.equal(root.classList.contains("open"), false);
+  finder.hide();
+  fire(box, "keydown", { key: "Enter" });
+  assert.equal(root.classList.contains("open"), true);
+});
+
+await check("pinned message: Tab during a search does not scroll for a message that is not drawn", async () => {
+  const { box, say, scroll, root, finder } = searchable();
+  globalThis.requestAnimationFrame = (callback) => callback();
+  say("Line one\nLine two", 120);
+  scroll(1000);
+  const band = root.querySelector(".pinned-band");
+  band.getBoundingClientRect = () => (document.body.classList.contains("finding") ? { top: 0, bottom: 0 } : { top: 100, bottom: 147 });
+  const control = document.createElement("button");
+  control.matches = () => true;
+  control.getBoundingClientRect = () => ({ top: -5, bottom: 130 });
+  box.append(control);
+  finder.open();
+  fire(control, "focusin");
+  assert.deepEqual(box.scrolled, []);
+  finder.hide();
+  fire(control, "focusin");
+  assert.deepEqual(box.scrolled, [-158], "drawn again: the control is brought out below it");
 });
 
 await check("pinned message: leaving Tokyo takes it out of the page", () => {
