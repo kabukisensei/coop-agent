@@ -2580,6 +2580,7 @@ async function documentDataFlow(pi: ExtensionAPI, ctx: any): Promise<void> {
   }
   pi.sendUserMessage(
     "Give me a plain-language tour of my data estate from the lineage docs: the main data sources, the key tables and semantic models, and how they flow downstream. Flag anything that looks undocumented or risky. Use the data_doc tool.",
+    { deliverAs: "followUp" },
   );
 }
 
@@ -2871,13 +2872,14 @@ export function buildStartMenu(): MenuItem[] {
   return [
     ...TASK_GUIDES.map((guide) => ({
       label: guide.label,
-      run: async (pi: ExtensionAPI) => { pi.sendUserMessage(taskGuidePrompt(guide.name)); },
+      run: async (pi: ExtensionAPI) => { pi.sendUserMessage(taskGuidePrompt(guide.name), { deliverAs: "followUp" }); },
     })),
     {
       label: "🔎  Check SQL, DAX or a model against our standards",
       run: async (pi) => {
         pi.sendUserMessage(
           "I'd like to check some T-SQL / Fabric Warehouse SQL, DAX, or a semantic model against our Cooptimize standards. Use the workflow’s When to ask rule to identify the file or folder, read it, compare it with the standards articles you were given for that domain, and walk me through what does not meet them (with file and line references and the standard section each one comes from). For a semantic model, also run bpa_review when Tabular Editor is configured.",
+          { deliverAs: "followUp" },
         );
       },
     },
@@ -2886,6 +2888,7 @@ export function buildStartMenu(): MenuItem[] {
       run: async (pi) => {
         pi.sendUserMessage(
           "Before I change something, I want to see its impact. Use the workflow’s When to ask rule to identify the SQL object, table, measure, or semantic model. For a live SQL object run sql_impact first, then use the data_doc lineage for the same object, and show me what's upstream and downstream and what could break.",
+          { deliverAs: "followUp" },
         );
       },
     },
@@ -2894,6 +2897,7 @@ export function buildStartMenu(): MenuItem[] {
       run: async (pi) => {
         pi.sendUserMessage(
           "I want to fix or edit a SQL object, a DAX measure or a semantic model on the dev target. Use coop-workflow’s When to ask rule to settle the change. For authored SQL, DAX or model changes, use the quick lane if eligible or the full lane. In the full lane use /spec-first and /slice-next with plan approval and verification on dev. Honor every write approval.",
+          { deliverAs: "followUp" },
         );
       },
     },
@@ -2904,6 +2908,7 @@ export function buildStartMenu(): MenuItem[] {
       run: async (pi) => {
         pi.sendUserMessage(
           "Help me write up my work. Use the workflow’s When to ask rule to settle whether I need the daily log or weekly roll-up (daily-logger) or a handoff (/handoff), then help me capture what I worked on and turn it into a clean entry.",
+          { deliverAs: "followUp" },
         );
       },
     },
@@ -2912,6 +2917,7 @@ export function buildStartMenu(): MenuItem[] {
       run: async (pi) => {
         pi.sendUserMessage(
           "Check that this machine is ready: run `coop doctor` and explain anything that is not green in plain language, with the exact command to fix it. If Azure sign-in is missing for this project's tenant, give me the `az login --tenant <id> --allow-no-subscriptions` command to run. If `coop doctor` says my COOP profile is missing, tell me to pick \"Start a client project\" from /start (it asks my name) or run `coop onboard`.",
+          { deliverAs: "followUp" },
         );
       },
     },
@@ -4458,7 +4464,7 @@ export default function coopTools(pi: ExtensionAPI) {
         if (!clientRulesSwitch()) { notify(ctx, CLIENT_RULES_OFF, "info"); return; }
         const text = String(args || "").trim();
         if (!text) {
-          pi.sendUserMessage("Draft the correction I just gave you as one sentence, then save it with client_rules (command add_correction); it asks me first.");
+          pi.sendUserMessage("Draft the correction I just gave you as one sentence, then save it with client_rules (command add_correction); it asks me first.", { deliverAs: "followUp" });
           return;
         }
         const outcome = await approveCorrection(ctx, text);
@@ -4486,7 +4492,7 @@ export default function coopTools(pi: ExtensionAPI) {
       try {
         const status = sourceStatus({ cwd: ctx.cwd });
         notify(ctx, `Canonical remote: ${status.canonical_remote}. See the JSON status in the conversation.`, "info");
-        pi.sendUserMessage(`Standards status (read-only):\n\n\`\`\`json\n${JSON.stringify(status, null, 2)}\n\`\`\``);
+        pi.sendUserMessage(`Standards status (read-only):\n\n\`\`\`json\n${JSON.stringify(status, null, 2)}\n\`\`\``, { deliverAs: "followUp" });
       } catch (e: any) {
         notify(ctx, `Standards status unavailable: ${errMsg(e)}`, "warning");
       }

@@ -10,11 +10,42 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   could not read the session when the phone reconnected, the phone kept showing
   an older task until the next todo change. It now tries again the next time
   the phone refreshes.
+- **A message sent right after another one now queues instead of failing.** For a
+  moment after you sent a message, before coop showed it was working, a second
+  one was refused with an error about `steer` or `followUp`, and Queue was
+  missing. In the coop window and on the phone, Queue, Alt+Enter and Stop are
+  now there from the moment you send, and the second message waits its turn. The
+  phone also stays on "working" while coop waits to retry a failed model call,
+  tells you when coop did not take a message, and a `/start` choice made while
+  coop works waits its turn too.
 - **`coop uninstall` asks before it runs inside a session.** It deletes coop's
   agent folder, and with it the config that tells coop whether a SQL target is
   dev, test or production, so an agent that runs it (or `scripts/uninstall.ps1`
   directly) now needs your yes, and is blocked when nobody is there to answer.
   In your own terminal nothing changes.
+- **The Changes pane no longer calls a folder clean when Git could not finish
+  reading it.** When a Git read fails or returns too much, the pane names what
+  could not be read, keeps the rows it did get, and shows "lines unknown"
+  instead of +0 -0 for missing line counts. The message for a file opened from
+  a tool card follows the same rule. A repository Git refuses to read now shows
+  Git's reason instead of "not in a git repository".
+- `standards_check` now says when Git could not read a file's change, instead of
+  reporting that the file has no change.
+- **`coop cleanup` lists every kind of leftover it removes.** Next to sessions,
+  backups and drafts there is now always a row for each other kind (large
+  backups, the memory extension's copies, Pi's temp files, the old `coop web`
+  profile, old standards copies, old `.backups` folders, stray `NUL` files and
+  `%SystemDrive%` folders, old window data, old change history and live SQL
+  history): how much is there, how much the next daily run removes and by which
+  rule, and where it is. A kind with nothing shows zero; before, its row was
+  missing. One that cannot be read says so and the rest is still listed. What
+  the daily run removes has not changed.
+- **Coop no longer commits source when a command hides which folder the commit
+  runs in.** Commands such as `pushd B && popd && git commit`, a `cd` inside
+  parentheses, or a `cd` sent to the background could commit staged source with
+  no question. Git now refuses such a commit itself in coop's shell, however the
+  command is written, and coop tells you what it was about to commit. Commits you
+  approve, commits of documentation, and your own terminal work as before.
 - **The window's spinners move again.** With animations turned off in Windows,
   the spinners beside "Working" and the running steps stood still, so a step
   looked hung. They now fade slowly in place, and nothing else moves. With

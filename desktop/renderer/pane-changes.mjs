@@ -24,6 +24,19 @@ const STATUS_TITLE = {
 };
 const statusTitle = (status) => STATUS_TITLE[status] || `${status.charAt(0).toUpperCase()}${status.slice(1)} since the last commit`;
 
+// The parts of a changes result git did not finish reading (listChanges' `incomplete`).
+const UNREAD_PART = { repository: "the repository", tracked: "the changed files", counts: "the line counts", untracked: "the new files" };
+
+/**
+ * Why a changes result cannot vouch for what it does not list, or "" when it
+ * can. The pane says a folder or a path has no changes only when this is "".
+ */
+export function unsureWhy({ incomplete, truncated } = {}) {
+  const parts = (incomplete || []).map((part) => UNREAD_PART[part] || part);
+  if (parts.length) return `Git did not finish reading ${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0]}`;
+  return truncated ? "the list was cut short" : "";
+}
+
 /**
  * A path from a tool call as the changes list names it: relative to the
  * working folder with "/" separators ("" when it is outside the folder).
@@ -522,6 +535,7 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
         el("span", { class: `change-status ${file.status.replace(/\s+/g, "-")}`, text: STATUS_LABEL[file.status] || "M", title: statusTitle(file.status), "aria-label": statusTitle(file.status) }),
         pathLabel(file.path),
         file.binary ? el("span", { class: "chip", text: "binary", title: "Not a text file, so there is no diff to read" }) : file.status === "new" ? el("span", { class: "chip", text: "new", title: STATUS_TITLE.new })
+          : !Number.isFinite(file.added) || !Number.isFinite(file.removed) ? el("span", { class: "chip", text: "lines unknown", title: "Git did not give this file's line counts" })
           : el("span", { class: "tool-stats", title: `${file.added} ${file.added === 1 ? "line" : "lines"} added, ${file.removed} removed` }, el("span", { class: "add", text: `+${file.added}` }), el("span", { class: "del", text: `-${file.removed}` })));
       item.addEventListener("click", () => select(file.path));
       item.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(file.path); } });
@@ -655,7 +669,8 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     renderRepos();
     if (!data.repo) {
       state.files = [];
-      summary.textContent = "This folder is not in a git repository, so there is nothing to compare. The tool cards in the conversation still show each edit.";
+      summary.textContent = data.incomplete ? `Could not check this folder for changes: Git could not read the repository${data.error ? ` (${data.error})` : ""}.`
+        : "This folder is not in a git repository, so there is nothing to compare. The tool cards in the conversation still show each edit.";
       renderList();
       clearDiff();
       fill(fileHead);
@@ -663,13 +678,18 @@ export function mountChanges(box, options, { coop, cwd, setPrompt, getPrompt, co
     }
     state.files = data.files;
     const n = data.files.length;
-    summary.textContent = n ? `${n} ${n === 1 ? "file" : "files"} changed since the last commit${data.truncated ? " (list cut short)" : ""}` : "No changes since the last commit.";
+    const unsure = unsureWhy(data);
+    summary.textContent = n ? `${n} ${n === 1 ? "file" : "files"} changed since the last commit${data.truncated ? " (list cut short)" : ""}${data.incomplete ? `. Incomplete: ${unsure}.` : ""}`
+      : unsure ? `Could not tell whether anything changed since the last commit: ${unsure}.` : "No changes since the last commit.";
     const target = want && data.files.some((f) => f.path === want) ? want
       : data.files.some((f) => f.path === state.selected) ? state.selected : (data.files[0] && data.files[0].path) || "";
     renderList();
     if (target) await select(target);
     else { clearDiff(); fill(fileHead); }
-    if (want && target !== want) toast(`${asked} has no changes since the last commit.`, "info");
+    if (want && target !== want) {
+      if (unsure) toast(`Could not tell whether ${asked} changed since the last commit: ${unsure}.`, "warning");
+      else toast(`${asked} has no changes since the last commit.`, "info");
+    }
   }
 
   // The panel refreshes once when the window comes back after an editor

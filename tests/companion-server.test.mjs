@@ -206,7 +206,7 @@ await check("chat is a prompt when idle; while coop works it steers or queues as
   hub.chat("d1", { submissionId: SUB(11), incarnation: hub.incarnation, text: "use the dev target", mode: "steer" });
   hub.stop("d1", { submissionId: SUB(10), incarnation: hub.incarnation });
   assert.deepEqual(pi.sent, [
-    { type: "prompt", message: "first" },
+    { type: "prompt", message: "first", streamingBehavior: "steer" }, // Pi ignores it when idle
     { type: "prompt", message: "second", streamingBehavior: "followUp" },
     { type: "prompt", message: "use the dev target", streamingBehavior: "steer" },
     { type: "abort" },
@@ -224,7 +224,7 @@ await check("/ commands (MC6): Pi's listed commands go as typed; built-ins and u
   assert.match(refused.message, /coop window/);
   assert.equal(hub.chat("d1", { submissionId: SUB(22), incarnation: hub.incarnation, text: "/pets", mode: "steer" }).code, "desktop-only");
   assert.equal(hub.chat("d1", { submissionId: SUB(23), incarnation: hub.incarnation, text: "/nope", mode: "steer" }).code, "unknown-command");
-  assert.deepEqual(pi.sent.filter((c) => c.type === "prompt"), [{ type: "prompt", message: "/start" }]);
+  assert.deepEqual(pi.sent.filter((c) => c.type === "prompt"), [{ type: "prompt", message: "/start", streamingBehavior: "steer" }]);
 });
 
 await check("queue (MC6): Pi's queue reaches the phone; Edit queued brings the texts back", async () => {

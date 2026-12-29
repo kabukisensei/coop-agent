@@ -1,0 +1,10 @@
+#!/bin/sh
+# A push writes refs in another repository, where git does not run coop's
+# reference-transaction hook. See lib/commit-gate.mjs for the rule.
+. "${0%/*}/own-hook.sh"
+input=$(cat)
+if [ -n "$input" ]; then
+  printf '%s\n' "$input" | "${COOP_COMMIT_GATE_NODE:-node}" "${0%/*}/commit-gate.mjs" push || exit 1
+fi
+own_hook || exit 0
+if [ -n "$input" ]; then printf '%s\n' "$input"; fi | "$own" "$@"

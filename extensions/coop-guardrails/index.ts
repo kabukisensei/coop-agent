@@ -37,11 +37,14 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { DEPLOY_ENVIRONMENTS, SQLSC_BIN, SQLSC_SETUP_FILES, checkUpstream, classifySqlscWrite, commitGlobMatches, findSqlscConfig, sqlSourceEnabled, sqlscCommitCandidates, sqlscCommitCheck, sqlscCommitProbes, sqlscFolder, sqlscFolderFiles, sqlscInitRoot } from "../../lib/sqlsc.mjs";
+import { DEPLOY_ENVIRONMENTS, SQLSC_BIN, SQLSC_SETUP_FILES, checkUpstream, classifySqlscWrite, findSqlscConfig, sqlSourceEnabled, sqlscCommitCandidates, sqlscCommitCheck, sqlscCommitProbes, sqlscFolder, sqlscFolderFiles, sqlscInitRoot } from "../../lib/sqlsc.mjs";
+import { canonicalRepoPath, commitGlobMatches, commitPolicyFrom, isAllowedCommitPath, isClientRulesPath } from "../../lib/commit-policy.mjs";
+import { COMMIT_APPROVALS_DIR, clearApprovals, newCallId, recordApprovals, shellEnv } from "../../lib/commit-gate.mjs";
 import { findProjectContract } from "../../lib/standards.mjs";
 import { projectYamlHas, projectYamlKeys, projectYamlList, projectYamlMapping, projectYamlScalar, repositoryNames } from "../../lib/project-contract.mjs";
 import { appendFileSync, existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { agentDir as coopAgentDir, coopAgentDir as coopIsolatedAgentDir, homeDir as coopHomeDir, personalPiAgentDir, profileDir as coopProfileDir } from "../../lib/paths.mjs";
 import { expandHomePath } from "../../lib/data-doc-setup.mjs";
 import { editGateDecision } from "../../lib/lineage-context.mjs";
@@ -53,24 +56,9 @@ import { featureEnabled } from "../../lib/features.mjs";
 
 declare const Buffer: { from(value: string, encoding: "base64url"): { length: number; toString(encoding: "utf8" | "base64url"): string } };
 
-// Paths the agent MAY commit; everything else counts as source. The .coop/project.yml
-// `approval_policy.agent_allowed_to_commit` globs are merged in on top of these.
-const DEFAULT_ALLOWED_GLOBS = [
-  "docs/**",
-  "site/**",
-  "data-docs/**",
-  "data-docs-site/**",
-];
-
-/** The client's instructions (FEATURES-DESIGN, CW1): anything under a `.coop/rules/`
- *  folder. Those files steer coop for the whole team, so committing them asks, even
- *  when they are Markdown or a project glob allows them. A path test only: the
- *  guardrails never open these files. */
-export function isClientRulesPath(file: string): boolean {
-  // Windows drops trailing dots and spaces from a name and reads `name:stream`
-  // as the same file (an alternate data stream): `.coop./rules ./x`, `rules:x`.
-  return /(^|[\\/])\.coop[. ]*[\\/]rules[. ]*([\\/:]|$)/i.test(file);
-}
+// Which paths the agent may commit is lib/commit-policy.mjs, shared with the git
+// hook behind this gate (lib/commit-gate.mjs).
+export { isClientRulesPath };
 
 /** The client's corrections log (`.coop/rules/corrections.md`): it changes only
  *  through the Add / Edit / No card (client_rules add_correction, /correct). */
@@ -310,16 +298,8 @@ export function fileHistoryTarget(p: string, cwd: string): boolean {
 }
 const HISTORY_BLOCK = "coop guardrails: blocked. coop's change history (<profile dir>/history) is the person's own record: coop never reads or changes it. Ask the user to use /history or the Changes pane's History tab.";
 
-/** A committed path is allowed only after explicit deny rules have been checked. */
-function isAllowedCommitPath(file: string, allowedGlobs: string[], deniedGlobs: string[]): boolean {
-  if (deniedGlobs.some((g) => matchGlob(file, g))) return false;
-  if (isClientRulesPath(file)) return false; // never auto-allowed: the commit asks (gitCommitRule)
-  if (/\.(md|markdown)$/i.test(file)) return true; // documentation anywhere, unless denied
-  return allowedGlobs.some((g) => matchGlob(file, g));
-}
-
-/** The project file's glob matcher (lib/sqlsc.mjs commitGlobMatches, shared with
- *  the readiness lines): `**` any number of path segments, `*` within a segment,
+/** The project file's glob matcher (lib/commit-policy.mjs, shared with the
+ *  readiness lines): `**` any number of path segments, `*` within a segment,
  *  `?` one character; case-insensitive. */
 function matchGlob(path: string, glob: string): boolean {
   return commitGlobMatches(path, glob);
@@ -598,26 +578,13 @@ function nearestRealPath(p: string): string {
   }
 }
 
-function canonicalRepoPath(p: string): string {
-  let out = resolve(p);
-  try { out = (realpathSync.native || realpathSync)(out); } catch { /* non-existent path stays resolved */ }
-  return process.platform === "win32" ? out.toLowerCase() : out;
-}
-
 /** Resolve commit policy for exactly the repository whose local_path matches,
  *  using ONLY the trusted snapshot — the working tree is never re-read here.
  *  An unmatched repository receives conservative built-ins only; repository-
  *  specific allowlists never leak across sibling repositories. */
 export function commitPolicy(repoDir: string, governance?: SessionGovernance): RepoCommitPolicy {
   const snap = governance?.loaded ? governance : ensureSessionGovernance(repoDir);
-  const result: RepoCommitPolicy = { allowed: [...DEFAULT_ALLOWED_GLOBS], denied: [] };
-  const target = canonicalRepoPath(repoDir);
-  const hit = snap.entries.find((e) => canonicalRepoPath(e.path) === target);
-  if (hit) {
-    result.allowed.push(...hit.allowed);
-    result.denied.push(...hit.denied);
-  }
-  return result;
+  return commitPolicyFrom(snap.entries, repoDir);
 }
 
 // The paths sqlsc commit may stage, the probes and the check itself live in
@@ -1714,6 +1681,64 @@ export function touchesProdUnlock(cmd: string): boolean {
   return /\bunlock-prod\b/i.test(cmd) || /prod-unlock\.json/i.test(cmd);
 }
 const PROD_UNLOCK_SELF_BLOCK = "coop guardrails: blocked. A session never changes production access.";
+
+// --- The commit rule inside git (#670) ----------------------------------------------
+// The text gate below reads the command. lib/commit-gate.mjs is the backstop: git's
+// reference-transaction hook, set only in the environment of the agent's own bash
+// calls, refuses a source commit no person approved. A yes to one of the gate's
+// commit questions is recorded for that one call, and the hook claims it.
+
+/** A session never writes its own commit approval, nor the hook's variables. */
+const COMMIT_GATE_NAMES = new RegExp(`${COMMIT_APPROVALS_DIR}|COOP_COMMIT_(?:GATE|CALL)`, "i");
+export function touchesCommitGate(cmd: string): boolean {
+  return COMMIT_GATE_NAMES.test(cmd);
+}
+const COMMIT_GATE_SELF_BLOCK = "coop guardrails: blocked. A session never approves its own commits. Ask the user to commit source themselves.";
+
+/** The folder a commit runs in, for its approval, or null when the command text
+ *  does not name it (the approval then holds for this one call only). */
+export function approvedCommitDir(cmd: string, cwd: string, git: ParsedGitCommand): string | null {
+  if (git.unverifiable || /\bGIT_(DIR|WORK_TREE|COMMON_DIR)=/.test(cmd)) return null;
+  if (!(git.cwdOverride && isAbsoluteOrWinAbsolute(git.cwdOverride)) && leadingCd(cmd.slice(0, git.segmentStart)).unverifiable) return null;
+  return gitRepoDir(cmd, cwd, git);
+}
+
+/** Pi, loaded when a session starts: only its bash tool is needed. Tests put a fake here. */
+export const piModule = { load: (): Promise<any> => import("@earendil-works/pi-coding-agent") };
+
+/** Give the agent's bash tool the hook's environment. This is Pi's own bash tool
+ *  with the user's shell settings; only the environment of the spawned shell
+ *  differs. `!command`, coop's own git calls and every other terminal keep theirs. */
+async function installCommitGate(session: Session, enabled: () => boolean, cwd: string): Promise<void> {
+  const pi = session.pi as any;
+  if (!enabled() || typeof pi.registerTool !== "function") return;
+  const hooksDir = join(process.env.COOP_ROOT || resolve(dirname(fileURLToPath(import.meta.url)), "../.."), "lib", "git-hooks");
+  if (!existsSync(join(hooksDir, "reference-transaction"))) throw new Error("coop's git hooks folder is missing");
+  const { createBashToolDefinition } = await piModule.load();
+  const settings = pi.getSettings?.() ?? {};
+  const options = {
+    ...(settings.shellPath ? { shellPath: expandHomePath(settings.shellPath) } : {}),
+    ...(settings.shellCommandPrefix ? { commandPrefix: settings.shellCommandPrefix } : {}),
+  };
+  const active = pi.getActiveTools?.();
+  pi.registerTool({
+    ...createBashToolDefinition(cwd, options),
+    // Replacing the tool must not turn it on for someone who turned it off.
+    defaultActive: !Array.isArray(active) || active.includes("bash"),
+    execute: async (toolCallId: string, params: any, signal: any, onUpdate: any, ctx: any) => {
+      const callId = session.commitCalls.get(toolCallId) || "";
+      const spawnHook = (shell: any) => enabled()
+        ? { ...shell, env: shellEnv(shell.env, { hooksDir, entries: ensureSessionGovernance(ctx?.cwd || cwd).entries, approvalsDir: commitApprovalsDir(), auditFile: auditPath(), callId }) }
+        : shell;
+      try {
+        return await createBashToolDefinition(cwd, { ...options, spawnHook }).execute(toolCallId, params, signal, onUpdate, ctx);
+      } finally {
+        session.endCommitCall(toolCallId);
+      }
+    },
+  });
+}
+const commitApprovalsDir = () => join(coopProfileDir(), COMMIT_APPROVALS_DIR);
 const SQL_ENDPOINT_TOOL = /(^|[_\-.:/])(executeSQL|execute_query|fabric-sqlendpoint-execute_query|fabric_sqlendpoint_execute_query)([_\-.:/]|$)/i;
 const MANAGED_SQL_SERVER = "fabric-sqlendpoint";
 const FABRIC_SQL_FALLBACK_TOOL = "fabric_sql_query";
@@ -5349,6 +5374,11 @@ class Session {
    *  matches one is recorded as the undo of that change. One undo at a time, for
    *  a quarter of an hour or until every script has run. */
   pendingLiveRestore: { of: string; keys: string[]; until: number } | null = null;
+  /** The commits a person said yes to in the call being decided now (#670): the
+   *  folder of each, or null when the command does not name it. */
+  approvedCommits: (string | null)[] = [];
+  /** toolCallId -> the id its recorded commit approvals carry, until the call ends. */
+  readonly commitCalls = new Map<string, string>();
   readonly liveReadDeps: LiveReadResolverDeps;
   constructor(readonly pi: ExtensionAPI) {
     this.liveReadDeps = {
@@ -5363,6 +5393,20 @@ class Session {
     this.editApprovals.clear();
     this.modelingProduction = false;
     this.pendingLiveRestore = null;
+    for (const id of [...this.commitCalls.keys()]) this.endCommitCall(id);
+  }
+  /** Record this call's approved commits, for its shell alone, now that it runs. */
+  grantCommits(toolCallId: string): void {
+    if (!this.approvedCommits.length || !toolCallId) return;
+    const callId = newCallId();
+    recordApprovals(commitApprovalsDir(), callId, this.approvedCommits);
+    this.commitCalls.set(toolCallId, callId);
+  }
+  endCommitCall(toolCallId: string): void {
+    const callId = this.commitCalls.get(toolCallId);
+    if (!callId) return;
+    this.commitCalls.delete(toolCallId);
+    clearApprovals(commitApprovalsDir(), callId);
   }
   exec = (bin: string, args: string[], opts?: any) => this.pi.exec(bin, args, opts);
   governance(ctx: ExtensionContext): SessionGovernance { return ensureSessionGovernance(ctx.cwd); }
@@ -5501,6 +5545,10 @@ const powershellRule: Rule = {
       audit({ cwd: ctx.cwd, kind: "danger-confirm", tool, decision: "blocked", label: "production unlock", detail: "prod-unlock-self" });
       return block(PROD_UNLOCK_SELF_BLOCK);
     }
+    if (touchesCommitGate(command)) {
+      audit({ cwd: ctx.cwd, kind: "commit-block", tool, decision: "blocked", label: "commit approval", detail: "commit-approval-self" });
+      return block(COMMIT_GATE_SELF_BLOCK);
+    }
     // CW2: only while Change history is on (off runs no history code at all).
     if (session.historyOn && shellHistoryTarget(command, ctx.cwd)) {
       audit({ cwd: ctx.cwd, kind: "danger-confirm", tool, decision: "blocked", label: "change history", detail: "history-store" });
@@ -5546,6 +5594,11 @@ const fileRule: Rule = {
     if (writes && path && writesProdUnlock(path, ctx.cwd)) {
       audit({ cwd: ctx.cwd, kind: "secret-confirm", tool, decision: "blocked", label: "production unlock", detail: "prod-unlock-self" });
       return block(PROD_UNLOCK_SELF_BLOCK);
+    }
+    // #670: a commit approval is a person's too.
+    if (writes && path && [path, ...linkChain(path, ctx.cwd)].some(touchesCommitGate)) {
+      audit({ cwd: ctx.cwd, kind: "commit-block", tool, decision: "blocked", label: "commit approval", detail: "commit-approval-self" });
+      return block(COMMIT_GATE_SELF_BLOCK);
     }
     // The managed MCP config carries the target's environment label; a session
     // that rewrote it could call production "dev" and skip every production gate.
@@ -5902,6 +5955,10 @@ const prodUnlockShellRule: Rule = {
       audit({ cwd: ctx.cwd, kind: "danger-confirm", tool: "bash", decision: "blocked", label: "production unlock", detail: "prod-unlock-self" });
       return block(PROD_UNLOCK_SELF_BLOCK);
     }
+    if (touchesCommitGate(command)) {
+      audit({ cwd: ctx.cwd, kind: "commit-block", tool: "bash", decision: "blocked", label: "commit approval", detail: "commit-approval-self" });
+      return block(COMMIT_GATE_SELF_BLOCK);
+    }
     return (await askManagedMcpConfig(ctx, "bash", command, session)) || PASS;
   },
 };
@@ -6005,6 +6062,7 @@ const gitCommitRule: Rule = {
         audit({ cwd: ctx.cwd, kind: "commit-block", tool: "bash", decision: "blocked", label: `git ${git.subcommand}`, detail: list });
         return block(`coop guardrails: never commit source. These paths aren't docs/logs/site: ${list}${more}. Unstage them and let a human commit source.`);
       }
+      let approved = false; // #670: a yes below lets the git hook pass this one commit
       // The client's instructions (CW1): they steer coop for the whole team, so
       // committing them is a person's yes, every time (no session grant).
       if (asking.length) {
@@ -6017,6 +6075,7 @@ const gitCommitRule: Rule = {
           declined: "coop guardrails: blocked a commit of the client's instructions (.coop/rules/) (you declined).",
         });
         if (refused) return refused;
+        approved = true;
       }
       // Ask when the target repository cannot be resolved or read (#2), and,
       // as before, when a chained `cd` precedes a commit the check found empty.
@@ -6029,7 +6088,9 @@ const gitCommitRule: Rule = {
           declined: "coop guardrails: blocked an unverifiable commit (you declined).",
         });
         if (refused) return refused;
+        approved = true;
       }
+      if (approved) session.approvedCommits.push(approvedCommitDir(command, ctx.cwd, git));
     }
     return PASS;
   },
@@ -6541,7 +6602,7 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   if (!plan.steps.length) { say(`Change history: change ${entry.id} has manual steps only; nothing was sent.`); return; }
   // From here the script is an ordinary write request: the guardrails decide it.
   session.pendingLiveRestore = { of: entry.id, keys: batches.map(scriptKey), until: Date.now() + 15 * 60_000 };
-  try { (pi as any).sendUserMessage(undoRequestText(entry, batches, plan.manual.length)); } catch (error) {
+  try { (pi as any).sendUserMessage(undoRequestText(entry, batches, plan.manual.length), { deliverAs: "followUp" }); } catch (error) {
     session.pendingLiveRestore = null;
     return refusal(`could not hand the undo of change ${entry.id} to coop (${String((error as any)?.message || error).slice(0, 120)}); nothing ran`);
   }
@@ -6651,6 +6712,12 @@ export default function coopGuardrails(pi: ExtensionAPI) {
     resetSessionGovernance();
     session.reset();
     history.sessionStart(ctx);
+    try {
+      await installCommitGate(session, enabled, ctx.cwd);
+    } catch {
+      audit({ cwd: ctx.cwd, kind: "commit-block", tool: "bash", decision: "failed", label: "commit check inside git", detail: "not-installed" });
+      notifyQuiet(ctx, "coop guardrails: coop could not add its commit check to git for this session. Commands are still checked before they run. Restart coop; if this repeats, run coop update.", "warning");
+    }
   });
   pi.on("session_shutdown", async () => {
     session.reset();
@@ -6705,6 +6772,7 @@ export default function coopGuardrails(pi: ExtensionAPI) {
       const ctx = withDialogSignal(arrivedCtx, signal);
       const event = withToolOrigin(rawEvent);
       session.callApproval = "none-needed";
+      session.approvedCommits = [];
       const decision = await enforce({ event, ctx, tool: String(event?.toolName ?? ""), command: "" }, session);
       if (decision.action === "block") return { block: true, reason: decision.reason };
       // The decision above is final; this only records (and, for a dev/test live
@@ -6712,6 +6780,7 @@ export default function coopGuardrails(pi: ExtensionAPI) {
       // stopped during that read blocks the call as one stopped before the check.
       if (history.on) await history.call(event, ctx, signal);
       if (signal?.aborted) return { block: true, reason: CALL_CANCELLED };
+      session.grantCommits(String(event?.toolCallId ?? ""));
       return undefined;
     } catch {
       // An approval/policy failure is not permission. Never forward exception text:

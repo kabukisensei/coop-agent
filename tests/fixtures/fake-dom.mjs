@@ -90,6 +90,7 @@ export class FakeNode {
     node.restarts = restarts;
   }
   removeChild(node) { this._detach(node); return node; }
+  hasChildNodes() { return this.childNodes.length > 0; }
   replaceChildren(...nodes) {
     for (const c of [...this.childNodes]) this._detach(c);
     this.append(...nodes);

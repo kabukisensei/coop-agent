@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { IMAGE_LIMITS, buildUiResponse } from "./rpc-commands.mjs";
 import { attachmentNote } from "../renderer/attach-note.mjs";
 import { imageBudgetProblem } from "../renderer/draft.mjs";
+import { createSends, deliver, promptCommand } from "../renderer/sends.mjs";
 import { TODO_TOOL, applyTodoResult, createTodos, needsTodoTree, restingTask, startTurn, todoLines, todosFromMessages, todosFromTree, workingTask } from "../renderer/todos.mjs";
 import {
   LIMITS, ProtocolError, classifyQuestion, decideAnswer, eventEnvelope, newIncarnation, phoneCommand, phoneCommandList, resumePoint,
@@ -128,6 +129,7 @@ export class CompanionHub extends EventEmitter {
     this.byPiId = new Map();
     this.submissions = new Map();
     this.status = "idle";
+    this.sends = createSends(); // the phone's messages whose run has not settled
     this.queue = { steering: [], followUp: [] };
     this.statuses = new Map();
     this.widgets = new Map();
@@ -215,13 +217,27 @@ export class CompanionHub extends EventEmitter {
     return event;
   }
 
+  /** The status the phone shows: working from the send on, as the window does. */
+  get shown() {
+    return this.status === "idle" && this.sends.waiting ? "running" : this.status;
+  }
+
   #status(state) {
-    if (this.status === state) return;
-    // A finished turn is worth a notice on a closed phone page (MC11).
-    if (this.status === "running" && state === "idle") this.emit("attention", { kind: "done" });
-    this.status = state;
+    this.#show(() => {
+      if (state === "idle") this.sends.noRun();
+      if (state === "exited") this.sends.clear();
+      // A finished turn is worth a notice on a closed phone page (MC11).
+      if (this.status === "running" && state === "idle") this.emit("attention", { kind: "done" });
+      this.status = state;
+    });
+  }
+
+  /** Make a change, and tell the phone when the status it shows is another one. */
+  #show(change) {
+    const before = this.shown;
+    change();
     // Usage can stay unchanged at turn end, so no further panel may arrive.
-    this.#push("status", { state, queue: this.queue, ...this.#restingCaption() });
+    if (this.shown !== before) this.#push("status", { state: this.shown, queue: this.queue, ...this.#restingCaption() });
   }
 
   #flush() {
@@ -247,10 +263,14 @@ export class CompanionHub extends EventEmitter {
       case "agent_start":
         // A new turn: the rows completed in the last one leave the todo panel.
         startTurn(this.todos);
+        if (this.sends.stopDue()) this.pi.request({ type: "abort" }).catch(() => {});
         this.#status("running");
         if (this.todos.found) this.#pushPanel();
         break;
       case "agent_end":
+        // Pi waits to try a failed model call again: still working.
+        if (message.willRetry) break;
+      // falls through
       case "agent_settled":
         this.#status("idle");
         this.#usageChanged();
@@ -329,7 +349,7 @@ export class CompanionHub extends EventEmitter {
           steering: Array.isArray(message.steering) ? message.steering.map(String) : [],
           followUp: Array.isArray(message.followUp) ? message.followUp.map(String) : [],
         };
-        this.#push("status", { state: this.status, queue: this.queue });
+        this.#push("status", { state: this.shown, queue: this.queue });
         break;
       case "session_info_changed":
         if (typeof message.name === "string") this.setSessionName(message.name);
@@ -357,7 +377,7 @@ export class CompanionHub extends EventEmitter {
   }
 
   #restingCaption() {
-    const next = this.status === "idle" && restingTask(this.todos);
+    const next = this.shown === "idle" && restingTask(this.todos);
     return next ? { todoNext: next } : {};
   }
 
@@ -371,7 +391,7 @@ export class CompanionHub extends EventEmitter {
       todo: todoLines(this.todos),
       // The formatted rows can omit the active task or include parentheses in
       // its subject. Keep its plain caption separate from the bounded tree.
-      ...(this.todos.found && this.status === "running" ? { todoActivity: workingTask(this.todos, true) } : this.#restingCaption()),
+      ...(this.todos.found && this.shown === "running" ? { todoActivity: workingTask(this.todos, true) } : this.#restingCaption()),
     };
   }
 
@@ -508,15 +528,33 @@ export class CompanionHub extends EventEmitter {
       }
       const budget = imageBudgetProblem(files, PHONE_IMAGE_LIMITS);
       if (budget) return { ok: false, code: "too-large", message: budget };
-      // As the window sends it: while coop works, Send now steers and Queue waits.
-      const prompt = { type: "prompt", message: request.text + attachmentNote(files) };
       const images = files.filter((file) => file.kind === "image").map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType }));
-      if (images.length) prompt.images = images;
       for (const id of request.attachments || []) this.uploads.delete(id);
-      if (this.status === "running") prompt.streamingBehavior = request.mode === "steer" ? "steer" : "followUp";
-      this.pi.request(prompt, { timeoutMs: 0 }).catch(() => {});
+      // As the window sends it: while coop works, Send now steers and Queue waits.
+      this.#send(promptCommand(request.text + attachmentNote(files), { followUp: request.mode !== "steer", images })).catch(() => {});
       return { ok: true };
     });
+  }
+
+  /** Send one promptCommand(); the phone shows working from here on. A new session or a changed grant ends it. */
+  async #send(command) {
+    const scope = this.#scope();
+    const { sends } = this;
+    let send;
+    let result = null;
+    let unsure = false;
+    this.#show(() => { send = sends.start(); });
+    try { result = await deliver(command, (next) => scope.request(next, { timeoutMs: 0 })); }
+    finally { if (this.sends === sends) this.#show(() => { unsure = sends.answered(send, result); }); }
+    if (!result.success) this.#push("notice", { level: "error", text: `coop did not take that message: ${String(result.error || "unknown error").slice(0, 300)}` });
+    if (unsure) await this.#checkRun(scope);
+  }
+
+  /** Ask Pi whether the run a message waits on is still there: one that fails to start never settles. */
+  async #checkRun(scope) {
+    if (!this.sends.waiting) return;
+    const state = await scope.request({ type: "get_state" });
+    if (state.success && state.data && !state.data.isStreaming) this.#show(() => this.sends.noRun());
   }
 
   #pruneUploads() {
@@ -604,7 +642,9 @@ export class CompanionHub extends EventEmitter {
     return this.#remember(deviceId, request.submissionId, () => {
       if (request.incarnation !== this.incarnation) return { ok: false, code: "wrong-session" };
       if (!this.pi || this.pi.exited) return { ok: false, code: "pi-not-running" };
-      this.pi.request({ type: "abort" }).catch(() => {});
+      this.sends.stopAtStart();
+      const scope = this.#scope();
+      scope.request({ type: "abort" }).then(() => this.#checkRun(scope)).catch(() => {});
       return { ok: true };
     });
   }
@@ -903,7 +943,7 @@ export class CompanionHub extends EventEmitter {
     return {
       v: 1,
       ...this.identity(),
-      status: this.pi && this.pi.exited ? "exited" : this.status,
+      status: this.pi && this.pi.exited ? "exited" : this.shown,
       messages: this.partial ? [...messages, { id: this.partial.id, role: "assistant", text: this.partial.text, final: false }] : messages,
       questions: this.openQuestions(),
       queue: this.queue,

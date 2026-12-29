@@ -1,0 +1,4 @@
+#!/bin/sh
+. "${0%/*}/own-hook.sh"
+own_hook || exit 0
+exec "$own" "$@"
