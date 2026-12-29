@@ -32,18 +32,32 @@ const LIMITS = { "5h": 5 * HOUR, "7d": 7 * DAY };
 const RESET = /^(5h|7d) ↺ (?=\d)(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)? - (.+)$/;
 
 /**
- * When a window resets, from its countdown ("2h13m", "3d11h") as of `at`. The
- * countdown drops its smaller units, so the minute comes from the clock written
- * beside it; the hour never does, as that clock is in Pi's time zone.
+ * When a window resets: { left, time, countdown }. The countdown ("2h13m",
+ * "3d11h"), counted from `at`, drops its smaller units, so it gives a minute or,
+ * days ahead, a whole hour to look in; the clock written beside it says which
+ * minute of that it is, read in this computer's zone, then in UTC (Pi's process
+ * may run in it). Zones differ by quarter hours, so within one minute any
+ * zone's clock will do. Days ahead in an unknown zone, `time` is null.
  */
 function resetAt([, , days, hours, minutes, seconds, clock], at) {
   const left = Number(days || 0) * DAY + Number(hours || 0) * HOUR + Number(minutes || 0) * MINUTE + Number(seconds || 0) * 1000;
-  const minute = /\d{1,2}[:.](\d{2})(?!\d)/.exec(clock);
-  if (minute) {
+  const [, hour, minute] = [...clock.matchAll(/(\d{1,2})[:.](\d{2})(?!\d)/g)].at(-1) || []; // the last: a date may come first
+  if (minute !== undefined) {
+    // Minutes into a half day: the same for "7:35 PM" and "19:35".
+    const written = (Number(hour) % 12) * 60 + Number(minute);
+    const readings = [
+      (when) => (when.getHours() % 12) * 60 + when.getMinutes() === written,
+      (when) => (when.getUTCHours() % 12) * 60 + when.getUTCMinutes() === written,
+    ];
+    if (!days) readings.push((when) => (when.getUTCMinutes() - written) % 15 === 0);
+    // One minute of room before, for the extension's rounding and the text's way here.
+    const first = Math.floor((at + left) / MINUTE) * MINUTE - MINUTE;
     const last = at + left + (days ? HOUR : MINUTE);
-    for (let time = at + left; time <= last; time += MINUTE) if (new Date(time).getMinutes() === Number(minute[1])) return { left, time };
+    for (const reads of readings) {
+      for (let time = first; time <= last; time += MINUTE) if (reads(new Date(time))) return { left, time };
+    }
   }
-  return { left, time: at + left };
+  return days ? { left, time: null, countdown: `${days}d${hours || 0}h` } : { left, time: at + left };
 }
 
 /** "3:40 PM" today, "Sat 6:55 AM" this week, "Jan 5, 7:20 PM" later: this computer's own clock. */
@@ -79,8 +93,9 @@ export function usageItem(text, at) {
   const [shown] = windows.filter((window) => window.percent !== null).sort((a, b) => a.percent - b.percent);
   if (!shown) return null;
   // The extension calls its first window "5h" on every plan. One that resets later than that is another length.
-  const name = shown.reset && shown.reset.left > LIMITS[shown.name] ? "" : `${shown.name} `;
-  return { text: `${name}${shown.percent}% left${shown.reset ? ` · resets ${clockTime(shown.reset.time, at)}` : ""}`, title };
+  const { reset } = shown;
+  const name = reset && reset.left > LIMITS[shown.name] ? "" : `${shown.name} `;
+  return { text: `${name}${shown.percent}% left${reset ? ` · resets ${reset.time === null ? `in ${reset.countdown}` : clockTime(reset.time, at)}` : ""}`, title };
 }
 
 /** The context meter, or null before the session has numbers. `more` adds lines to its tooltip. */
