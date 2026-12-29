@@ -28,6 +28,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   could not read the session when the phone reconnected, the phone kept showing
   an older task until the next todo change. It now tries again the next time
   the phone refreshes.
+- **A message sent right after another one now queues instead of failing.** For a
+  moment after you sent a message, before coop showed it was working, a second
+  one was refused with an error about `steer` or `followUp`, and Queue was
+  missing. In the coop window and on the phone, Queue, Alt+Enter and Stop are
+  now there from the moment you send, and the second message waits its turn. The
+  phone also stays on "working" while coop waits to retry a failed model call,
+  tells you when coop did not take a message, and a `/start` choice made while
+  coop works waits its turn too.
 - **`coop uninstall` asks before it runs inside a session.** It deletes coop's
   agent folder, and with it the config that tells coop whether a SQL target is
   dev, test or production, so an agent that runs it (or `scripts/uninstall.ps1`
@@ -56,6 +64,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   no question. Git now refuses such a commit itself in coop's shell, however the
   command is written, and coop tells you what it was about to commit. Commits you
   approve, commits of documentation, and your own terminal work as before.
+- **The window's spinners move again.** With animations turned off in Windows,
+  the spinners beside "Working" and the running steps stood still, so a step
+  looked hung. They now fade slowly in place, and nothing else moves. With
+  animations on, a step that printed a lot kept starting its spinner over, so
+  it looked stuck; it now keeps turning.
 
 ## [0.48.0] — 2026-12-17
 

@@ -4,6 +4,10 @@
 // combinators). Not the ED1 golden's serializer: that one lives in
 // diff-render-cases.mjs and is left as it is.
 //
+// `restarts` counts what starts an element's CSS animation over in Chrome:
+// taking it out of its place, or moveBefore into a place whose style was never
+// computed (getComputedStyle). moveBefore into a styled place does not.
+//
 // installLiveDom() sets globalThis.document / window / Node and returns
 // { document, window, click, fire, settle }.
 
@@ -57,6 +61,7 @@ export class FakeNode {
       const list = node.parentNode.childNodes;
       const i = list.indexOf(node);
       if (i >= 0) list.splice(i, 1);
+      node.restarts = (node.restarts || 0) + 1;
     }
     node.parentNode = null;
   }
@@ -77,7 +82,15 @@ export class FakeNode {
     this.childNodes.splice(i < 0 ? this.childNodes.length : i, 0, node);
     return node;
   }
+  moveBefore(node, ref) {
+    const top = (n) => { while (n.parentNode) n = n.parentNode; return n; };
+    if (top(node) !== top(this)) throw new Error("fake DOM: moveBefore only moves within one tree");
+    const restarts = (node.restarts || 0) + (ref && ref.styled ? 0 : 1);
+    this.insertBefore(node, ref);
+    node.restarts = restarts;
+  }
   removeChild(node) { this._detach(node); return node; }
+  hasChildNodes() { return this.childNodes.length > 0; }
   replaceChildren(...nodes) {
     for (const c of [...this.childNodes]) this._detach(c);
     this.append(...nodes);
@@ -191,6 +204,7 @@ export function installLiveDom() {
   };
   class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } }
   Object.assign(globalThis, { document, window, Node: FakeNode, CustomEvent });
+  globalThis.getComputedStyle = (node) => { node.styled = true; return {}; };
   const fire = (el, type, props = {}) => el.dispatchEvent(makeEvent(type, { target: el, ...props }));
   const click = (el, props = {}) => fire(el, "click", props);
   // Let the pane's awaits (fake IPC answers) run.

@@ -28,6 +28,55 @@ export function fill(node, ...children) {
   return node;
 }
 
+// --- Spinners -----------------------------------------------------------------
+// Taking a spinner out of the page and putting it back, or drawing a new one,
+// starts its animation over, so a step redrawn many times a second looked stuck.
+// swap() and refill() redraw around the spinners that are still running:
+// moveBefore moves an element without starting its animation over.
+
+const spinnerKeys = new WeakMap();
+const spinnersIn = (node) => [...node.querySelectorAll(".spinner")];
+
+/** A spinner for the step `key` names, so a redraw can find the same step's spinner again. */
+export function spinner(key, props = {}) {
+  const node = el("span", { class: "spinner", ...props });
+  spinnerKeys.set(node, key);
+  return node;
+}
+
+/** Put each running spinner in the place of the new one drawn for the same step; returns those kept. */
+function keepSpinners(running, drawn) {
+  const kept = new Set();
+  for (const fresh of drawn) {
+    const same = running.find((node) => !kept.has(node) && spinnerKeys.get(node) === spinnerKeys.get(fresh));
+    if (!same) continue;
+    // Moved into a part of the page that has no style yet, it would still start
+    // over; reading one style value gives the new place its style first.
+    getComputedStyle(fresh).animationName;
+    fresh.parentNode.moveBefore(same, fresh);
+    fresh.remove();
+    kept.add(same);
+  }
+  return kept;
+}
+
+/** old.replaceWith(next), keeping the spinners that are still running. */
+export function swap(old, next) {
+  old.parentNode.insertBefore(next, old);
+  keepSpinners(spinnersIn(old), spinnersIn(next));
+  old.remove();
+}
+
+/** fill() with newly drawn children, keeping the spinners that are still running. */
+export function refill(node, ...children) {
+  const before = [...node.childNodes];
+  const running = spinnersIn(node);
+  node.append(...children.flat().filter((child) => child !== undefined && child !== null && child !== false));
+  const kept = keepSpinners(running, spinnersIn(node).filter((one) => !running.includes(one)));
+  for (const child of before) if (!kept.has(child)) child.remove();
+  return node;
+}
+
 // Extensions lead some lines with an emoji (the MCP adapter's plug, the memory
 // extension's brain). The window draws its own line icon in its place, so the
 // status bar and the toasts match the rest of the window.
