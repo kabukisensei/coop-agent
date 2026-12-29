@@ -457,6 +457,7 @@ internal and not listed. The ones a person, a sandbox or a test fixture may set:
 | Variable | Effect |
 | --- | --- |
 | `COOP_NO_ISOLATE=1` | Run against your personal `~/.pi/agent` instead of coop's isolated `~/.coop/agent`. |
+| `COOP_COMMIT_GATE`, `COOP_COMMIT_CALL`, `COOP_COMMIT_GATE_NODE`, `COOP_GIT_CONFIG_COUNT` | Set by the guardrails in the agent's bash calls only, for the git hook that refuses source commits (`lib/commit-gate.mjs`). Never set them yourself. |
 | `COOP_NO_GUARDRAILS=1` | Turn the runtime guardrails extension off. Never on a client machine. |
 | `COOP_SHOW_UPSTREAM_UPDATE_NOTICES=1` | Show Pi's own update banner (maintainer diagnostics). |
 | `COOP_ASSUME_YES=1` | Answer yes to install-time questions (prerequisite install, the `az login` offer); CI and scripts. |
