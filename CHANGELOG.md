@@ -26,6 +26,17 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   conversation, to read all of it; click again or press Esc to make it one line.
   It goes away when you scroll back up to the message itself.
 
+### Changed
+
+- **Newer tools are pinned.** `coop-data-doc` documents Power BI models more
+  accurately (tables that only look like members of a model, dotted table names,
+  relationship cardinality) and keeps a read of the SQL parse cache from being
+  torn; `coop-schema-compare` uses far less memory on files with many comments
+  and reads an undeclared `rowversion` column as not null; `coop-sql-source-control`
+  stores lock names as `nvarchar` so names with non-Latin letters are held and
+  released correctly, quotes target names that YAML would misread, and refuses
+  static data whose identity column is outside its match key.
+
 ### Fixed
 - **The phone catches up with the current task after a failed read:** if coop
   could not read the session when the phone reconnected, the phone kept showing
