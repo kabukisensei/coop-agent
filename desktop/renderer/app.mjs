@@ -2,7 +2,7 @@
 // for Pi's terminal commands. Talks to coop only through window.coop
 // (preload.cjs); the main process checks every call again.
 import { THEME_LABELS, applyWindowTheme, isTokyo, renderTokyoSend, tokyoActive } from "./styles/themes.mjs";
-import { el, icon, openModal, pickFrom, toast, modalOpen, relativeTime, splitGlyph } from "./ui.mjs";
+import { el, icon, openModal, pickFrom, toast, modalOpen, refill, relativeTime, splitGlyph, swap } from "./ui.mjs";
 import { createTimeline, applyEvent, loadMessages, startBash, finishBash, formatTokens, textOf, notice, turnOf, turns } from "./timeline.mjs";
 import { createFinder } from "./find.mjs";
 import { renderItem, renderTurn, patchTurn, codeBlock } from "./view.mjs";
@@ -411,7 +411,7 @@ function flush() {
     const node = turn[0].kind !== "assistant" ? renderItem(turn[0], app.tl, app.prefs)
       : old && old.matches(".msg.assistant") && turn.some((item) => item.streaming) ? patchTurn(old, turn, app.tl, app.prefs)
       : renderTurn(turn, app.tl, app.prefs);
-    if (old) old.replaceWith(node); else turnContainer().append(node);
+    if (old) swap(old, node); else turnContainer().append(node);
     for (const item of turn) { app.nodes.set(item.id, node); drawn.add(item.id); }
   }
   app.dirty.clear();
@@ -1026,7 +1026,7 @@ function renderWorking() {
       const name = count.hidden ? `Tasks, ${text}` : `Tasks, ${count.textContent} complete${text ? ", " + text : ""}`;
       if (head.getAttribute("aria-label") !== name) head.setAttribute("aria-label", name);
     } else if (busy && line.textContent !== text) {
-      line.replaceChildren(el("span", { class: "spinner", "aria-hidden": "true" }), el("span", { class: "working-text", text }));
+      refill(line, el("span", { class: "spinner", "aria-hidden": "true" }), el("span", { class: "working-text", text }));
     }
     return;
   }
@@ -1034,7 +1034,7 @@ function renderWorking() {
   if (!busy) { line.replaceChildren(); return; }
   const text = app.vibe || "Working";
   line.title = text;
-  line.replaceChildren(el("span", { class: "spinner", "aria-hidden": "true" }),
+  refill(line, el("span", { class: "spinner", "aria-hidden": "true" }),
     app.vibe ? el("span", { class: "vibe-mark", "aria-hidden": "true", text: "\u2b21" }) : null,
     el("span", { class: "working-text", text }));
 }
@@ -1099,9 +1099,8 @@ function renderWidgets() {
     const todo = placement === "above" && !tokyoActive() ? todoLines(app.todos, { collapsed, rows: app.prefs.expandTools ? Infinity : undefined }) : [];
     if (todo.length) widgets.unshift(["coop-todos", { lines: todo, placement, rendered: true }]);
     box.hidden = !widgets.length && !checklist;
-    box.replaceChildren(...widgets.map(([key, widget]) => key === "coop-todos" ? todoPanel(widget.lines, collapsed)
-      : el("pre", { class: `widget${collapsed ? " collapsed" : ""}`, title: key }, el("code", { text: (widget.rendered ? widget.lines : widgetView(widget, collapsed)).join("\n") }))));
-    if (checklist) box.append(checklistPanel(checklist));
+    refill(box, ...widgets.map(([key, widget]) => key === "coop-todos" ? todoPanel(widget.lines, collapsed)
+      : el("pre", { class: `widget${collapsed ? " collapsed" : ""}`, title: key }, el("code", { text: (widget.rendered ? widget.lines : widgetView(widget, collapsed)).join("\n") }))), checklist && checklistPanel(checklist));
   }
   if (tokyoActive()) renderWorking();
   const head = headFocused && document.querySelector("#widgetsAbove .todos-head");
