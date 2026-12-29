@@ -6541,7 +6541,7 @@ async function undoLiveChange(pi: ExtensionAPI, session: Session, ctx: Extension
   if (!plan.steps.length) { say(`Change history: change ${entry.id} has manual steps only; nothing was sent.`); return; }
   // From here the script is an ordinary write request: the guardrails decide it.
   session.pendingLiveRestore = { of: entry.id, keys: batches.map(scriptKey), until: Date.now() + 15 * 60_000 };
-  try { (pi as any).sendUserMessage(undoRequestText(entry, batches, plan.manual.length)); } catch (error) {
+  try { (pi as any).sendUserMessage(undoRequestText(entry, batches, plan.manual.length), { deliverAs: "followUp" }); } catch (error) {
     session.pendingLiveRestore = null;
     return refusal(`could not hand the undo of change ${entry.id} to coop (${String((error as any)?.message || error).slice(0, 120)}); nothing ran`);
   }

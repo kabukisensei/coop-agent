@@ -71,6 +71,23 @@ t("prompt-sending items name the prompt or tool that does the work", async () =>
   assert.match(sent[4], /az login/);
 });
 
+t("a /start choice made while coop works waits its turn; Pi refuses a message that does not say how to queue", () => {
+  // Pi 1.10.0 agent-session.js _queuePrompt: deliverAs is read only while a run is active.
+  const queued = [];
+  const pi = { sendUserMessage: (m, options) => queued.push(options && options.deliverAs) };
+  const items = buildStartMenu();
+  const workflows = [0, 1, 2, 5, 6].map((i) => items[TASK_GUIDES.length + i]);
+  for (const item of [...items.slice(0, TASK_GUIDES.length), ...workflows]) item.run(pi, {});
+  assert.deepEqual([...new Set(queued)], ["followUp"]);
+  assert.equal(queued.length, TASK_GUIDES.length + 5);
+  for (const name of ["coop-tools", "coop-guardrails"]) {
+    const source = readFileSync(join(ROOT, "extensions", name, "index.ts"), "utf8");
+    const count = (text) => source.split(text).length - 1;
+    assert.ok(count("sendUserMessage(") > 0, `${name} sends messages`);
+    assert.equal(count('{ deliverAs: "followUp" }'), count("sendUserMessage("), `every message ${name} sends says how to queue it`);
+  }
+});
+
 t("each task guide sends its prompt template with lineage, approvals and applicable standards", () => {
   const expectStandards = {
     "new-fact": [/Gold Fact Tables/, /FK\{DimensionName\}/, /\/spec-first/, /sql_impact/],
