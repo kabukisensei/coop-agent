@@ -15,6 +15,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   dev, test or production, so an agent that runs it (or `scripts/uninstall.ps1`
   directly) now needs your yes, and is blocked when nobody is there to answer.
   In your own terminal nothing changes.
+- **The window's spinners move again.** With animations turned off in Windows,
+  the spinners beside "Working" and the running steps stood still, so a step
+  looked hung. They now fade slowly in place, and nothing else moves. With
+  animations on, a step that printed a lot kept starting its spinner over, so
+  it looked stuck; it now keeps turning.
 
 ## [0.48.0] — 2026-12-17
 
