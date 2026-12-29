@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.48.1] — 2026-12-29
+
 ### Changed
 
 - **Newer tools are pinned.** `coop-data-doc` documents Power BI models more
@@ -24,8 +26,9 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 - **A message sent right after another one now queues instead of failing.** For a
   moment after you sent a message, before coop showed it was working, a second
   one was refused with an error about `steer` or `followUp`, and Queue was
-  missing. In the coop window and on the phone, Queue, Alt+Enter and Stop are
-  now there from the moment you send, and the second message waits its turn. The
+  missing. In the coop window, Queue, Alt+Enter and Stop are now there from the
+  moment you send, and on the phone Queue and Stop are. Send steers the running
+  task and Queue waits its turn, and neither is refused any more. The
   phone also stays on "working" while coop waits to retry a failed model call,
   tells you when coop did not take a message, and a `/start` choice made while
   coop works waits its turn too.
