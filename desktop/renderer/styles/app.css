@@ -1322,9 +1322,10 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 [data-theme^="tokyo"] .queue { align-items: flex-end; }
 [data-theme^="tokyo"] .queued { max-width: 80%; }
 
-/* Frame the prompt and its files together, leaving tasks and actions outside. */
+/* Frame the prompt and its files together, leaving tasks and actions outside.
+   Its own layer, over the pinned message: in a low window the / and @ list reaches it. */
 [data-theme^="tokyo"] .composer {
-  isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr); padding: 0; gap: 0;
+  z-index: 6; display: grid; grid-template-columns: minmax(0, 1fr); padding: 0; gap: 0;
   border: 0; border-radius: 0; background: none; box-shadow: none;
 }
 [data-theme^="tokyo"] .dock :is(.btn, textarea) { min-height: 44px; min-width: 44px; }

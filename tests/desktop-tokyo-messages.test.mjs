@@ -379,5 +379,14 @@ await check("your messages: every new rule is Tokyo's, with no colour of its own
   }
 });
 
+await check("completions: the list over the prompt covers the pinned message in a low window", () => {
+  const T = '[data-theme^="tokyo"]';
+  const level = (selector) => Number((rule(selector).match(/z-index: (\d+);/) || [])[1]);
+  // The composer keeps its layers to itself, so its own level counts, not the list's.
+  assert.ok(level(`${T} .pinned`) > 0);
+  const composer = css.match(/\n\[data-theme\^="tokyo"\] \.composer \{([\s\S]*?)\}/)[1];
+  assert.ok(Number((composer.match(/z-index: (\d+);/) || [])[1]) > level(`${T} .pinned`), "above the pinned message");
+});
+
 if (failed) { console.error(`✗ ${failed} Tokyo message test(s) failed`); process.exit(1); }
 console.log("✓ Tokyo messages at the right and the pinned one");
