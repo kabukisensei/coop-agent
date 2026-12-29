@@ -1166,18 +1166,38 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 [data-theme^="tokyo"] .reading-column > * + * { margin-top: 24px; }
 [data-theme^="tokyo"] .reading-column:empty { display: none; }
 [data-theme^="tokyo"] .reading-column:empty + .empty { margin-top: 0; }
-[data-theme^="tokyo"] .msg.user { position: relative; align-items: stretch; gap: 6px; }
-[data-theme^="tokyo"] .msg.user::before {
-  content: "❯" / ""; position: absolute; right: calc(100% + 9px);
-  color: var(--accent); font: 14px/27px var(--font-mono);
-}
+[data-theme^="tokyo"] .msg.user { align-items: flex-end; gap: 6px; }
 [data-theme^="tokyo"] :is(.msg.user .bubble, .msg.custom, .divider .md, .divider summary, .standards summary, .shell, .activity, .tool) {
   padding: 0; background: none; border: 0; border-radius: 0;
 }
-[data-theme^="tokyo"] .msg.user .bubble { min-width: 0; max-width: none; font-weight: 600; text-wrap: pretty; }
+[data-theme^="tokyo"] .msg.user .bubble { min-width: 0; max-width: 80%; padding: 8px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius); text-wrap: pretty; }
+[data-theme^="tokyo"] .msg.user .bubble:empty { display: none; }
 [data-theme^="tokyo"] .msg.user .bubble :is(code, pre) { font-weight: 400; }
-[data-theme^="tokyo"] .msg-files { max-width: 100%; justify-content: start; gap: 6px 16px; }
+[data-theme^="tokyo"] .msg-files { max-width: 80%; justify-content: end; gap: 6px 16px; }
 [data-theme^="tokyo"] .msg-file { max-width: min(100%, 320px); background: none; border: 0; padding: 0; color: var(--text-muted); }
+/* Your last message, over the top of the conversation while it is scrolled out
+   above (pinned.mjs). No height of its own, so nothing under it moves. */
+[data-theme^="tokyo"] .pinned { position: relative; flex: none; height: 0; z-index: 5; }
+[data-theme^="tokyo"] .pinned-band { position: absolute; inset: 0 var(--scrollbar, 10px) auto 0; padding: 8px 26px; background: var(--bg); border-bottom: 1px solid var(--border); }
+[data-theme^="tokyo"] .pinned-column { max-width: var(--tn-column); margin-inline: auto; font-size: 16px; }
+[data-theme^="tokyo"] .pinned-message {
+  display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 80%; margin-left: auto; padding: 4px 14px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius); color: var(--text-strong); font-size: 14px; user-select: none;
+}
+[data-theme^="tokyo"] .pinned.more .pinned-message { cursor: pointer; }
+[data-theme^="tokyo"] .pinned.more .pinned-message:hover { border-color: var(--accent); }
+[data-theme^="tokyo"] .pinned :is(.pinned-text, .pinned-files) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-theme^="tokyo"] .pinned-files { flex: none; max-width: min(260px, 30cqi); color: var(--text-muted); font-size: 13px; }
+[data-theme^="tokyo"] .pinned-text[hidden] + .pinned-files { max-width: 100%; flex: 0 1 auto; }
+[data-theme^="tokyo"] .pinned .icon { width: 14px; height: 14px; color: var(--text-faint); transform: rotate(90deg); }
+[data-theme^="tokyo"] .pinned:not(.more) .icon { display: none; }
+[data-theme^="tokyo"] .pinned.open .icon { transform: rotate(-90deg); }
+[data-theme^="tokyo"] .pinned.open .pinned-message { flex-wrap: wrap; align-items: flex-start; }
+[data-theme^="tokyo"] .pinned.open .pinned-text { flex: 1; max-height: calc(34vh - 76px); overflow-y: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-theme^="tokyo"] .pinned.open .pinned-files { order: 1; flex: 1 0 100%; max-width: 100%; max-height: 2lh; white-space: normal; }
+/* The search bar takes the same place; the ring of a focused conversation stays whole. */
+[data-theme^="tokyo"] .finding .pinned { display: none; }
+[data-theme^="tokyo"] .main:has(.timeline:focus-visible) .pinned-band { top: 2px; left: 2px; padding-left: 24px; }
 [data-theme^="tokyo"] .msg.assistant { gap: 10px; }
 [data-theme^="tokyo"] .msg.assistant > .activity + .md { margin-top: 4px; }
 [data-theme^="tokyo"] .msg-actions { margin-block: -6px -10px; }
@@ -1297,6 +1317,10 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 [data-theme^="tokyo"] .checklist [data-status="completed"] { color: var(--text-faint); }
 [data-theme^="tokyo"] .task-mark .icon { color: var(--success); }
 [data-theme^="tokyo"] .task-after { font-size: 13px; margin-left: 12px; color: var(--text-faint); }
+
+/* What waits its turn stands under your messages, at the same edge. */
+[data-theme^="tokyo"] .queue { align-items: flex-end; }
+[data-theme^="tokyo"] .queued { max-width: 80%; }
 
 /* Frame the prompt and its files together, leaving tasks and actions outside. */
 [data-theme^="tokyo"] .composer {

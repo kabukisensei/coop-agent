@@ -1,0 +1,260 @@
+// The Tokyo theme's own messages: drawn at the right of the conversation, and
+// the newest one pinned at the top while it is scrolled out above (pinned.mjs).
+// The layout itself (nothing moves, what covers what) needs a browser.
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { installLiveDom } from "./fixtures/fake-dom.mjs";
+import { attachmentNote } from "../desktop/renderer/attach-note.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (...parts) => readFileSync(join(ROOT, "desktop", "renderer", ...parts), "utf8");
+let failed = 0;
+async function check(name, fn) {
+  try { await fn(); console.log(`  ✓ ${name}`); } catch (error) { failed += 1; console.error(`  ✗ ${name}\n    ${error && error.stack ? error.stack.split("\n").slice(0, 6).join("\n    ") : error}`); }
+}
+
+const { document, fire, click } = installLiveDom();
+let resized = () => {};
+globalThis.ResizeObserver = class { constructor(callback) { resized = callback; } observe() {} };
+const file = join(ROOT, "desktop", "renderer", "pinned.mjs");
+const pinned = existsSync(file) ? await import(pathToFileURL(file).href) : {};
+const css = read("styles", "app.css");
+const app = read("app.mjs");
+
+/** A conversation 500px high whose messages sit where the test puts them; `scroll` moves them. */
+function conversation() {
+  const main = document.createElement("main");
+  const box = document.createElement("section");
+  main.append(box);
+  document.body.append(main);
+  box.getBoundingClientRect = () => ({ top: 100, bottom: 600 });
+  box.clientHeight = 500;
+  box.scrolled = [];
+  box.scrollBy = (options) => box.scrolled.push(options.top);
+  const sent = [];
+  const pin = pinned.createPinned({ box, latest: () => sent.at(-1) });
+  box.before = (node) => main.insertBefore(node, box);
+  pin.show(true);
+  const say = (text, top, { height = 40, images = 0 } = {}) => {
+    const node = document.createElement("article");
+    const last = { item: { id: `u${sent.length}`, kind: "user", text, images }, node, top };
+    node.getBoundingClientRect = () => ({ top: last.top - box.scrollTop, bottom: last.top - box.scrollTop + height });
+    box.append(node);
+    sent.push(last);
+    pin.place();
+    return last;
+  };
+  const scroll = (to) => { box.scrollTop = to; fire(box, "scroll"); };
+  const root = main.querySelector(".pinned");
+  root.querySelector(".pinned-band").offsetHeight = 47;
+  return { main, box, pin, sent, say, scroll, root, text: () => (root.hidden ? null : root.querySelector(".pinned-text").textContent) };
+}
+
+// --- The pinned message -------------------------------------------------------
+
+await check("pinned message: only once the message has scrolled out above, and gone when it is back", () => {
+  const { say, scroll, text } = conversation();
+  assert.equal(text(), null, "nothing sent yet");
+  say("Load the sales model", 120);
+  assert.equal(text(), null, "in view");
+  scroll(59);
+  assert.equal(text(), null, "its last pixel is still in view");
+  scroll(60);
+  assert.equal(text(), "Load the sales model");
+  scroll(2000);
+  assert.equal(text(), "Load the sales model");
+  scroll(59);
+  assert.equal(text(), null, "scrolled back up to it");
+});
+
+await check("pinned message: a message below the view is not pinned", () => {
+  const { say, text } = conversation();
+  say("Sent while reading further up", 5000);
+  assert.equal(text(), null);
+});
+
+await check("pinned message: it follows the newest message", () => {
+  const { say, scroll, text, root } = conversation();
+  say("First", 120);
+  scroll(1000);
+  assert.equal(text(), "First");
+  say("Second, steering the answer", 1400);
+  assert.equal(text(), null, "the new one is in view");
+  scroll(1500);
+  assert.equal(text(), "Second, steering the answer");
+  scroll(1000);
+  assert.equal(text(), null, "the first is not pinned again above the second");
+  assert.equal(root.parentNode.querySelectorAll(".pinned").length, 1);
+});
+
+await check("pinned message: one line at first, the whole text on a click, one line again on the next", () => {
+  const { say, scroll, root } = conversation();
+  say("Line one\nLine two\nLine three", 120);
+  scroll(1000);
+  const bubble = root.querySelector(".pinned-message");
+  assert.equal(root.classList.contains("open"), false);
+  click(bubble);
+  assert.equal(root.classList.contains("open"), true);
+  click(bubble);
+  assert.equal(root.classList.contains("open"), false);
+  click(bubble);
+  scroll(0);
+  scroll(1000);
+  assert.equal(root.classList.contains("open"), false, "pinned again: one line");
+  click(bubble);
+  say("Another\nmessage", 1200);
+  scroll(3000);
+  assert.equal(root.classList.contains("open"), false, "a new message starts at one line");
+  click(bubble);
+  say("Already above\nwhen it is drawn", 1300);
+  assert.equal(root.querySelector(".pinned-text").textContent, "Already above\nwhen it is drawn");
+  assert.equal(root.classList.contains("open"), false, "also when it takes the place of an open one");
+});
+
+await check("pinned message: Enter in the conversation opens and closes it, Escape closes it and only that", () => {
+  const { box, pin, say, scroll, root } = conversation();
+  say("Line one\nLine two", 120);
+  fire(box, "keydown", { key: "Enter" });
+  assert.equal(root.classList.contains("open"), false, "not pinned, nothing to open");
+  scroll(1000);
+  assert.equal(pin.collapse(), false, "Escape is not taken while it is one line: it still stops coop");
+  fire(box, "keydown", { key: "Enter" });
+  assert.equal(root.classList.contains("open"), true);
+  fire(box, "keydown", { key: "Enter" });
+  assert.equal(root.classList.contains("open"), false);
+  const button = document.createElement("button");
+  box.append(button);
+  fire(button, "keydown", { key: "Enter" });
+  assert.equal(root.classList.contains("open"), false, "Enter on a button in the conversation is the button's");
+  fire(box, "keydown", { key: "Enter" });
+  assert.equal(pin.collapse(), true);
+  assert.equal(root.classList.contains("open"), false);
+  assert.equal(pin.collapse(), false);
+});
+
+await check("pinned message: a message that fits on its line has nothing to open", () => {
+  const { say, scroll, root } = conversation();
+  say("Short", 120);
+  scroll(1000);
+  click(root.querySelector(".pinned-message"));
+  assert.deepEqual([root.classList.contains("open"), root.classList.contains("more")], [false, false]);
+  say("Too long for the line", 1100);
+  Object.assign(root.querySelector(".pinned-text"), { scrollWidth: 900, clientWidth: 400 });
+  scroll(3000);
+  assert.equal(root.classList.contains("more"), true);
+  click(root.querySelector(".pinned-message"));
+  assert.equal(root.classList.contains("open"), true);
+});
+
+await check("pinned message: a copy for the eye only, outside the conversation", () => {
+  const { box, say, scroll, root } = conversation();
+  say("```\nselect 1\n```\nSee [the docs](https://example.com)", 120);
+  scroll(1000);
+  assert.equal(root.getAttribute("aria-hidden"), "true");
+  assert.equal(box.contains(root), false, "search, the jumps between messages and the live region read the conversation only");
+  for (const node of root.all()) {
+    assert.ok(!["BUTTON", "A", "INPUT", "SUMMARY"].includes(node.tagName), node.tagName);
+    assert.ok(!node.hasAttribute("tabindex") || node.getAttribute("tabindex") === "-1");
+  }
+  let kept = false;
+  root.dispatchEvent({ type: "mousedown", preventDefault() { kept = true; }, stopPropagation() {} });
+  assert.equal(kept, true, "a click leaves the keyboard where it was");
+});
+
+await check("pinned message: attached files and images are named, without the note coop reads", () => {
+  const { say, scroll, text, root } = conversation();
+  const note = attachmentNote([{ kind: "office", name: "Budget.xlsx", label: "Excel", detail: "3 sheets", ref: "/tmp/x/Budget.xlsx" }]);
+  say(`Check this${note}`, 120, { images: 2 });
+  scroll(1000);
+  assert.equal(text(), "Check this");
+  assert.equal(root.querySelector(".pinned-files").textContent, "Budget.xlsx, 2 images");
+  say("", 1100, { images: 1 });
+  scroll(3000);
+  assert.equal(root.querySelector(".pinned-files").textContent, "1 image");
+  say(" ", 3100);
+  scroll(5000);
+  assert.equal(text(), null, "nothing to show");
+});
+
+await check("pinned message: the wheel over it scrolls the conversation, or its own text when that is longer", () => {
+  const { box, say, scroll, root } = conversation();
+  say("a\nb", 120);
+  scroll(1000);
+  fire(root, "wheel", { deltaY: 120 });
+  assert.deepEqual(box.scrolled, [120]);
+  fire(root, "wheel", { deltaY: 120, ctrlKey: true });
+  assert.deepEqual(box.scrolled, [120], "Ctrl and the wheel zoom");
+  click(root.querySelector(".pinned-message"));
+  const text = root.querySelector(".pinned-text");
+  Object.assign(text, { scrollHeight: 900, clientHeight: 200 });
+  fire(text, "wheel", { deltaY: 120 });
+  assert.deepEqual(box.scrolled, [120]);
+});
+
+await check("pinned message: a conversation only a few lines high keeps them all", () => {
+  const { box, say, scroll, text } = conversation();
+  say("Hello", 120);
+  scroll(1000);
+  box.clientHeight = 100;
+  resized();
+  assert.equal(text(), null, "the checklist opened in a small window");
+  box.clientHeight = 500;
+  resized();
+  assert.equal(text(), "Hello");
+});
+
+await check("pinned message: leaving Tokyo takes it out of the page", () => {
+  const { main, pin, say, scroll } = conversation();
+  say("Hello", 120);
+  scroll(1000);
+  pin.show(false);
+  assert.equal(main.querySelector(".pinned"), null);
+  scroll(1200);
+  assert.equal(main.querySelector(".pinned"), null);
+  assert.equal(pin.height, 0);
+});
+
+// --- The window's wiring ------------------------------------------------------
+
+await check("pinned message: the window places it after every redraw and gives it Escape before Stop", () => {
+  const body = (name) => app.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0];
+  for (const name of ["flush", "renderTimeline"]) assert.match(body(name), /scrollTop = box\.scrollHeight;\n\s+app\.pin\.place\(\);/, name);
+  assert.match(body("applyTheme"), /app\.pin\.show\(entering\);/);
+  const keys = body("onGlobalKey");
+  const collapse = keys.indexOf("app.pin.collapse()");
+  assert.ok(collapse > 0 && collapse < keys.indexOf("interrupt();"), "Escape");
+  assert.match(keys, /\(box\.clientHeight - app\.pin\.height\) \* 0\.85/, "a page leaves out what the pinned message covers");
+});
+
+// --- Messages at the right ----------------------------------------------------
+
+/** The declarations of every rule for exactly this selector. */
+const rule = (selector) => css.split("\n").filter((line) => line.startsWith(`${selector} {`)).join("\n");
+
+await check("your messages: at the right in Tokyo, thin border, at most 80% wide, text left-aligned", () => {
+  const T = '[data-theme^="tokyo"]';
+  assert.match(rule(`${T} .msg.user`), /align-items: flex-end;/);
+  const bubble = rule(`${T} .msg.user .bubble`);
+  assert.match(bubble, /max-width: 80%;/);
+  assert.match(bubble, /border: 1px solid var\(--border-strong\);/);
+  assert.doesNotMatch(bubble, /text-align: (right|end)/);
+  assert.match(rule(`${T} .msg-files`), /max-width: 80%; justify-content: end;/);
+  assert.match(rule(`${T} .msg.user .bubble:empty`), /display: none;/, "only files: no empty box");
+  assert.doesNotMatch(css, /\.msg\.user::before/, "the prompt mark at the left is gone");
+  assert.match(rule(`${T} .queue`), /align-items: flex-end;/);
+  assert.match(rule(`${T} .queued`), /max-width: 80%;/);
+});
+
+await check("your messages: every new rule is Tokyo's, with no colour of its own", () => {
+  const lines = css.split("\n").filter((line) => /\.pinned/.test(line));
+  assert.ok(lines.length > 5);
+  for (const line of lines) {
+    for (const one of line.split("{")[0].split(/,(?![^(]*\))/).filter((part) => /\.pinned/.test(part))) assert.match(one, /\[data-theme\^="tokyo"\]/, line);
+    assert.doesNotMatch(line, /#[0-9a-f]{3,8}\b|rgba?\(/, line);
+  }
+});
+
+if (failed) { console.error(`✗ ${failed} Tokyo message test(s) failed`); process.exit(1); }
+console.log("✓ Tokyo messages at the right and the pinned one");

@@ -16,6 +16,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   when it resets in your own time, such as `5h 62% left · resets 3:40 PM`. Tokens
   and cost moved to the context tooltip and are still in the session details. The
   other themes look the same as before.
+- **In the Tokyo theme your messages stand at the right, and your last one stays
+  in sight.** Each message you sent has a thin frame at the right edge, with its
+  files under it; coop's answers stay at the left. When you scroll through a long
+  answer and your message leaves the top, it stays there as one line. Click it, or
+  press Enter in the conversation, to read all of it; click again or press Esc to
+  make it one line. It goes away when you scroll back up to the message itself.
 
 ### Fixed
 - **The phone catches up with the current task after a failed read:** if coop

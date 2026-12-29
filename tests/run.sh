@@ -429,6 +429,7 @@ echo "→ coop window (D1b): its modules, the recorded Pi RPC session, terminal 
 node "$ROOT/tests/desktop.test.mjs"
 node "$ROOT/tests/desktop-todo-captions.test.mjs"
 node "$ROOT/tests/desktop-tokyo-bar.test.mjs"
+node "$ROOT/tests/desktop-tokyo-messages.test.mjs"
 node "$ROOT/desktop/scripts/runtime-lock.mjs" check
 echo "→ coop window side pane (D1b2): changes, standards, project form, docs setup"
 COOP_TEST_DIST="$TMP" node "$ROOT/tests/desktop-panes.test.mjs"

@@ -16,6 +16,7 @@ import { mountDocs } from "./pane-docs.mjs";
 import { makeResizer, sidebarMaxWidth } from "./resize.mjs";
 import { attachmentNote } from "./attach-note.mjs";
 import { widgetView } from "./widgets.mjs";
+import { createPinned } from "./pinned.mjs";
 import { USAGE_STATUS, contextItem, tokyoStatus } from "./statusbar.mjs";
 import { COLLAPSE_KEY, TODO_TOOL, applyTodoResult, createTodos, needsTodoTree, restingTask, startTurn, todoChecklist, todoLines, todosFromMessages, todosFromTree, workingTask } from "./todos.mjs";
 import { setupItems, setupItem, setupSummary, noticeNotes, EXAMPLES } from "./welcome.mjs";
@@ -421,6 +422,7 @@ function flush() {
   renderEmpty();
   if (app.setup.length && !conversationEmpty() && !app.setupBannerShown) renderSetup();
   if (stick) box.scrollTop = box.scrollHeight;
+  app.pin.place();
   if (app.finder) app.finder.refresh();
 }
 
@@ -435,6 +437,7 @@ function renderTimeline() {
   }));
   renderEmpty();
   box.scrollTop = box.scrollHeight;
+  app.pin.place();
   if (app.finder) app.finder.refresh();
 }
 
@@ -1191,6 +1194,7 @@ function applyTheme({ theme, systemDark }) {
   $("moreActions").hidden = !entering;
   box.replaceChildren();
   if (entering) box.append(el("div", { id: "readingColumn", class: "timeline reading-column" }));
+  app.pin.show(entering);
   renderWidgets();
   renderBusy();
   renderStatus();
@@ -1722,6 +1726,7 @@ function onGlobalKey(event) {
   if (event.key === "Escape" && !modalOpen()) {
     // Esc in the side pane leaves it (a field keeps its own Esc); it never stops coop.
     if (inPane) { if (!event.target.matches("input, select, textarea")) { closePane(); prompt().focus(); } return; }
+    if (app.pin.collapse()) return;
     interrupt();
     return;
   }
@@ -1740,7 +1745,7 @@ function onGlobalKey(event) {
   if ((event.key === "PageUp" || event.key === "PageDown") && event.target === prompt() && prompt().scrollHeight <= prompt().clientHeight) {
     event.preventDefault();
     const box = $("timeline");
-    box.scrollBy({ top: (event.key === "PageUp" ? -1 : 1) * box.clientHeight * 0.85 });
+    box.scrollBy({ top: (event.key === "PageUp" ? -1 : 1) * (box.clientHeight - app.pin.height) * 0.85 });
     return;
   }
   if (ctrl && (key === "k" || (event.shiftKey && key === "p"))) { event.preventDefault(); palette(); return; }
@@ -1813,6 +1818,11 @@ function wire() {
     const link = event.target.closest("a.md-link");
     if (link) { event.preventDefault(); coop.openExternal(link.dataset.href); }
   });
+  // Tokyo: your last message stays in sight above a long answer (pinned.mjs).
+  app.pin = createPinned({ box: $("timeline"), latest: () => {
+    const item = app.tl.items.findLast((known) => known.kind === "user");
+    return item && { item, node: app.nodes.get(item.id) };
+  } });
   document.addEventListener("keydown", onGlobalKey);
   app.finder = createFinder({
     root: $("timeline"), bar: $("findBar"), input: $("findInput"), count: $("findCount"),
