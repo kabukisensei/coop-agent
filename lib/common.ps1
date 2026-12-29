@@ -3219,6 +3219,17 @@ function Set-CoopCleanupDays([int]$Days) {
   if ($reply.Error) { throw $reply.Error }
 }
 
+# The kinds of thing the cleanup removes in this setup, by target name, in the
+# order it takes them. A target whose name is not here is not cleaned.
+function Get-CoopCleanupKinds {
+  $kinds = @('sessions', 'backups', 'large backups', 'drafts', 'memory copies', 'temp files', 'old coop web profile', 'old standards copies', 'old backups', 'stray NUL files', 'stray %SystemDrive% folders', 'old window data', 'old change history', 'old live SQL history')
+  $not = @()
+  if (Test-CoopNoIsolate) { $not += @('sessions', 'memory copies') }
+  if (-not (Test-CoopWindowsHost)) { $not += 'stray NUL files' }
+  if (-not (Test-CoopHistoryOn)) { $not += 'old live SQL history' }
+  return @($kinds | Where-Object { $not -notcontains $_ })
+}
+
 # The folders the cleanup looks in, with the files it may remove there. Sessions
 # only when coop runs isolated: a personal ~/.pi agent dir is never touched.
 # The first three are what the person's age (cleanup.days) is about. The rest
@@ -3228,8 +3239,11 @@ function Set-CoopCleanupDays([int]$Days) {
 #   Entries  when set, only Root's direct children with these names are looked in
 #   Days     a fixed age for this target (0: the person's age)
 #   DropRoot the emptied Root goes too
+# -Kinds limits it to those names. -Listing (Get-CoopCleanupListing, never a
+# removal) adds what is looked at but not due, marked Held, so a row can say what
+# is there.
 function Get-CoopCleanupTargets {
-  param([string]$StartDir = (Get-Location).Path, [int]$Days = (Get-CoopCleanupDays), [datetime]$Now = [datetime]::UtcNow)
+  param([string]$StartDir = (Get-Location).Path, [int]$Days = (Get-CoopCleanupDays), [datetime]$Now = [datetime]::UtcNow, [string[]]$Kinds = @(Get-CoopCleanupKinds), [switch]$Listing)
   $targets = @()
   $isolated = -not (Test-CoopNoIsolate)
   $profileDir = Get-CoopProfileDir
@@ -3252,21 +3266,29 @@ function Get-CoopCleanupTargets {
   # This user's standards copies, once launches use the machine's folder (the
   # standards-moved marker, Write-CoopStandardsPlaceNote).
   try {
-    if ((Get-CoopStandardsLocation).Tier -ceq 'machine' -and (Test-Path -LiteralPath (Join-Path $profileDir 'standards-moved') -PathType Leaf)) {
-      $targets += [pscustomobject]@{ Name = 'old standards copies'; Root = (Join-Path $profileDir 'standards'); Filter = @('*'); Entries = @(); Days = 7; Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $false }
+    $moved = ($Kinds -contains 'old standards copies') -and (Get-CoopStandardsLocation).Tier -ceq 'machine' -and (Test-Path -LiteralPath (Join-Path $profileDir 'standards-moved') -PathType Leaf)
+    if ($moved -or $Listing) {
+      $targets += [pscustomobject]@{ Name = 'old standards copies'; Root = (Join-Path $profileDir 'standards'); Filter = @('*'); Entries = @(); Days = 7; Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $false; Held = (-not $moved); Note = 'not old yet: launches may still use them' }
     }
-  } catch { }
+  } catch { if ($Listing) { throw } }
   # Backups from before v0.38.0, when they were written to a .backups folder in
   # the repository or in the client folder beside it (Aaron, 2026-11-24: the same
   # age rule as today's backups). A .backups folder with a file git tracks is
   # someone's own and is left alone.
-  foreach ($legacy in @(Get-CoopLegacyBackupRoots $StartDir)) {
+  $legacyRoots = @(if ($Kinds -contains 'old backups') { Get-CoopLegacyBackupRoots $StartDir })
+  foreach ($legacy in $legacyRoots) {
     $targets += [pscustomobject]@{ Name = 'old backups'; Root = $legacy; Filter = @('*'); Entries = @(); Days = 0; Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $false }
+  }
+  if ($Listing -and $Kinds -contains 'old backups') {
+    # Looked for, but not there or not coop's: no Filter, so none of it is counted.
+    foreach ($other in @(Get-CoopLegacyBackupRoots $StartDir -Candidates | Where-Object { $legacyRoots -notcontains $_ })) {
+      $targets += [pscustomobject]@{ Name = 'old backups'; Root = $other; Filter = @(); Entries = @(); Days = 0; Extra = $true; DropRoot = $false; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $false; Held = $true; Note = 'git tracks files there: left alone' }
+    }
   }
   # A file named NUL: a shell that is not cmd (Git Bash, PowerShell) wrote one
   # for a command's `> NUL`. Windows reserves the name, so nobody keeps work in
   # one, and Explorer cannot delete it. Windows only; a file, never a folder.
-  if (Test-CoopWindowsHost) {
+  if ((Test-CoopWindowsHost) -and $Kinds -contains 'stray NUL files') {
     foreach ($dir in @(Get-CoopStrayNulDirs $StartDir)) {
       $targets += [pscustomobject]@{ Name = 'stray NUL files'; Root = $dir; Filter = @('*'); Entries = @('NUL'); Days = 1; Extra = $true; DropRoot = $false; MinBytes = 0; MaxBytes = 0; FilesOnly = $true; All = $false }
     }
@@ -3276,33 +3298,43 @@ function Get-CoopCleanupTargets {
   # working folder. Which program is not known: coop's taskkill, started with
   # only SystemRoot, was tested on the dev VM (2026-11-24) and does not.
   # Nobody keeps work under that name. Same folders as NUL.
-  foreach ($dir in @(Get-CoopStrayNulDirs $StartDir)) {
+  foreach ($dir in @(if ($Kinds -contains 'stray %SystemDrive% folders') { Get-CoopStrayNulDirs $StartDir })) {
     $literal = Join-Path $dir '%SystemDrive%'
-    if (Test-Path -LiteralPath (Join-Path $literal 'ProgramData') -PathType Container) {
+    if ($Listing -or (Test-Path -LiteralPath (Join-Path $literal 'ProgramData') -PathType Container)) {
       $targets += [pscustomobject]@{ Name = 'stray %SystemDrive% folders'; Root = $literal; Filter = @('*'); Entries = @('ProgramData'); Days = 1; Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $false; DropEmptyRoot = $true }
     }
   }
   # The window keeps one data folder per coop checkout (desktop\main.mjs). One
   # that no window has opened for the cleanup age goes whole; the one used last
   # always stays.
-  foreach ($stale in @(Get-CoopStaleDesktopDataDirs -Days $Days -Now $Now)) {
+  foreach ($stale in @(if ($Kinds -contains 'old window data') { Get-CoopStaleDesktopDataDirs -Days $Days -Now $Now })) {
     $targets += [pscustomobject]@{ Name = 'old window data'; Root = $stale; Filter = @('*'); Entries = @(); Days = 0; Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $true }
   }
   # Change history (FEATURES-DESIGN CW2, Aaron 2026-11-26: the cleanup age): a
   # month folder whose whole month is older than the age goes whole, never a
   # single file inside a month (its log names the blobs beside it).
-  foreach ($month in @(Get-CoopStaleHistoryMonthDirs -Days $Days -Now $Now)) {
+  foreach ($month in @(if ($Kinds -contains 'old change history') { Get-CoopStaleHistoryMonthDirs -Days $Days -Now $Now })) {
     $targets += [pscustomobject]@{ Name = 'old change history'; Root = $month; Filter = @('*'); Entries = @(); Days = 0; Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $true; DropEmptyRoot = $true }
   }
   # Live SQL rows (Aaron 2026-11-30: not kept forever): their own day folders go
   # whole after 30 days, or cleanup.days when that is shorter. Only while Change
   # history is on: off removes nothing it did not remove before.
-  if (Test-CoopHistoryOn) {
+  if ($Kinds -contains 'old live SQL history') {
     foreach ($day in @(Get-CoopStaleHistoryLiveDayDirs -Days $Days -Now $Now)) {
       $targets += [pscustomobject]@{ Name = 'old live SQL history'; Root = $day; Filter = @('*'); Entries = @(); Days = (Get-CoopLiveHistoryDays -Days $Days); Extra = $true; DropRoot = $true; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $true; DropEmptyRoot = $true }
     }
   }
-  return $targets
+  if ($Listing) {
+    # The folders of the three whole-folder kinds that are not due.
+    $held = @()
+    if ($Kinds -contains 'old window data') { $held += @(Get-CoopStaleDesktopDataDirs -Days $Days -Now $Now -Held | ForEach-Object { @{ Name = 'old window data'; Root = $_; Days = 0 } }) }
+    if ($Kinds -contains 'old change history') { $held += @(Get-CoopStaleHistoryMonthDirs -Days $Days -Now $Now -Held | ForEach-Object { @{ Name = 'old change history'; Root = $_; Days = 0 } }) }
+    if ($Kinds -contains 'old live SQL history') { $held += @(Get-CoopStaleHistoryLiveDayDirs -Days $Days -Now $Now -Held | ForEach-Object { @{ Name = 'old live SQL history'; Root = $_; Days = (Get-CoopLiveHistoryDays -Days $Days) } }) }
+    foreach ($h in $held) {
+      $targets += [pscustomobject]@{ Name = $h.Name; Root = $h.Root; Filter = @('*'); Entries = @(); Days = $h.Days; Extra = $true; DropRoot = $false; MinBytes = 0; MaxBytes = 0; FilesOnly = $false; All = $false; Held = $true }
+    }
+  }
+  return @($targets | Where-Object { $Kinds -contains $_.Name })
 }
 
 # Live SQL rows are kept 30 days, or cleanup.days when that is shorter
@@ -3336,30 +3368,31 @@ function Test-CoopHistoryOn {
 # The live SQL day folders (<profile dir>\history\<repo>-<hash8>\live\<yyyy-MM-dd>)
 # older than the live limit. Links and junctions are never followed: the history
 # folder, a store, its live folder or a day folder. A name that is no real day is
-# left alone; today never goes.
+# left alone; today never goes. -Held returns the day folders that stay instead.
 function Get-CoopStaleHistoryLiveDayDirs {
-  param([int]$Days = (Get-CoopCleanupDays), [datetime]$Now = [datetime]::UtcNow)
+  param([int]$Days = (Get-CoopCleanupDays), [datetime]$Now = [datetime]::UtcNow, [switch]$Held)
   $stale = @()
-  if ($Days -le 0) { return $stale }
+  if ($Days -le 0 -and -not $Held) { return $stale }
   $keep = Get-CoopLiveHistoryDays -Days $Days
   $root = Join-Path (Get-CoopProfileDir) 'history'
   if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $stale }
   $rootItem = $null
-  try { $rootItem = Get-Item -LiteralPath $root -Force -ErrorAction Stop } catch { return $stale }
+  try { $rootItem = Get-Item -LiteralPath $root -Force -ErrorAction Stop } catch { Add-CoopCleanupUnreadable $root $_; return $stale }
   if (Test-CoopReparsePoint $rootItem) { return $stale }
   $cutoff = $Now.ToUniversalTime().AddDays(-1 * $keep).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
-  foreach ($store in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+  foreach ($store in @(Get-CoopCleanupChildren $root -Directory)) {
     if (Test-CoopReparsePoint $store) { continue }
     $live = Join-Path $store.FullName 'live'
     if (-not (Test-Path -LiteralPath $live -PathType Container)) { continue }
     $liveItem = $null
-    try { $liveItem = Get-Item -LiteralPath $live -Force -ErrorAction Stop } catch { continue }
+    try { $liveItem = Get-Item -LiteralPath $live -Force -ErrorAction Stop } catch { Add-CoopCleanupUnreadable $live $_; continue }
     if (Test-CoopReparsePoint $liveItem) { continue }
-    foreach ($d in @(Get-ChildItem -LiteralPath $live -Directory -Force -ErrorAction SilentlyContinue)) {
+    foreach ($d in @(Get-CoopCleanupChildren $live -Directory)) {
       if ((Test-CoopReparsePoint $d) -or $d.Name -notmatch '^\d{4}-\d{2}-\d{2}$') { continue }
       $parsed = [datetime]::MinValue
       if (-not [datetime]::TryParseExact($d.Name, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)) { continue }
-      if ([string]::CompareOrdinal($d.Name, $cutoff) -lt 0) { $stale += $d.FullName }
+      $due = ($Days -gt 0) -and ([string]::CompareOrdinal($d.Name, $cutoff) -lt 0)
+      if ($due -ne [bool]$Held) { $stale += $d.FullName }
     }
   }
   return $stale
@@ -3370,27 +3403,29 @@ function Get-CoopStaleHistoryLiveDayDirs {
 # followed, the history folder itself included (a linked history folder could
 # lead outside coop's own); a folder with another name, or a month name that is
 # no real month (0000-01, 2026-13), is left alone; the current month never goes.
+# -Held returns the month folders that stay instead.
 function Get-CoopStaleHistoryMonthDirs {
-  param([int]$Days = (Get-CoopCleanupDays), [datetime]$Now = [datetime]::UtcNow)
+  param([int]$Days = (Get-CoopCleanupDays), [datetime]$Now = [datetime]::UtcNow, [switch]$Held)
   $stale = @()
-  if ($Days -le 0) { return $stale }
+  if ($Days -le 0 -and -not $Held) { return $stale }
   $root = Join-Path (Get-CoopProfileDir) 'history'
   if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $stale }
   $rootItem = $null
-  try { $rootItem = Get-Item -LiteralPath $root -Force -ErrorAction Stop } catch { return $stale }
+  try { $rootItem = Get-Item -LiteralPath $root -Force -ErrorAction Stop } catch { Add-CoopCleanupUnreadable $root $_; return $stale }
   if (Test-CoopReparsePoint $rootItem) { return $stale }
   $cutoff = $Now.ToUniversalTime().AddDays(-1 * $Days)
   $current = $Now.ToUniversalTime().ToString('yyyy-MM')
-  foreach ($store in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+  foreach ($store in @(Get-CoopCleanupChildren $root -Directory)) {
     if (Test-CoopReparsePoint $store) { continue }
-    foreach ($m in @(Get-ChildItem -LiteralPath $store.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+    foreach ($m in @(Get-CoopCleanupChildren $store.FullName -Directory)) {
       if ((Test-CoopReparsePoint $m) -or $m.Name -notmatch '^(\d{4})-(\d{2})$') { continue }
       $year = [int]$Matches[1]; $mon = [int]$Matches[2]
-      if ($year -lt 1 -or $year -gt 9998 -or $mon -lt 1 -or $mon -gt 12 -or $m.Name -eq $current) { continue }
+      if ($year -lt 1 -or $year -gt 9998 -or $mon -lt 1 -or $mon -gt 12) { continue }
       try {
         $end = (New-Object System.DateTime($year, $mon, 1, 0, 0, 0, [System.DateTimeKind]::Utc)).AddMonths(1)
       } catch { continue }
-      if ($end -lt $cutoff) { $stale += $m.FullName }
+      $due = ($Days -gt 0) -and ($m.Name -ne $current) -and ($end -lt $cutoff)
+      if ($due -ne [bool]$Held) { $stale += $m.FullName }
     }
   }
   return $stale
@@ -3434,14 +3469,15 @@ function Get-CoopStrayNulDirs {
 # has touched for $Days days. Age is the newest of the folder's own entries
 # (Chromium rewrites several each time the window opens). The newest folder is
 # never listed, so the window in use keeps its settings however long it rests.
+# -Held returns the data folders that stay instead.
 function Get-CoopStaleDesktopDataDirs {
-  param([int]$Days = (Get-CoopCleanupDays), [datetime]$Now = [datetime]::UtcNow)
+  param([int]$Days = (Get-CoopCleanupDays), [datetime]$Now = [datetime]::UtcNow, [switch]$Held)
   $stale = @()
-  if ($Days -le 0) { return $stale }
+  if ($Days -le 0 -and -not $Held) { return $stale }
   $root = Get-CoopDesktopDataDir
   if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $stale }
   $found = @()
-  foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+  foreach ($d in @(Get-CoopCleanupChildren $root -Directory)) {
     if ((Test-CoopReparsePoint $d) -or $d.Name -notmatch '^[0-9a-f]{12}$') { continue }
     $newest = $d.LastWriteTimeUtc
     foreach ($child in @(Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue)) {
@@ -3449,11 +3485,11 @@ function Get-CoopStaleDesktopDataDirs {
     }
     $found += [pscustomobject]@{ Path = $d.FullName; Newest = $newest }
   }
-  if ($found.Count -lt 2) { return $stale }
   $ordered = @($found | Sort-Object -Property Newest -Descending)
   $cutoff = $Now.ToUniversalTime().AddDays(-1 * $Days)
-  for ($i = 1; $i -lt $ordered.Count; $i++) {
-    if ($ordered[$i].Newest -lt $cutoff) { $stale += $ordered[$i].Path }
+  for ($i = 0; $i -lt $ordered.Count; $i++) {
+    $due = ($i -gt 0) -and ($Days -gt 0) -and ($ordered[$i].Newest -lt $cutoff)
+    if ($due -ne [bool]$Held) { $stale += $ordered[$i].Path }
   }
   return $stale
 }
@@ -3461,8 +3497,9 @@ function Get-CoopStaleDesktopDataDirs {
 # The .backups folders coop wrote before v0.38.0 that a launch in $StartDir can
 # see: in the repository, in the folder of the project file, and in the client
 # folder. Never the user's home folder's own, never one git tracks a file in.
+# -Candidates returns every place looked in, there or not, tracked or not.
 function Get-CoopLegacyBackupRoots {
-  param([string]$StartDir = (Get-Location).Path)
+  param([string]$StartDir = (Get-Location).Path, [switch]$Candidates)
   $roots = @()
   $seen = @{}
   $homeFull = ''
@@ -3483,10 +3520,11 @@ function Get-CoopLegacyBackupRoots {
       $seen[$full.ToLowerInvariant()] = $true
       if ($homeFull -and [string]::Equals($full, $homeFull, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
       $dir = Join-Path $full '.backups'
+      if ($Candidates) { $roots += $dir; continue }
       if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
       if (Test-CoopGitTracksUnder $full '.backups') { continue }
       $roots += $dir
-    } catch { }
+    } catch { Add-CoopCleanupUnreadable $base $_ }
   }
   return $roots
 }
@@ -3510,6 +3548,23 @@ function Test-CoopReparsePoint($Item) {
   return (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
 }
 
+# What the cleanup could not read since the last Invoke-CoopCleanup began, by path.
+# A removal skips it, as it always has; the listing says so.
+$script:CoopCleanupUnreadable = @{}
+function Add-CoopCleanupUnreadable([string]$Path, $Problem) {
+  $script:CoopCleanupUnreadable[$Path] = [string]$Problem.Exception.Message
+}
+
+# What is in one folder for the cleanup, noting a folder it could not read (one
+# that is simply gone by now is no problem).
+function Get-CoopCleanupChildren([string]$Path, [switch]$Directory) {
+  $problems = $null
+  Get-ChildItem -LiteralPath $Path -Directory:$Directory -Force -ErrorAction SilentlyContinue -ErrorVariable problems
+  foreach ($p in $problems) {
+    if ($p.CategoryInfo.Category -ne [System.Management.Automation.ErrorCategory]::ObjectNotFound) { Add-CoopCleanupUnreadable $Path $p }
+  }
+}
+
 # Every file under $Root whose name matches one of $Filter, without following
 # links or junctions. With $Entries, only inside Root's direct children with one
 # of those names (a matching child that is a file is itself the file).
@@ -3521,7 +3576,7 @@ function Get-CoopCleanupFiles([string]$Root, [string[]]$Filter = @('*'), [string
   if ($null -eq $top -or (Test-CoopReparsePoint $top)) { return [pscustomobject]@{ Files = $files; Dirs = $dirs } }
   $queue = New-Object System.Collections.Generic.Queue[string]
   if ($Entries.Count -gt 0) {
-    foreach ($child in @(Get-ChildItem -LiteralPath $top.FullName -Force -ErrorAction SilentlyContinue)) {
+    foreach ($child in @(Get-CoopCleanupChildren $top.FullName)) {
       if (Test-CoopReparsePoint $child) { continue }
       $named = $false
       foreach ($pattern in $Entries) { if ($child.Name -like $pattern) { $named = $true; break } }
@@ -3533,7 +3588,7 @@ function Get-CoopCleanupFiles([string]$Root, [string[]]$Filter = @('*'), [string
   }
   while ($queue.Count -gt 0) {
     $dir = $queue.Dequeue()
-    foreach ($child in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) {
+    foreach ($child in @(Get-CoopCleanupChildren $dir)) {
       if (Test-CoopReparsePoint $child) { continue }
       if ($child.PSIsContainer) { $dirs.Add($child); $queue.Enqueue($child.FullName); continue }
       foreach ($pattern in $Filter) { if ($child.Name -like $pattern) { $files.Add($child); break } }
@@ -3562,15 +3617,25 @@ function Remove-CoopCleanupFile($File) {
 # Remove the files older than $Days in every target (with -DryRun, only count
 # them). Returns one row per target: Name, Root, Files, Bytes (removed or to
 # remove), Kept, KeptBytes (what stays), Failed (files that could not go) and
-# Folders (empty folders removed, or already empty and due in a dry run).
+# Folders (empty folders removed, or already empty and due in a dry run). Paths
+# and FolderPaths name the files and folders those two count. -Listing is a dry
+# run that also returns what is there but not due, and the empty rows.
 function Invoke-CoopCleanup {
-  param([int]$Days = (Get-CoopCleanupDays), [switch]$DryRun, [datetime]$Now = [datetime]::UtcNow, [string]$StartDir = (Get-Location).Path)
+  param([int]$Days = (Get-CoopCleanupDays), [switch]$DryRun, [datetime]$Now = [datetime]::UtcNow, [string]$StartDir = (Get-Location).Path, [string[]]$Kinds = @(Get-CoopCleanupKinds), [switch]$Listing)
+  if ($Listing) { $DryRun = [switch]$true }
+  $script:CoopCleanupUnreadable = @{}
   $rows = @()
-  foreach ($t in @(Get-CoopCleanupTargets -StartDir $StartDir -Days $Days -Now $Now)) {
+  foreach ($t in @(Get-CoopCleanupTargets -StartDir $StartDir -Days $Days -Now $Now -Kinds $Kinds -Listing:$Listing)) {
     # A target's own age applies only while the cleanup is on (Days 0 = off).
     $age = if ($Days -gt 0 -and $t.Days -gt 0) { [int]$t.Days } else { $Days }
     $cutoff = $Now.ToUniversalTime().AddDays(-1 * $age)
-    $row = [pscustomobject]@{ Name = $t.Name; Root = $t.Root; Files = 0; Bytes = [long]0; Kept = 0; KeptBytes = [long]0; Failed = 0; Folders = 0; Days = $age; Extra = [bool]$t.Extra }
+    $row = [pscustomobject]@{ Name = $t.Name; Root = $t.Root; Files = 0; Bytes = [long]0; Kept = 0; KeptBytes = [long]0; Failed = 0; Folders = 0; Days = $age; Extra = [bool]$t.Extra; Held = $false; Note = ''; Paths = (New-Object System.Collections.Generic.List[string]); FolderPaths = (New-Object System.Collections.Generic.List[string]) }
+    # Looked at for the listing only: nothing in it is due, whatever its age.
+    if ($t.PSObject.Properties['Held'] -and $t.Held) {
+      $row.Held = $true
+      if ($t.PSObject.Properties['Note'] -and (Test-Path -LiteralPath $t.Root -PathType Container)) { $row.Note = [string]$t.Note }
+      $age = 0
+    }
     $found = Get-CoopCleanupFiles $t.Root $t.Filter $t.Entries ([bool]$t.FilesOnly)
     $dropEmpty = [bool]($t.PSObject.Properties['DropEmptyRoot'] -and $t.DropEmptyRoot)
     # The folders this run took something out of (a file, or an emptied folder).
@@ -3586,7 +3651,7 @@ function Invoke-CoopCleanup {
       if ($t.MaxBytes -gt 0 -and $bytes -ge [long]$t.MaxBytes) { continue }
       $old = ($age -gt 0) -and ($t.All -or ((Get-CoopCleanupStamp $f) -lt $cutoff))
       if (-not $old) { $row.Kept++; $row.KeptBytes += $bytes; continue }
-      if ($DryRun) { $row.Files++; $row.Bytes += $bytes; continue }
+      if ($DryRun) { $row.Files++; $row.Bytes += $bytes; $row.Paths.Add($f.FullName); continue }
       $removed = $false
       try {
         # git marks its pack and object files read-only; -Force alone clears that
@@ -3595,7 +3660,7 @@ function Invoke-CoopCleanup {
         Remove-CoopCleanupFile $f
         $removed = $true
       } catch { }
-      if ($removed) { $row.Files++; $row.Bytes += $bytes; if ($parent) { $emptied[$parent] = $true } }
+      if ($removed) { $row.Files++; $row.Bytes += $bytes; $row.Paths.Add($f.FullName); if ($parent) { $emptied[$parent] = $true } }
       else { $row.Failed++; $row.Kept++; $row.KeptBytes += $bytes }
     }
     if ($age -gt 0) {
@@ -3608,10 +3673,15 @@ function Invoke-CoopCleanup {
         if (-not (Test-Path -LiteralPath $d.FullName -PathType Container)) { continue }
         if (@(Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue).Count -ne 0) { continue }
         if (-not ($t.All -or $dropEmpty -or $emptied.ContainsKey($d.FullName) -or $d.LastWriteTimeUtc -lt $cutoff)) { continue }
-        if ($DryRun) { $row.Folders++; continue }
+        if ($DryRun) {
+          # A folder that cannot be read only looks empty.
+          if (-not $script:CoopCleanupUnreadable.ContainsKey($d.FullName)) { $row.Folders++; $row.FolderPaths.Add($d.FullName) }
+          continue
+        }
         Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue
         if (-not (Test-Path -LiteralPath $d.FullName)) {
           $row.Folders++
+          $row.FolderPaths.Add($d.FullName)
           $up = Split-Path -Parent $d.FullName
           if ($up) { $emptied[$up] = $true }
         }
@@ -3622,10 +3692,62 @@ function Invoke-CoopCleanup {
         Remove-Item -LiteralPath $t.Root -Force -ErrorAction SilentlyContinue
       }
     }
-    if ($t.Extra -and ($row.Files + $row.Kept + $row.Folders) -eq 0) { continue }
+    if (-not $Listing -and $t.Extra -and ($row.Files + $row.Kept + $row.Folders) -eq 0) { continue }
     $rows += $row
   }
   return $rows
+}
+
+# What `coop cleanup` shows: one row per kind the cleanup removes in this setup,
+# also when there is none of it. It asks Invoke-CoopCleanup itself, in its dry
+# run, so what a row says is due is what the next run removes. It removes
+# nothing, and a kind that cannot be read is a row that says so.
+#   Whole       Count and Due are folders that go whole, not files
+#   Unreadable  why something could not be read ('' when all was)
+#   Skipped     how many folders that was
+function Get-CoopCleanupListing {
+  param([int]$Days = (Get-CoopCleanupDays), [datetime]$Now = [datetime]::UtcNow, [string]$StartDir = (Get-Location).Path)
+  $ErrorActionPreference = 'Stop'
+  $claimed = @{}
+  foreach ($kind in @(Get-CoopCleanupKinds)) {
+    $age = $Days
+    $parent = ''
+    switch ($kind) {
+      'old window data' { $parent = Get-CoopDesktopDataDir }
+      'old change history' { $parent = Join-Path (Get-CoopProfileDir) 'history' }
+      'old live SQL history' { $parent = Join-Path (Get-CoopProfileDir) 'history'; if ($Days -gt 0) { $age = Get-CoopLiveHistoryDays -Days $Days } }
+    }
+    $row = [pscustomobject]@{ Name = $kind; Whole = [bool]$parent; Count = 0; Bytes = [long]0; Due = 0; DueBytes = [long]0; Folders = 0; Days = $age; Root = $parent; Note = ''; Unreadable = ''; Skipped = 0; Paths = (New-Object System.Collections.Generic.List[string]); FolderPaths = (New-Object System.Collections.Generic.List[string]) }
+    try {
+      $found = @(Invoke-CoopCleanup -Days $Days -DryRun -Now $Now -StartDir $StartDir -Kinds $kind -Listing)
+      foreach ($r in $found) {
+        $row.Days = $r.Days
+        $row.Bytes += $r.Bytes + $r.KeptBytes
+        $row.DueBytes += $r.Bytes
+        foreach ($p in $r.Paths) { $row.Paths.Add($p) }
+        if ($parent) {
+          $row.Count++
+          if (-not $r.Held) { $row.Due++; $row.FolderPaths.Add($r.Root) }
+          continue
+        }
+        $row.Count += $r.Files + $r.Kept
+        $row.Due += $r.Files
+        # Two kinds look in the backups folder: an empty folder there goes once.
+        foreach ($p in $r.FolderPaths) { if (-not $claimed.ContainsKey($p)) { $claimed[$p] = $true; $row.Folders++; $row.FolderPaths.Add($p) } }
+      }
+      if (-not $parent) {
+        # The places that hold something, or every place looked in.
+        $shown = @($found | Where-Object { ($_.Files + $_.Kept + $_.Folders) -gt 0 })
+        if ($shown.Count -eq 0) { $shown = $found }
+        $row.Root = @($shown | ForEach-Object { $_.Root }) -join ', '
+        $row.Note = @($shown | ForEach-Object { $_.Note } | Where-Object { $_ } | Select-Object -Unique) -join '; '
+        if ($found.Count -eq 0) { $row.Root = '(no repository or client folder here)' }
+      }
+      $row.Skipped = $script:CoopCleanupUnreadable.Count
+      $row.Unreadable = [string](@($script:CoopCleanupUnreadable.Values) | Select-Object -First 1)
+    } catch { $row.Skipped++; $row.Unreadable = [string]$_.Exception.Message }
+    $row
+  }
 }
 
 # Bytes as one short phrase: 512 B, 3.4 MB, 1.2 GB.

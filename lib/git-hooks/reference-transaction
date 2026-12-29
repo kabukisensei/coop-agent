@@ -1,0 +1,22 @@
+#!/bin/sh
+# git runs this for every ref update. See lib/commit-gate.mjs for the rule.
+. "${0%/*}/own-hook.sh"
+input=$(cat)
+if [ "$1" = prepared ]; then
+  # Start Node only when a branch, tag, remote ref or HEAD gets a value git cannot
+  # show to be here already (one quick git call; any doubt goes to the full check).
+  check=
+  while read -r _ value ref; do
+    case $ref in HEAD | refs/heads/* | refs/tags/* | refs/remotes/*)
+      case $value in ref:refs/heads/* | ref:refs/remotes/* | ref:refs/tags/*) ;; *[!0]*) check="$check$value
+" ;; esac ;;
+    esac
+  done <<LINES
+$input
+LINES
+  if [ -n "$check" ] && { ! new=$(printf '%s' "$check" | GIT_NO_REPLACE_OBJECTS=1 git rev-list -n1 --stdin --not --branches --remotes --tags 2>/dev/null) || [ -n "$new" ]; }; then
+    printf '%s\n' "$input" | "${COOP_COMMIT_GATE_NODE:-node}" "${0%/*}/commit-gate.mjs" ref-update || exit 1
+  fi
+fi
+own_hook || exit 0
+printf '%s\n' "$input" | "$own" "$@"

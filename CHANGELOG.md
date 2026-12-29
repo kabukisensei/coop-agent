@@ -23,6 +23,29 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   dev, test or production, so an agent that runs it (or `scripts/uninstall.ps1`
   directly) now needs your yes, and is blocked when nobody is there to answer.
   In your own terminal nothing changes.
+- **The Changes pane no longer calls a folder clean when Git could not finish
+  reading it.** When a Git read fails or returns too much, the pane names what
+  could not be read, keeps the rows it did get, and shows "lines unknown"
+  instead of +0 -0 for missing line counts. The message for a file opened from
+  a tool card follows the same rule. A repository Git refuses to read now shows
+  Git's reason instead of "not in a git repository".
+- `standards_check` now says when Git could not read a file's change, instead of
+  reporting that the file has no change.
+- **`coop cleanup` lists every kind of leftover it removes.** Next to sessions,
+  backups and drafts there is now always a row for each other kind (large
+  backups, the memory extension's copies, Pi's temp files, the old `coop web`
+  profile, old standards copies, old `.backups` folders, stray `NUL` files and
+  `%SystemDrive%` folders, old window data, old change history and live SQL
+  history): how much is there, how much the next daily run removes and by which
+  rule, and where it is. A kind with nothing shows zero; before, its row was
+  missing. One that cannot be read says so and the rest is still listed. What
+  the daily run removes has not changed.
+- **Coop no longer commits source when a command hides which folder the commit
+  runs in.** Commands such as `pushd B && popd && git commit`, a `cd` inside
+  parentheses, or a `cd` sent to the background could commit staged source with
+  no question. Git now refuses such a commit itself in coop's shell, however the
+  command is written, and coop tells you what it was about to commit. Commits you
+  approve, commits of documentation, and your own terminal work as before.
 
 ## [0.48.0] — 2026-12-17
 
