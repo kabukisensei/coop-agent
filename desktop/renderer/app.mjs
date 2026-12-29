@@ -20,6 +20,7 @@ import { COLLAPSE_KEY, TODO_TOOL, applyTodoResult, createTodos, needsTodoTree, r
 import { setupItems, setupItem, setupSummary, noticeNotes, EXAMPLES } from "./welcome.mjs";
 import { parseConfirm, confirmLabels, parseQuestionSelect, parseQuestionMulti, multiAnswer } from "./dialogs.mjs";
 import { imageBudgetProblem, restoreDraft } from "./draft.mjs";
+import { createSends, deliver, promptCommand } from "./sends.mjs";
 
 const coop = window.coop;
 const $ = (id) => document.getElementById(id);
@@ -31,6 +32,8 @@ const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const app = {
   info: null,
   tl: createTimeline(),
+  sends: createSends(), // messages sent whose run has not settled (sends.mjs)
+  runs: 0, // counts agent_start and agent_settled, so a slower read of Pi's state cannot undo them
   nodes: new Map(),
   dirty: new Set(),
   frame: 0,
@@ -93,14 +96,31 @@ async function cmdOrToast(input, failure) {
   return result;
 }
 
+/** Coop is working: a run is active, or a message was sent and its run has not shown yet. */
+function working() { return app.tl.busy || app.sends.waiting; }
+
+function renderSends() { renderBusy(); renderStatus(); }
+
+/** Send one promptCommand(); the window counts as working from here on (sends.mjs). */
+async function sendToPi(command) {
+  const send = app.sends.start();
+  renderSends();
+  const result = await deliver(command, cmd);
+  const unsure = app.sends.answered(send, result);
+  renderSends();
+  if (unsure) refreshState();
+  return result;
+}
+
 async function refreshState() {
   const result = await cmd({ type: "get_state" });
   if (result.success && result.data) {
     app.state = result.data;
+    if (!result.data.isStreaming) app.sends.noRun();
     if (app.tl.sessionName === undefined && result.data.sessionName) app.tl.sessionName = result.data.sessionName;
     app.tl.thinkingLevel = result.data.thinkingLevel;
     renderHeader();
-    renderBusy();
+    renderSends();
   }
 }
 
@@ -126,6 +146,7 @@ async function refreshAll({ sessionChanged = false } = {}) {
     renderWidgets();
   }
   const tasksBeforeRefresh = app.todos.tasks;
+  const runsBeforeRefresh = app.runs;
   const [state, messages] = await Promise.all([cmd({ type: "get_state" }), cmd({ type: "get_messages" })]);
   if (id !== refreshId) return;
   const liveTodos = app.todos.tasks !== tasksBeforeRefresh;
@@ -134,13 +155,16 @@ async function refreshAll({ sessionChanged = false } = {}) {
     app.state = state.data;
     app.tl.sessionName = state.data.sessionName;
     app.tl.thinkingLevel = state.data.thinkingLevel;
+    if (!state.data.isStreaming) app.sends.noRun();
   }
+  // A run that started or settled during the reads is newer than the state read.
+  const busy = app.runs === runsBeforeRefresh ? Boolean(app.state && app.state.isStreaming) : app.tl.busy;
   if (tokyoActive() && app.state?.sessionId !== previousSession) {
     app.checklistCollapsed = true;
     $("taskAnnouncement").textContent = "";
     if (!messages.success || !messages.data) {
       if (!liveTodos) app.todos = createTodos();
-      app.tl.busy = Boolean(app.state?.isStreaming);
+      app.tl.busy = busy;
       renderWidgets();
     }
   }
@@ -150,7 +174,7 @@ async function refreshAll({ sessionChanged = false } = {}) {
     // session branch but out of get_messages, so the same session keeps its panel.
     const todos = todosFromMessages(messages.data.messages);
     if (!liveTodos && (todos.found || !app.state || app.state.sessionId !== previousSession)) app.todos = todos;
-    app.tl.busy = Boolean(app.state && app.state.isStreaming);
+    app.tl.busy = busy;
     renderWidgets();
     app.tl.sessionName = app.state ? app.state.sessionName : undefined;
     app.tl.thinkingLevel = app.state ? app.state.thinkingLevel : undefined;
@@ -179,6 +203,9 @@ function onEvent(event) {
   if (!event || typeof event !== "object") return;
   if (event.type === "extension_ui_request") { onUiRequest(event); return; }
   const { changed, status } = applyEvent(app.tl, event);
+  if (event.type === "agent_start" || event.type === "agent_settled") app.runs += 1;
+  if (event.type === "agent_start" && app.sends.stopDue()) cmd({ type: "abort" });
+  if (event.type === "agent_settled") app.sends.noRun();
   // A message you just sent is always in view, wherever the conversation was scrolled.
   if (event.type === "message_start" && event.message && event.message.role === "user") app.stickNext = true;
   for (const id of changed) redraw(id);
@@ -204,6 +231,7 @@ function onEvent(event) {
 function onExit({ code, reason, stderr }) {
   app.running = false;
   app.tl.busy = false;
+  app.sends.clear();
   renderBusy();
   const detail = clean(stderr).trim();
   showBanner("error", `coop stopped${code !== null && code !== undefined ? ` (exit code ${code})` : ""}${reason ? `: ${reason}` : ""}.`, [
@@ -620,15 +648,13 @@ function pushHistory(text) {
 async function sendPrompt(text, { followUp = false } = {}) {
   const attachments = app.attachments;
   const images = attachments.filter((file) => file.kind === "image").map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType }));
-  const input = { type: "prompt", message: text + attachmentNote(attachments) };
-  if (images.length) input.images = images;
-  if (app.tl.busy) input.streamingBehavior = followUp ? "followUp" : "steer";
+  const command = promptCommand(text + attachmentNote(attachments), { followUp, images });
   // A slash command's one-line notices are its answer (noticePlace); any other
   // message closes that.
   app.slashAt = text.trim().startsWith("/") ? Date.now() : 0;
   pushHistory(text);
   clearPrompt();
-  const result = await cmd(input);
+  const result = await sendToPi(command);
   if (!result.success) {
     // The draft comes back whole (#281): the text unless something new was typed,
     // and every attachment ahead of anything attached meanwhile.
@@ -686,11 +712,13 @@ async function runBash(command, excluded) {
 async function interrupt() {
   if (app.bashItem) { await cmd({ type: "abort_bash" }); return; }
   if (app.tl.retryNotice) { await cmd({ type: "abort_retry" }); }
-  if (!app.tl.busy) return;
+  if (!working()) return;
+  app.sends.stopAtStart();
   // As in the terminal: queued messages come back to the prompt, then stop.
   const cleared = await cmd({ type: "clear_queue" });
   restoreQueued(cleared);
   await cmd({ type: "abort" });
+  if (app.sends.waiting) refreshState();
 }
 
 function restoreQueued(result) {
@@ -1004,7 +1032,7 @@ function renderModelControls() {
 // announcements outside the rebuilt widgets so a redraw never repeats one.
 function renderWorking() {
   const line = $("working");
-  const busy = Boolean(app.running && app.tl.busy);
+  const busy = Boolean(app.running && working());
   if (tokyoActive()) {
     const head = document.querySelector(".checklist .todos-head");
     const live = $("taskAnnouncement");
@@ -1040,7 +1068,7 @@ function renderWorking() {
 }
 
 function renderBusy() {
-  const busy = app.tl.busy;
+  const busy = working();
   document.body.classList.toggle("busy", busy);
   renderWorking();
   $("stopButton").hidden = !(busy || app.bashItem);
@@ -1083,7 +1111,7 @@ function renderStatus() {
     const lead = splitGlyph(text);
     parts.push(el("span", { class: "status-item ext", title: key }, lead.icon ? icon(lead.icon) : null, el("span", { class: "status-text", text: lead.text })));
   }
-  const left = el("span", { class: "status-left" }, el("span", { class: "status-item status-brand", text: `coop${app.info && app.info.version ? ` v${app.info.version}` : ""}` }), el("span", { class: "status-item", text: app.running ? (app.tl.busy ? "Working" : "Ready") : "Stopped" }));
+  const left = el("span", { class: "status-left" }, el("span", { class: "status-item status-brand", text: `coop${app.info && app.info.version ? ` v${app.info.version}` : ""}` }), el("span", { class: "status-item", text: app.running ? (working() ? "Working" : "Ready") : "Stopped" }));
   bar.replaceChildren(left, el("span", { class: "status-right" }, parts));
 }
 
@@ -1596,9 +1624,7 @@ const ACTIONS = {
 // draft and its attachments stay where they are.
 async function sendFeedback(arg = "") {
   if (!app.running) { toast("coop is not running in this window. Restart it first, or run coop feedback in a terminal.", "warning"); return; }
-  const input = { type: "prompt", message: `/feedback${arg ? ` ${arg}` : ""}` };
-  if (app.tl.busy) input.streamingBehavior = "steer";
-  const result = await cmd(input);
+  const result = await sendToPi(promptCommand(`/feedback${arg ? ` ${arg}` : ""}`));
   if (!result.success) toast(`Could not start feedback: ${result.error || "unknown error"}. In a terminal: coop feedback`, "error");
 }
 
@@ -1608,10 +1634,8 @@ async function sendFeedback(arg = "") {
 // in the prompt box stays where it is.
 async function sendSlash(text) {
   if (!app.running) { toast("coop is not running in this window. Restart it first.", "warning"); return false; }
-  const input = { type: "prompt", message: text };
-  if (app.tl.busy) input.streamingBehavior = "steer";
   app.slashAt = Date.now();
-  const result = await cmd(input);
+  const result = await sendToPi(promptCommand(text));
   if (!result.success) toast(`coop did not take ${text}: ${result.error || "unknown error"}`, "error");
   return Boolean(result.success);
 }

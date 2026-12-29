@@ -440,6 +440,8 @@ node "$ROOT/tests/companion-protocol.test.mjs"
 echo "→ phone companion server and page (MC2, MC3): hub, arbiter, loopback server, the page"
 node "$ROOT/tests/companion-server.test.mjs"
 node "$ROOT/tests/companion-async.test.mjs"
+echo "→ window and phone: a message sent right after another queues (Pi 1.10.0's prompt contract)"
+node "$ROOT/tests/send-queue.test.mjs"
 
 # ============================================================================
 # EXTENDED LANE (only with COOP_TEST_EXTENDED=1)
