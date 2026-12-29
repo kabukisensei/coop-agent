@@ -1127,8 +1127,7 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 }
 [data-theme^="tokyo"] .branch::before { content: "⑂" / ""; font: 14px/1 var(--font-mono); margin-right: 4px; }
 [data-theme^="tokyo"] .where:is(:hover, :focus-within) :is(.folder, .branch) { color: var(--text-strong); }
-[data-theme^="tokyo"] .top-actions .pill { max-width: min(28cqi, 230px); padding-inline: 10px; }
-[data-theme^="tokyo"] .top-actions .pill::after { content: "⌄" / ""; margin-left: 8px; }
+[data-theme^="tokyo"] .top-actions .pill { display: inline-flex; gap: 8px; max-width: min(28cqi, 230px); padding-inline: 10px; }
 [data-theme^="tokyo"] .top-actions :is(#thinkingButton, #paneButton, #feedbackButton, #menuButton),
 [data-theme^="tokyo"] #modelOptions:not([hidden]) ~ #modelButton { display: none; }
 [data-theme^="tokyo"] #modelOptions { anchor-name: --model-options; }

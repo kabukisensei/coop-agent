@@ -2,7 +2,7 @@
 // for Pi's terminal commands. Talks to coop only through window.coop
 // (preload.cjs); the main process checks every call again.
 import { THEME_LABELS, applyWindowTheme, isTokyo, renderTokyoSend, tokyoActive } from "./styles/themes.mjs";
-import { el, icon, openModal, pickFrom, toast, modalOpen, relativeTime, splitGlyph } from "./ui.mjs";
+import { el, fill, icon, openModal, pickFrom, toast, modalOpen, relativeTime, splitGlyph } from "./ui.mjs";
 import { createTimeline, applyEvent, loadMessages, startBash, finishBash, formatTokens, textOf, notice, turnOf, turns } from "./timeline.mjs";
 import { createFinder } from "./find.mjs";
 import { renderItem, renderTurn, patchTurn, codeBlock } from "./view.mjs";
@@ -986,7 +986,8 @@ function renderProjectLabel() {
 }
 
 function renderModelControls() {
-  $("modelButton").replaceChildren(el("span", { class: "pill-label", text: modelLabel() }));
+  const change = () => (tokyoActive() ? icon("swap") : null);
+  fill($("modelButton"), el("span", { class: "pill-label", text: modelLabel() }), change());
   const level = app.tl.thinkingLevel || (app.state && app.state.thinkingLevel) || "";
   const reasoning = app.state && app.state.model && app.state.model.reasoning;
   $("thinkingButton").hidden = !reasoning;
@@ -994,7 +995,7 @@ function renderModelControls() {
   const options = $("modelOptions");
   options.hidden = !tokyoActive() || !reasoning;
   if (!options.hidden) {
-    options.textContent = `${modelLabel()} · ${level || "off"}`;
+    fill(options, el("span", { class: "pill-label", text: `${modelLabel()} · ${level || "off"}` }), change());
     options.title = `Model: ${modelLabel()} · ${$("thinkingButton").textContent}`;
     options.setAttribute("aria-label", options.title);
   }
