@@ -446,7 +446,7 @@ await check("tabs: text, marks, borders and the highlight read on every surface 
     const reads = (ink, surface, need) => { const ratio = contrast(token(ink), token(surface)); assert.ok(ratio >= need, `${theme}: --${ink} on --${surface} ${ratio.toFixed(2)}, needs ${need}`); };
     reads("text-muted", "strip-tab", 4.5);
     for (const surface of ["strip-active", "bg", "surface-2"]) reads("text-strong", surface, 4.5);
-    for (const surface of ["strip-tab", "strip-active", "surface-2", "bg"]) for (const ink of ["warning", "brand-olive", "danger", "accent-strong", "tab-blue", "tab-cyan", "tab-green", "tab-purple", "tab-orange", "tab-red", "tab-yellow"]) reads(ink, surface, 3);
+    for (const surface of ["strip-tab", "strip-active", "surface-2", "bg"]) for (const ink of ["warning", "brand-olive", "danger", "accent-strong"]) reads(ink, surface, 3);
     for (const surface of ["strip", "strip-active"]) reads("accent", surface, 3);
     for (const surface of ["strip", "strip-tab"]) reads("border-strong", surface, 3);
   }

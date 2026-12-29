@@ -81,39 +81,7 @@ export function tabLabel(text) {
   return clean.length > LABEL_MAX ? `${clean.slice(0, LABEL_MAX - 1)}…` : clean;
 }
 
-export const TAB_COLOURS = ["blue", "cyan", "green", "purple", "orange", "red", "yellow"];
-export const TAB_SHAPES = ["square", "diamond", "up", "down"];
-
-const COLOURS_KEPT = 1000;
-
-/** The colour and shape a session's id gives it. The shape tells apart two sessions that share a colour. */
-export function tabMark(sessionId) {
-  let hash = 0x811c9dc5; // FNV-1a, then mixed: ids made close together differ in few characters
-  for (const char of String(sessionId)) hash = Math.imul(hash ^ char.codePointAt(0), 0x01000193);
-  hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
-  hash = (hash ^ (hash >>> 13)) >>> 0;
-  return { colour: TAB_COLOURS[hash % TAB_COLOURS.length], shape: TAB_SHAPES[Math.floor(hash / TAB_COLOURS.length) % TAB_SHAPES.length] };
-}
-
-/**
- * The mark the Tokyo strip draws for a session (themes.css, --tab-<colour>):
- * its id's own, except that a session coop has not shown before takes the next
- * colour no other open tab has. `seen` (session id to colour, kept in the
- * window's data folder) remembers it, so a session never changes colour after
- * that: not when its tab moves, when other tabs open, or after a restart.
- */
-export function chooseMark(sessionId, taken, seen) {
-  const mark = tabMark(sessionId);
-  const known = seen.get(sessionId);
-  if (known) return { ...mark, colour: known };
-  const first = TAB_COLOURS.indexOf(mark.colour);
-  const colour = TAB_COLOURS.map((_, i) => TAB_COLOURS[(first + i) % TAB_COLOURS.length]).find((name) => !taken.includes(name)) || mark.colour;
-  seen.set(sessionId, colour);
-  for (const id of seen.keys()) { if (seen.size <= COLOURS_KEPT) break; seen.delete(id); } // the oldest first
-  return { ...mark, colour };
-}
-
-/** The rows the strip draws: id, label, working, asking, active, and the session's mark once it is known. */
+/** The rows the strip draws: id, label, working, asking, active. */
 export function stripRows(tabs, active) {
   return tabs.map((tab) => ({
     id: tab.tabId,
@@ -121,6 +89,5 @@ export function stripRows(tabs, active) {
     working: Boolean(tab.working),
     asking: Boolean(tab.asking),
     active: tab === active,
-    ...(tab.mark ? { mark: tab.mark } : {}),
   }));
 }

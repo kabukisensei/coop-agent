@@ -973,7 +973,6 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 .tab-close { flex: none; width: 20px; height: 20px; padding: 0; border: none; border-radius: 4px; background: transparent; color: var(--text-faint); line-height: 1; cursor: pointer; }
 .tab-close:hover { background: var(--surface-3); color: var(--text); }
 .tab-mark { flex: none; }
-.tab-id { display: none; }
 .tab-mark.working { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: tab-pulse 1.2s ease-in-out infinite; }
 .tab-mark.asking { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--warning); color: var(--bg); font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }
 .tab.asking:not(.active) { color: var(--text); }
@@ -1068,19 +1067,6 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 [data-theme^="tokyo"] .tab.drop-before::before, [data-theme^="tokyo"] .tab.drop-after::after { top: 0; width: 4px; background: var(--accent-strong); }
 [data-theme^="tokyo"] .tab.drop-before::before { left: -1px; }
 [data-theme^="tokyo"] .tab.drop-after::after { right: -1px; }
-/* Each session's own mark: a colour and a shape (lib/tabs.mjs chooseMark). */
-[data-theme^="tokyo"] .tab-id { display: block; flex: none; width: 10px; height: 10px; forced-color-adjust: none; }
-[data-theme^="tokyo"] .tab-id[data-colour="blue"] { background: var(--tab-blue); }
-[data-theme^="tokyo"] .tab-id[data-colour="cyan"] { background: var(--tab-cyan); }
-[data-theme^="tokyo"] .tab-id[data-colour="green"] { background: var(--tab-green); }
-[data-theme^="tokyo"] .tab-id[data-colour="purple"] { background: var(--tab-purple); }
-[data-theme^="tokyo"] .tab-id[data-colour="orange"] { background: var(--tab-orange); }
-[data-theme^="tokyo"] .tab-id[data-colour="red"] { background: var(--tab-red); }
-[data-theme^="tokyo"] .tab-id[data-colour="yellow"] { background: var(--tab-yellow); }
-[data-theme^="tokyo"] .tab-id[data-shape="square"] { border-radius: 2px; }
-[data-theme^="tokyo"] .tab-id[data-shape="diamond"] { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
-[data-theme^="tokyo"] .tab-id[data-shape="up"] { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
-[data-theme^="tokyo"] .tab-id[data-shape="down"] { clip-path: polygon(0 0, 100% 0, 50% 100%); }
 [data-theme^="tokyo"] .tab-mark.working { width: 5px; height: 5px; animation: none; background: var(--brand-olive); forced-color-adjust: none; }
 [data-theme^="tokyo"] .tab-mark.asking { min-width: 8px; padding: 0; background: none; color: var(--warning); font-size: 12px; }
 [data-theme^="tokyo"] :is(.tab-close, .tab-mark) { position: relative; }

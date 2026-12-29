@@ -29,11 +29,6 @@ function state(tab) {
   return null;
 }
 
-/** The session's own colour and shape (Tokyo only: hidden in the other themes). The name and tooltip say which session it is. */
-function mark(tab) {
-  return tab.mark ? el("span", { class: "tab-id", "data-colour": tab.mark.colour, "data-shape": tab.mark.shape, "aria-hidden": "true" }) : null;
-}
-
 /** The index a tab dropped at `clientX` takes: before the first tab whose middle is right of the pointer. */
 export function dropIndex(middles, clientX) {
   const at = middles.findIndex((middle) => clientX < middle);
@@ -86,7 +81,7 @@ function render(tabs) {
     const close = el("button", { type: "button", class: "tab-close", title: "Close this tab (Ctrl+W)", "aria-label": `Close ${tab.label}`, tabindex: "-1" }, el("span", { "aria-hidden": "true", text: "×" }));
     close.addEventListener("click", (event) => { event.stopPropagation(); coop.stripClose(tab.id); });
     const item = el("li", { class: `tab${tab.active ? " active" : ""}${tab.asking ? " asking" : ""}${drag && drag.id === tab.id ? " dragging" : ""}`, role: "tab", "aria-selected": tab.active ? "true" : "false", tabindex: tab.active ? "0" : "-1", title: `${tab.label}\nDrag to move this tab (Ctrl+Shift+PageUp/PageDown)`, draggable: "true", "data-tab-id": String(tab.id) },
-      mark(tab), state(tab), el("span", { class: "tab-label", text: tab.label }), close);
+      state(tab), el("span", { class: "tab-label", text: tab.label }), close);
     item.addEventListener("click", () => coop.stripSelect(tab.id));
     item.addEventListener("dragstart", (event) => {
       drag = { id: tab.id, index: -1 };

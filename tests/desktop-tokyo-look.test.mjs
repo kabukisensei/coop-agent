@@ -4,7 +4,7 @@
 // tests/desktop-tokyo-bar.test.mjs and tests/desktop-tokyo-messages.test.mjs.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { stripRows, tabMark } from "../desktop/lib/tabs.mjs";
+import { stripRows } from "../desktop/lib/tabs.mjs";
 import { attachmentNote } from "../desktop/renderer/attach-note.mjs";
 import { findChrome, startChrome } from "./fixtures/chrome-window.mjs";
 
@@ -19,8 +19,8 @@ after(async () => { if (browser) await browser.close(); });
 const NONE = "rgba(0, 0, 0, 0)";
 const TOKYO = ["tokyo-dark", "tokyo-light"];
 
-/** The strip's own page with `count` tabs, the one at `active` in front. */
-async function strip(theme, count, active) {
+/** The strip's own page with `count` tabs, the one at `active` in front; `more` adds to the tab at its index. */
+async function strip(theme, count, active, { more = [], canAdd = true } = {}) {
   const page = await browser.open({ theme });
   await page.run(() => { location.assign("/tabs.html"); });
   const until = Date.now() + 15000;
@@ -31,11 +31,11 @@ async function strip(theme, count, active) {
       await new Promise((done) => setTimeout(done, 20));
     }
   }
-  const tabs = Array.from({ length: count }, (_, i) => ({ tabId: i + 1, label: `A session with a long name ${i + 1}`, mark: tabMark(`s${i}`) }));
-  await page.run((theme, tabs) => {
+  const tabs = Array.from({ length: count }, (_, i) => ({ tabId: i + 1, label: `A session with a long name ${i + 1}`, ...more[i] }));
+  await page.run((theme, tabs, canAdd) => {
     window.__send("onTheme", { theme, systemDark: true });
-    window.__send("onTabs", { tabs, canAdd: true });
-  }, theme, stripRows(tabs, tabs[active]));
+    window.__send("onTabs", { tabs, canAdd });
+  }, theme, stripRows(tabs, tabs[active]), canAdd);
   return page;
 }
 
@@ -77,6 +77,33 @@ for (const theme of TOKYO) {
     check(await tabStyles(page), "with the keyboard on it");
     const dragged = await page.run(() => { const tab = document.querySelector(".tab.active"); tab.classList.add("dragging"); return [getComputedStyle(tab).color, getComputedStyle(tab).borderTopColor]; });
     assert.equal(dragged[0], dragged[1], "in the accent colour while it is dragged");
+    await page.close();
+  });
+
+  test(`${theme}: a title starts at its tab's edge, or right after a working or asking mark`, { skip }, async () => {
+    // Long enough for the widest tab; the mark is what an earlier build drew.
+    const label = "A session with a name that is much too long to fit in its tab";
+    const page = await strip(theme, 4, 0, { more: [{ working: true }, {}, { asking: true }, {}].map((state) => ({ label, mark: { colour: "blue", shape: "square" }, ...state })) });
+    const tabs = await page.run(() => [...document.querySelectorAll(".tab")].map((tab) => {
+      const box = tab.getBoundingClientRect();
+      const title = tab.querySelector(".tab-label").getBoundingClientRect();
+      const mark = tab.querySelector(".tab-mark");
+      const m = mark?.getBoundingClientRect();
+      return {
+        parts: [...tab.children].map((part) => part.className), width: box.width, from: title.left - box.left, title: title.width,
+        mark: mark && { from: m.left - box.left, gap: title.left - m.right, middle: Math.abs(m.top + m.height / 2 - (title.top + title.height / 2)) <= 1.5, text: mark.textContent, fill: getComputedStyle(mark).backgroundColor, ink: getComputedStyle(mark).color },
+      };
+    }));
+    assert.deepEqual(tabs.map((tab) => tab.parts), [["tab-mark working", "tab-label", "tab-close"], ["tab-label", "tab-close"], ["tab-mark asking", "tab-label", "tab-close"], ["tab-label", "tab-close"]]);
+    for (const tab of [tabs[1], tabs[3]]) assert.deepEqual([tab.width, tab.from, tab.title], [240, 13, 196]);
+    for (const tab of [tabs[0], tabs[2]]) {
+      assert.deepEqual([tab.width, tab.mark.from, tab.mark.gap, tab.mark.middle], [240, 13, 8, true]);
+      assert.ok(tab.title >= 178, `${tab.title}px for the title beside its mark`);
+    }
+    const [working, asking] = [tabs[0].mark, tabs[2].mark];
+    assert.deepEqual([working.text, asking.text, asking.fill], ["", "?", NONE], "a dot, and a question mark with no dot");
+    const { colours } = await tabStyles(page);
+    assert.equal(new Set([working.fill, asking.ink, colours["--accent"]]).size, 3, "each its own colour, and not the highlight's");
     await page.close();
   });
 

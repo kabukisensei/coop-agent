@@ -19,13 +19,13 @@ import { PiSession } from "./lib/pi-session.mjs";
 import { IMAGE_LIMITS, buildCommand } from "./lib/rpc-commands.mjs";
 import { listSessions, isSessionPath } from "./lib/sessions.mjs";
 import { ownerOf, markOpenElsewhere, SessionArbiter } from "./lib/session-owners.mjs";
-import { MAX_TABS, afterClose, chooseMark, moveTab, stripHeight, stripRows, tabFor, tabKey, tabLabel } from "./lib/tabs.mjs";
+import { MAX_TABS, afterClose, moveTab, stripHeight, stripRows, tabFor, tabKey, tabLabel } from "./lib/tabs.mjs";
 import { consoleProcess } from "./lib/terminal.mjs";
 import { resolveAsset, isAppUrl, CSP, APP_ORIGIN } from "./lib/serve.mjs";
 import { readBranch } from "./lib/git.mjs";
 import { listFiles, rankFiles } from "./lib/files.mjs";
 import { isTokyo } from "./renderer/styles/themes.mjs";
-import { fitToScreen, loadSettings, loadTabColours, saveSettings, saveTabColours, THEMES } from "./lib/settings.mjs";
+import { fitToScreen, loadSettings, saveSettings, THEMES } from "./lib/settings.mjs";
 import { changeRepos, pickDefaultChangeRepo, listChanges, listDrafts, fileDiff } from "./lib/changes.mjs";
 import { editorPlan } from "./lib/editors.mjs";
 import { readStandards, readSnapshot, readNote } from "./lib/standards-view.mjs";
@@ -104,8 +104,6 @@ const checkout = createHash("sha256").update(HERE.toLowerCase()).digest("hex").s
 app.setPath("userData", join(isAbsolute(dataRoot) ? dataRoot : join(app.getPath("appData"), "coop", "desktop"), checkout));
 const settingsFile = join(app.getPath("userData"), "settings.json");
 let settings = loadSettings(settingsFile);
-const tabColoursFile = join(app.getPath("userData"), "tab-colours.json");
-const tabColours = loadTabColours(tabColoursFile);
 
 // Match the native backing surface to the page while its styles load.
 function windowBackground() {
@@ -405,7 +403,7 @@ function addTab(frame, { spec, rawSpec, token, extraArgs = [], noticesShown = fa
   const contents = view.webContents;
   const state = {
     frame, win: frame.win, view, contents, tabId: nextTabId++, label: "", title: "", working: false, asking: false,
-    spec, rawSpec, token, pi: null, ready: false, queue: [], sessionFile: "", sessionId: "", mark: null, changes: [], changeRepo: null, changeDir: "", snapshots: new Map(), knowledgeRoots: new Map(), docs: null, build: null, vibeSet: "",
+    spec, rawSpec, token, pi: null, ready: false, queue: [], sessionFile: "", changes: [], changeRepo: null, changeDir: "", snapshots: new Map(), knowledgeRoots: new Map(), docs: null, build: null, vibeSet: "",
     // A second tab does not repeat the launch notices or the first-run Start menu.
     noticesShown,
     // One description per tab: the title, the companion's client and windowInfo read it.
@@ -570,9 +568,7 @@ async function currentSessionFile(state) {
     try {
       const pi = state.pi;
       const before = state.sessionFile;
-      const response = await pi.request({ type: "get_state" });
-      adoptSessionFile(state, pi, before, response);
-      adoptSessionId(state, pi, response);
+      adoptSessionFile(state, pi, before, await pi.request({ type: "get_state" }));
     } catch { /* fall back to the last known file */ }
   }
   return state.sessionFile;
@@ -584,17 +580,6 @@ function adoptSessionFile(state, pi, before, response) {
     state.sessionFile = response.data.sessionFile;
     state.sessionPending = false;
   }
-}
-
-/** The tab's mark on the strip comes from the session's id, which Pi reports with its state. */
-function adoptSessionId(state, pi, response) {
-  const id = response && response.success && response.data ? response.data.sessionId : "";
-  if (state.pi !== pi || typeof id !== "string" || !id || id === state.sessionId) return;
-  state.sessionId = id;
-  const isNew = !tabColours.has(id);
-  state.mark = chooseMark(id, state.frame.tabs.filter((tab) => tab !== state && tab.mark).map((tab) => tab.mark.colour), tabColours);
-  if (isNew) { try { saveTabColours(tabColoursFile, tabColours); } catch { /* the colour holds until coop closes */ } }
-  pushTabs(state.frame);
 }
 
 function isDialog(channel, payload) {
@@ -626,7 +611,7 @@ handle("coop:command", async (state, input) => {
   const pi = state.pi;
   const before = state.sessionFile;
   const response = await pi.request(command, { timeoutMs });
-  if (command.type === "get_state") { adoptSessionFile(state, pi, before, response); adoptSessionId(state, pi, response); }
+  if (command.type === "get_state") adoptSessionFile(state, pi, before, response);
   return piResult(response);
 });
 

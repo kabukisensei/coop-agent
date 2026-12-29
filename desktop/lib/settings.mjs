@@ -4,7 +4,6 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import { THEME_LABELS } from "../renderer/styles/themes.mjs";
 import { DAX_EDITORS } from "./editors.mjs";
-import { TAB_COLOURS } from "./tabs.mjs";
 
 // "auto" follows Windows' light or dark setting with the modern pair.
 export const THEMES = Object.freeze(Object.keys(THEME_LABELS));
@@ -57,22 +56,11 @@ export function loadSettings(file) {
   try { return normalize(JSON.parse(readFileSync(file, "utf8"))); } catch { return normalize({}); }
 }
 
-function writeJson(file, value) {
-  mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.tmp`;
-  writeFileSync(temp, JSON.stringify(value, null, 2) + "\n");
-  renameSync(temp, file);
-}
-
 export function saveSettings(file, settings) {
   const clean = normalize(settings);
-  writeJson(file, clean);
+  mkdirSync(dirname(file), { recursive: true });
+  const temp = `${file}.tmp`;
+  writeFileSync(temp, JSON.stringify(clean, null, 2) + "\n");
+  renameSync(temp, file);
   return clean;
 }
-
-/** The colour each session's tab was given (lib/tabs.mjs chooseMark), oldest first: a Map. */
-export function loadTabColours(file) {
-  try { return new Map(JSON.parse(readFileSync(file, "utf8")).filter(([id, colour]) => typeof id === "string" && TAB_COLOURS.includes(colour))); } catch { return new Map(); }
-}
-
-export function saveTabColours(file, colours) { writeJson(file, [...colours]); }

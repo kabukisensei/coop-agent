@@ -1,12 +1,11 @@
-// The Tokyo theme's tab marks and its lean status bar: which colour and shape a
-// session gets, what the MCP adapter's and the plan-usage extension's status
-// texts become, and that the other themes keep their own bar.
+// The Tokyo theme's tabs and its lean status bar: what each tab draws, what the
+// MCP adapter's and the plan-usage extension's status texts become, and that
+// the other themes keep their own bar.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { runInNewContext } from "node:vm";
 import { installLiveDom } from "./fixtures/fake-dom.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -22,127 +21,46 @@ const barFile = join(ROOT, "desktop", "renderer", "statusbar.mjs");
 const bar = existsSync(barFile) ? await import(pathToFileURL(barFile).href) : {};
 const { icon } = await import("../desktop/renderer/styles/icons.mjs");
 
-/** Session ids in the shape Pi makes them, the same ones on every run. */
-function sessionIds(count) {
-  return Array.from({ length: count }, (_, i) => {
-    const hex = (Math.imul(i + 1, 2654435761) >>> 0).toString(16).padStart(8, "0");
-    return `019b${hex.slice(0, 4)}-${hex.slice(4)}-7${hex.slice(1, 4)}-8${hex.slice(5)}-${String(i).padStart(12, "0")}`;
-  });
-}
+// --- Tabs ---------------------------------------------------------------------
 
-// --- Tab marks ----------------------------------------------------------------
-
-await check("tab mark: one session always gets the same colour and shape, wherever its tab is", () => {
-  const seen = new Map();
-  const strip = sessionIds(8).map((sessionId, i) => ({ tabId: i + 1, label: `t${i}`, sessionId, mark: tabs.chooseMark(sessionId, [], seen) }));
-  const marks = new Map(strip.map((tab) => [tab.tabId, tab.mark]));
-  for (const row of tabs.stripRows(tabs.moveTab(strip, strip[6], 0), strip[3])) assert.deepEqual([row.id, row.mark], [row.id, marks.get(row.id)]);
-  // Pinned, so a later change of the hash cannot quietly recolour sessions.
-  assert.deepEqual(tabs.tabMark("019b0000-0000-7000-8000-000000000001"), { colour: "green", shape: "up" });
-  assert.deepEqual(tabs.chooseMark("019b0000-0000-7000-8000-000000000001", [], new Map()), { colour: "green", shape: "up" });
+await check("tabs: no mark tells them apart, only the one in front is highlighted, and working and asking still show", async () => {
+  const list = document.createElement("ol");
+  list.setAttribute("id", "tabList");
+  const add = document.createElement("button");
+  add.setAttribute("id", "newTab");
+  const strip = document.createElement("nav");
+  strip.className = "tab-strip";
+  strip.append(list, add);
+  document.body.append(strip);
+  Object.assign(document, { querySelector: (selector) => document.body.querySelector(selector), addEventListener() {} });
+  const on = {};
+  window.coop = new Proxy({}, { get: (_, name) => (name.startsWith("on") ? (callback) => { on[name] = callback; } : async () => null) });
+  await import("../desktop/renderer/tabs.mjs");
+  const open = [{ working: true }, {}, { asking: true }, {}].map((state, i) => ({ tabId: i + 1, label: `Session ${i + 1}`, mark: { colour: "blue", shape: "square" }, ...state }));
+  const rows = tabs.stripRows(open, open[1]);
+  assert.deepEqual(Object.keys(rows[0]), ["id", "label", "working", "asking", "active"]);
+  on.onTheme({ theme: "tokyo-dark" });
+  // Even a row that still says how to draw one.
+  on.onTabs({ tabs: rows.map((row) => ({ ...row, mark: open[0].mark })), canAdd: true });
+  assert.deepEqual(list.children.map((tab) => tab.children.map((part) => part.className)), [
+    ["tab-mark working", "tab-label", "tab-close"], ["tab-label", "tab-close"], ["tab-mark asking", "tab-label", "tab-close"], ["tab-label", "tab-close"],
+  ]);
+  assert.deepEqual(list.children.map((tab) => [tab.classList.contains("active"), tab.getAttribute("aria-selected")]), [[false, "false"], [true, "true"], [false, "false"], [false, "false"]]);
+  strip.remove();
 });
 
-await check("tab mark: up to seven new sessions side by side all differ in colour, and an eighth still gets a mark", () => {
-  for (let run = 0; run < 50; run++) {
-    const seen = new Map();
-    const taken = [];
-    for (const id of sessionIds(400).slice(run * 8, run * 8 + 8)) taken.push(tabs.chooseMark(id, taken, seen).colour);
-    assert.equal(new Set(taken.slice(0, 7)).size, 7);
-    assert.ok(tabs.TAB_COLOURS.includes(taken[7]));
-  }
-});
-
-await check("tab mark: a session keeps its colour across a restart, whatever is open then", async () => {
-  const { loadTabColours, saveTabColours } = await import("../desktop/lib/settings.mjs");
-  const dir = mkdtempSync(join(tmpdir(), "coop-tab-colours-"));
+await check("tabs: a tab-colours.json left by an earlier build is neither read nor touched", async () => {
+  const { loadSettings, saveSettings } = await import("../desktop/lib/settings.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "coop-old-colours-"));
   try {
-    const file = join(dir, "data", "tab-colours.json");
-    const seen = loadTabColours(file);
-    const [a, b] = sessionIds(2);
-    const own = tabs.tabMark(a).colour;
-    const moved = tabs.chooseMark(a, [own], seen);
-    assert.notEqual(moved.colour, own, "its first choice was taken");
-    tabs.chooseMark(b, [], seen);
-    saveTabColours(file, seen);
-    const later = loadTabColours(file);
-    assert.deepEqual(tabs.chooseMark(a, [], later), moved, "alone");
-    assert.deepEqual(tabs.chooseMark(a, [...tabs.TAB_COLOURS], later), moved, "next to every colour");
-    writeFileSync(file, '[["x","mauve"],["y","red"],[3,"red"]]');
-    assert.deepEqual([...loadTabColours(file)], [["y", "red"]], "only what coop can draw is read back");
-    writeFileSync(file, "not json");
-    assert.equal(loadTabColours(file).size, 0);
+    const old = join(dir, "tab-colours.json");
+    writeFileSync(old, "not json");
+    saveSettings(join(dir, "settings.json"), { theme: "tokyo-dark" });
+    assert.equal(loadSettings(join(dir, "settings.json")).theme, "tokyo-dark");
+    assert.equal(readFileSync(old, "utf8"), "not json");
   } finally { rmSync(dir, { recursive: true, force: true }); }
-  const full = new Map(sessionIds(1000).map((id) => [id, "red"]));
-  tabs.chooseMark("one more", [], full);
-  assert.deepEqual([full.size, full.has("one more"), full.has(sessionIds(1)[0])], [1000, true, false], "the oldest goes first");
-});
-
-await check("tab mark: the colours and shapes are all used, about equally", () => {
-  const colours = new Map();
-  const pairs = new Map();
-  const ids = sessionIds(2800);
-  for (const id of ids) {
-    const { colour, shape } = tabs.tabMark(id);
-    assert.ok(tabs.TAB_COLOURS.includes(colour) && tabs.TAB_SHAPES.includes(shape));
-    colours.set(colour, (colours.get(colour) || 0) + 1);
-    pairs.set(`${colour} ${shape}`, (pairs.get(`${colour} ${shape}`) || 0) + 1);
-  }
-  assert.equal(colours.size, 7);
-  assert.equal(pairs.size, 7 * tabs.TAB_SHAPES.length);
-  for (const [colour, n] of colours) assert.ok(n > 300 && n < 500, `${colour}: ${n} of 2800, 400 expected`);
-  for (const [pair, n] of pairs) assert.ok(n > 50 && n < 160, `${pair}: ${n} of 2800, 100 expected`);
-});
-
-await check("tab mark: the strip gets a tab's mark once its session is known, and none before", () => {
-  const mark = { colour: "green", shape: "up" };
-  const [known, unknown] = tabs.stripRows([{ tabId: 1, label: "", sessionId: "one", mark }, { tabId: 2, label: "", sessionId: "", mark: null }], null);
-  assert.deepEqual(known.mark, mark);
-  assert.equal("mark" in unknown, false);
-});
-
-await check("tab mark: the main process takes the session id from Pi's own state, and redraws only on a change", () => {
-  const source = read("main.mjs").match(/function adoptSessionId\([\s\S]*?\n\}/)[0];
-  const pushed = [];
-  const saved = [];
-  const adopt = runInNewContext(`${source}\nadoptSessionId`, { pushTabs: (frame) => pushed.push(frame), chooseMark: tabs.chooseMark, tabColours: new Map(), tabColoursFile: "file", saveTabColours: (_, colours) => saved.push(colours.size) });
-  const pi = {};
-  const state = { pi, sessionId: "", mark: null };
-  state.frame = { tabs: [{ mark: tabs.tabMark("one") }, { mark: null }, state] };
-  adopt(state, pi, { success: true, data: { sessionId: "one" } });
-  adopt(state, pi, { success: true, data: { sessionId: "one" } });
-  assert.deepEqual([state.sessionId, pushed.length, saved.length], ["one", 1, 1]);
-  assert.notEqual(state.mark.colour, tabs.tabMark("one").colour, "the tab beside it has that colour");
-  adopt(state, {}, { success: true, data: { sessionId: "from the coop before a restart" } });
-  adopt(state, pi, { success: false });
-  adopt(state, pi, { success: true, data: {} });
-  assert.deepEqual([state.sessionId, pushed.length], ["one", 1]);
-});
-
-/** WCAG contrast of two #rrggbb colours. */
-function contrast(a, b) {
-  const light = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-  const [hi, lo] = [light(a), light(b)].sort((x, y) => y - x);
-  return (hi + 0.05) / (lo + 0.05);
-}
-
-await check("tab mark: every colour has a token in both Tokyo themes, readable on the strip, and a rule", () => {
-  const css = read("renderer", "styles", "themes.css");
-  const rules = read("renderer", "styles", "app.css");
-  for (const theme of ["tokyo-dark", "tokyo-light"]) {
-    const at = css.indexOf(`[data-theme="${theme}"]`);
-    const body = css.slice(at, css.indexOf("}", at));
-    const token = (name) => (body.match(new RegExp(`${name}: (#[0-9a-f]{6});`)) || [])[1];
-    const seen = new Set();
-    for (const colour of tabs.TAB_COLOURS) {
-      const value = token(`--tab-${colour}`);
-      assert.ok(value, `${theme} defines --tab-${colour}`);
-      assert.ok(contrast(value, token("--bg")) >= 3, `${theme} ${colour}: ${contrast(value, token("--bg")).toFixed(2)}`);
-      seen.add(value);
-    }
-    assert.equal(seen.size, 7, `${theme}: seven different colours`);
-  }
-  for (const colour of tabs.TAB_COLOURS) assert.ok(rules.includes(`[data-theme^="tokyo"] .tab-id[data-colour="${colour}"] { background: var(--tab-${colour}); }`), colour);
-  assert.match(rules, /\n\.tab-id \{ display: none; \}/, "the other themes draw no mark and keep their spacing");
+  for (const file of [["main.mjs"], ["lib", "settings.mjs"], ["lib", "tabs.mjs"], ["renderer", "tabs.mjs"]]) assert.doesNotMatch(read(...file), /tab-?colours/i, file.join("/"));
+  for (const file of ["app.css", "themes.css"]) assert.doesNotMatch(read("renderer", "styles", file), /\.tab-id\b|--tab-/, file);
 });
 
 // --- MCP ----------------------------------------------------------------------
@@ -323,4 +241,4 @@ await check("model control: Tokyo's mark is a change icon from the window's set,
 });
 
 if (failed) { console.error(`✗ ${failed} Tokyo tab and status bar test(s) failed`); process.exit(1); }
-console.log("✓ Tokyo tab marks and status bar");
+console.log("✓ Tokyo tabs and status bar");
