@@ -226,6 +226,7 @@
   --strip: #101119;
   --strip-tab: #1c1e2b;
   --strip-active: #27314f;
+  --your-text: #73daca;
 }
 
 /* Tokyo Day: tokyonight.nvim colors/day.lua and extras/lua/tokyonight_day.lua.
@@ -276,6 +277,7 @@
   --strip: #bfc6da;
   --strip-tab: #d0d5e3;
   --strip-active: #eef3ff;
+  --your-text: #00695c;
 }
 
 /* Shared by the desktop and phone task disclosures. The old caption is

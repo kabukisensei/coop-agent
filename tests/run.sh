@@ -486,6 +486,8 @@ if [ "${COOP_TEST_EXTENDED:-0}" = "1" ]; then
 
   echo "→ coop window: its spinners in headless Chrome (skips when no Chrome or Edge is installed)"
   node "$ROOT/tests/desktop-spinner-motion.test.mjs"
+  echo "→ coop window: the Tokyo tabs and messages in headless Chrome (skips when no Chrome or Edge is installed)"
+  node "$ROOT/tests/desktop-tokyo-look.test.mjs"
 fi
 
 # The real home and this checkout are as they were before the run (#135).

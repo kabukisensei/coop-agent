@@ -19,11 +19,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   cost moved to the context tooltip and are still in the session details. The
   other themes look the same as before.
 - **In the Tokyo theme your messages stand at the right, and your last one stays
-  in sight.** Each message you sent has a thin frame at the right edge, with its
-  files under it; coop's answers stay at the left. When you scroll through a long
-  answer and your message leaves the top, it stays there as one line. Click it, or
-  press Enter in the conversation, to read all of it; click again or press Esc to
-  make it one line. It goes away when you scroll back up to the message itself.
+  in sight.** Your messages are plain text in their own colour at the right
+  edge, without a box, with their files under them; coop's answers stay at the
+  left. When you scroll through a long answer and your message leaves the top,
+  it stays there as one line in a thin frame. Click it, or press Enter in the
+  conversation, to read all of it; click again or press Esc to make it one line.
+  It goes away when you scroll back up to the message itself.
 
 ### Fixed
 - **The phone catches up with the current task after a failed read:** if coop

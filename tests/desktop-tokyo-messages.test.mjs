@@ -391,12 +391,16 @@ function contrast(a, b) {
 /** The declarations of every rule for exactly this selector. */
 const rule = (selector) => css.split("\n").filter((line) => line.startsWith(`${selector} {`)).join("\n");
 
-await check("your messages: at the right in Tokyo, thin border, at most 80% wide, text left-aligned", () => {
+await check("your messages: text at the right in Tokyo with no box, at most 80% wide, left-aligned", () => {
   const T = '[data-theme^="tokyo"]';
   assert.match(rule(`${T} .msg.user`), /align-items: flex-end;/);
   const bubble = rule(`${T} .msg.user .bubble`);
   assert.match(bubble, /max-width: 80%;/);
-  assert.match(bubble, /border: 1px solid var\(--border-strong\);/);
+  assert.match(bubble, /(^|[ ;{])color: var\(--your-text\);/, "its own colour, as no box tells it apart");
+  assert.doesNotMatch(bubble, /border|background|padding|box-shadow/, "no box");
+  assert.match(css, /\[data-theme\^="tokyo"\] :is\(\.msg\.user \.bubble, [^)]*\) \{\n  padding: 0; background: none; border: 0; border-radius: 0;\n\}/, "and the shared bubble's is taken off");
+  assert.match(rule(`${T} :is(.msg-file, .msg.user .msg-meta)`), /border: 1px solid var\(--border-strong\);/, "files and images keep a frame of their own");
+  assert.match(css, /\.pinned-message \{[^}]*border: 1px solid var\(--border-strong\);[^}]*color: var\(--your-text\);/, "the pinned copy: the same colour, in its thin outline");
   assert.doesNotMatch(bubble, /text-align: (right|end)/);
   assert.match(rule(`${T} .msg-files`), /max-width: 80%; justify-content: end;/);
   assert.match(rule(`${T} .msg.user .bubble:empty`), /display: none;/, "only files: no empty box");
@@ -411,6 +415,14 @@ await check("your messages: every new rule is Tokyo's, with no colour of its own
   for (const line of lines) {
     for (const one of line.split("{")[0].split(/,(?![^(]*\))/).filter((part) => /\.pinned/.test(part))) assert.match(one, /\[data-theme\^="tokyo"\]/, line);
     assert.doesNotMatch(line, /#[0-9a-f]{3,8}\b|rgba?\(/, line);
+  }
+});
+
+await check("your messages: their colour reads on the conversation, and is not the answers' colour", () => {
+  for (const theme of ["tokyo-dark", "tokyo-light"]) {
+    const token = tokens(theme);
+    assert.ok(contrast(token("your-text"), token("bg")) >= 4.5, theme);
+    assert.notEqual(token("your-text"), token("text"));
   }
 });
 
