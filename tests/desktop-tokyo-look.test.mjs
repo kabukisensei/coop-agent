@@ -107,6 +107,25 @@ for (const theme of TOKYO) {
     await page.close();
   });
 
+  test(`${theme}: the new-tab button keeps the strip's look when no more tabs fit`, { skip }, async () => {
+    const page = await strip(theme, 12, 0, { canAdd: false });
+    const look = await page.run(async () => {
+      await Promise.all(document.getAnimations().map((fade) => fade.finished)); // to its disabled colours
+      const button = document.getElementById("newTab");
+      const s = getComputedStyle(button);
+      const sides = ["Top", "Right", "Bottom", "Left"].map((side) => [s[`border${side}Width`], s[`border${side}Style`], s[`border${side}Color`]].join(" "));
+      const probe = document.body.appendChild(document.createElement("i"));
+      const token = (name) => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+      return { off: button.disabled, sides: [...new Set(sides)], border: `1px solid ${token("--border-strong")}`, fill: s.backgroundColor, surface: token("--strip-tab"), ink: s.color, faint: token("--text-faint"), size: [button.offsetWidth, button.offsetHeight], cursor: s.cursor };
+    });
+    assert.equal(look.off, true);
+    assert.deepEqual(look.sides, [look.border], "a thin line all round, not the dashes of other disabled buttons");
+    assert.equal(look.fill, look.surface);
+    assert.deepEqual(look.size, [40, 32]);
+    assert.deepEqual([look.ink, look.cursor], [look.faint, "not-allowed"], "still seen to be off");
+    await page.close();
+  });
+
   test(`${theme}: the whole height of the strip selects a tab, and its own marks keep their tooltips`, { skip }, async () => {
     const page = await strip(theme, 3, 0);
     const hits = await page.run(() => {

@@ -452,6 +452,11 @@ await check("tabs: text, marks, borders and the highlight read on every surface 
   }
 });
 
+await check("tabs: with no room for another, the new-tab button keeps its shape in the strip and only its sign fades", () => {
+  const T = '[data-theme^="tokyo"]';
+  assert.match(rule(`${T} .tab-strip .tab-new:disabled`), /\{ color: var\(--text-faint\); background: var\(--strip-tab\); border: 1px solid var\(--border-strong\); \}$/);
+});
+
 await check("tabs: the strip's page keeps the tab in front in view when it is drawn, resized or enters Tokyo", () => {
   const strip = read("tabs.mjs");
   assert.match(strip, /\$\("newTab"\)\.disabled = !canAdd;\n  showActive\(\);/);

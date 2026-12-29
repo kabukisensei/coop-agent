@@ -1072,6 +1072,7 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 [data-theme^="tokyo"] :is(.tab-close, .tab-mark) { position: relative; }
 [data-theme^="tokyo"] .tab-close { width: 28px; height: 100%; margin-left: -6px; border-radius: var(--radius); color: var(--text-muted); }
 [data-theme^="tokyo"] .tab-strip .tab-new { width: 40px; margin-bottom: 3px; }
+[data-theme^="tokyo"] .tab-strip .tab-new:disabled { color: var(--text-faint); background: var(--strip-tab); border: 1px solid var(--border-strong); }
 [data-theme^="tokyo"] .tab:not(.active, :hover, :focus-within) .tab-close { opacity: 0; pointer-events: none; }
 [data-theme^="tokyo"] :is(.tab-close, .tab-new):focus-visible { outline-offset: -2px; }
 [data-theme^="tokyo"] .tab-close:is(:hover, :focus-visible) { background: none; color: var(--danger); }
