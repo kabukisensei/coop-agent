@@ -233,6 +233,8 @@ await check("usage: a reset days away is right in a zone half an hour off the te
 
 await check("usage: a reset clock from an unknown zone, or none, gives the countdown, never a wrong hour", () => inZone("America/New_York", () => {
   assert.equal(weekly("3d11h - Sat 1/2 6:55 AM"), "7d 18% left · resets in 3d11h", "written in US Central");
+  // Within the hour any zone's minute will do: 2h13m10s from 7:35:50 PM is 9:49 PM there, not 9:48.
+  assert.equal(usage("Usage: 5h: 62% | 7d: 80% | 5h ↺ 2h13m - 9:49 PM", AT + 40_000), `5h 62% left · resets ${time(FIVE + 60_000)}`);
   assert.equal(weekly("3d0h - soon"), "7d 18% left · resets in 3d0h");
 }));
 
