@@ -6,6 +6,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Fixed
+- **The phone catches up with the current task after a failed read:** if coop
+  could not read the session when the phone reconnected, the phone kept showing
+  an older task until the next todo change. It now tries again the next time
+  the phone refreshes.
 - **`coop uninstall` asks before it runs inside a session.** It deletes coop's
   agent folder, and with it the config that tells coop whether a SQL target is
   dev, test or production, so an agent that runs it (or `scripts/uninstall.ps1`
