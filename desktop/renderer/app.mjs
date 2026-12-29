@@ -1201,6 +1201,7 @@ function applyTheme({ theme, systemDark }) {
   autosize();
   renderTimeline();
   if (scroll !== null) box.scrollTop = scroll;
+  app.pin.place(); // renderTimeline placed it for the end
 }
 
 async function chooseTheme() {

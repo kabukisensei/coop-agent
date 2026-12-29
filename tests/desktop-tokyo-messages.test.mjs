@@ -327,6 +327,30 @@ await check("pinned message: the window places it after every redraw and gives i
   assert.match(keys, /\(box\.clientHeight - app\.pin\.height\) \* 0\.85/, "a page leaves out what the pinned message covers");
 });
 
+await check("pinned message: switching to Tokyo places it where the reader was, not at the end", () => {
+  const places = [];
+  const node = () => ({ replaceChildren() {}, append() {}, removeAttribute() {} });
+  const nodes = { timeline: { ...node(), scrollTop: 40, scrollHeight: 5000, clientHeight: 500 }, themePicker: node(), taskAnnouncement: node(), working: node(), moreActions: node() };
+  const box = nodes.timeline;
+  const scope = {
+    app: { info: {}, pin: { show() {}, place() { places.push(box.scrollTop); } } },
+    $: (id) => nodes[id] || null,
+    document: { querySelector: () => null },
+    isTokyo: (theme) => theme.startsWith("tokyo"),
+    nearBottom: () => false,
+    prompt: node,
+    el: node,
+    defaultPlaceholder: "",
+    // As in the window: a redraw goes to the end and places it there.
+    renderTimeline() { box.scrollTop = box.scrollHeight; scope.app.pin.place(); },
+  };
+  for (const name of ["applyWindowTheme", "renderProjectLabel", "renderModelControls", "renderAttachments", "renderWidgets", "renderBusy", "renderStatus", "autosize"]) scope[name] = () => {};
+  const applyTheme = new Function(...Object.keys(scope), `${app.match(/function applyTheme\([\s\S]*?\n\}/)[0]}\nreturn applyTheme;`)(...Object.values(scope));
+  applyTheme({ theme: "tokyo-dark", systemDark: true });
+  assert.equal(box.scrollTop, 40, "the reader's place");
+  assert.equal(places.at(-1), 40, "placed for it, without waiting for a scroll event");
+});
+
 // --- Messages at the right ----------------------------------------------------
 
 /** The declarations of every rule for exactly this selector. */
