@@ -194,4 +194,88 @@ await check("a live todo arriving during recovery wins on the phone", async () =
   assert.equal(panel.todoNext, "Live");
   assert.deepEqual(panel.todo, ["● Todos (0/1)", "└─ ○ Live"]);
 });
+// #713: a caption found in the messages is shown, but it is not the end of the
+// restoration while the tree that may hold a newer one could not be read.
+const REVIEW = { id: 1, subject: "Review", status: "pending" };
+const CHECKING = { ...REVIEW, status: "in_progress", activeForm: "checking" };
+const PENDING_ROWS = ["● Todos (0/1)", "└─ ○ Review"];
+const CHECKING_ROWS = ["● Todos (0/1)", "└─ ◐ Review (checking)"];
+const todoResult = (task) => ({ role: "toolResult", toolName: "todo", details: { tasks: [task], nextId: 2 } });
+const TODO_SCRIPT = { role: "toolResult", toolName: "codemode", details: { calls: [{ name: "todo", status: "ok" }] } };
+const messagesOk = (...messages) => ({ success: true, data: { messages } });
+const treeOk = (task) => ({ success: true, data: { leafId: "leaf", tree: [
+  { entry: { id: "saved", type: "custom", customType: "rpiv-todo-state", data: { tasks: [task], nextId: 2 } }, children: [{ entry: { id: "leaf", type: "message" } }] },
+] } });
+const TREE_FAILED = { success: false, error: "SYNTHETIC_TREE_FAILURE" };
+/** Each answer is a response, a promise or an Error to reject with; the last one repeats. */
+function resuming({ messages = [messagesOk(todoResult(REVIEW), TODO_SCRIPT)], trees }) {
+  const { pi, hub } = fixture();
+  const answers = { get_messages: [...messages], get_tree: [...trees] };
+  const plain = pi.request.bind(pi);
+  pi.request = (command) => {
+    const queue = answers[command.type];
+    if (!queue) return plain(command);
+    pi.sent.push(command);
+    const answer = queue.length > 1 ? queue.shift() : queue[0];
+    return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+  };
+  return { pi, hub, treeReads: () => pi.sent.filter((c) => c.type === "get_tree").length, rows: async () => (await hub.snapshot()).panel.todo };
+}
+const liveTodo = (pi, task) => pi.emit("event", { type: "tool_execution_end", toolName: "todo", toolCallId: "live", result: { details: { tasks: [task], nextId: 2 } } });
+
+for (const [how, failure] of [["refused", TREE_FAILED], ["rejected", new Error("SYNTHETIC_TREE_TIMEOUT")]]) {
+  await check(`a ${how} todo tree read is retried by the next snapshot, once it succeeds never again`, async () => {
+    const { hub, treeReads, rows } = resuming({ trees: [failure, treeOk(CHECKING)] });
+    assert.deepEqual(await rows(), PENDING_ROWS, "the older caption stays visible meanwhile");
+    assert.equal(treeReads(), 1);
+    assert.deepEqual(await rows(), CHECKING_ROWS);
+    assert.equal(treeReads(), 2);
+    hub.onPiEvent({ type: "agent_start" });
+    const third = await hub.snapshot();
+    assert.deepEqual(third.panel.todo, CHECKING_ROWS);
+    assert.equal(third.panel.todoActivity, "Checking");
+    assert.equal(treeReads(), 2);
+  });
+}
+await check("control: a todo tree read that succeeds first time is the only one", async () => {
+  const { treeReads, rows } = resuming({ trees: [treeOk(CHECKING)] });
+  assert.deepEqual(await rows(), CHECKING_ROWS);
+  assert.deepEqual(await rows(), CHECKING_ROWS);
+  assert.equal(treeReads(), 1);
+});
+await check("a live todo arriving while the todo tree is retried is not overwritten", async () => {
+  const retry = deferred();
+  const { pi, hub, treeReads, rows } = resuming({ trees: [TREE_FAILED, retry.promise] });
+  await rows();
+  const second = hub.snapshot();
+  for (let i = 0; i < 50 && treeReads() < 2; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(treeReads(), 2, "the retry is in flight");
+  liveTodo(pi, { ...REVIEW, subject: "Live" });
+  retry.resolve(treeOk(CHECKING));
+  assert.deepEqual((await second).panel.todo, ["● Todos (0/1)", "└─ ○ Live"]);
+  assert.deepEqual(await rows(), ["● Todos (0/1)", "└─ ○ Live"]);
+  assert.equal(treeReads(), 2);
+});
+await check("a live todo after a failed todo tree read ends the retries", async () => {
+  const { pi, treeReads, rows } = resuming({ trees: [TREE_FAILED, treeOk(CHECKING)] });
+  await rows();
+  liveTodo(pi, { ...REVIEW, subject: "Live" });
+  assert.deepEqual(await rows(), ["● Todos (0/1)", "└─ ○ Live"]);
+  assert.equal(treeReads(), 1);
+});
+await check("a failed message read during the retry keeps the caption and the retry", async () => {
+  const history = messagesOk(todoResult(REVIEW), TODO_SCRIPT);
+  const { treeReads, rows } = resuming({ messages: [history, { success: false }, history], trees: [TREE_FAILED, treeOk(CHECKING)] });
+  assert.deepEqual(await rows(), PENDING_ROWS);
+  assert.deepEqual(await rows(), PENDING_ROWS);
+  assert.equal(treeReads(), 1);
+  assert.deepEqual(await rows(), CHECKING_ROWS);
+  assert.equal(treeReads(), 2);
+});
+await check("a retried todo tree with no saved list keeps the caption and ends the retries", async () => {
+  const history = messagesOk(todoResult(REVIEW), TODO_SCRIPT);
+  const { treeReads, rows } = resuming({ messages: [history, messagesOk({ role: "compactionSummary" })], trees: [TREE_FAILED, { success: true, data: { tree: [] } }] });
+  for (let i = 0; i < 3; i++) assert.deepEqual(await rows(), PENDING_ROWS);
+  assert.equal(treeReads(), 2);
+});
 console.log(`✓ companion async authorization: ${checks} checks`);

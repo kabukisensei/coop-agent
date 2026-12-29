@@ -5,6 +5,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **The phone catches up with the current task after a failed read:** if coop
+  could not read the session when the phone reconnected, the phone kept showing
+  an older task until the next todo change. It now tries again the next time
+  the phone refreshes.
+
 ## [0.48.0] — 2026-12-17
 
 ### Added
