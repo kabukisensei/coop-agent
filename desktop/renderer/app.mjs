@@ -16,6 +16,7 @@ import { mountDocs } from "./pane-docs.mjs";
 import { makeResizer, sidebarMaxWidth } from "./resize.mjs";
 import { attachmentNote } from "./attach-note.mjs";
 import { widgetView } from "./widgets.mjs";
+import { USAGE_STATUS, contextItem, tokyoStatus } from "./statusbar.mjs";
 import { COLLAPSE_KEY, TODO_TOOL, applyTodoResult, createTodos, needsTodoTree, restingTask, startTurn, todoChecklist, todoLines, todosFromMessages, todosFromTree, workingTask } from "./todos.mjs";
 import { setupItems, setupItem, setupSummary, noticeNotes, EXAMPLES } from "./welcome.mjs";
 import { parseConfirm, confirmLabels, parseQuestionSelect, parseQuestionMulti, multiAnswer } from "./dialogs.mjs";
@@ -39,6 +40,7 @@ const app = {
   commands: [],
   sessions: [],
   statuses: new Map(),
+  usageAt: 0, // when the plan-usage status last came: its countdown runs from then (statusbar.mjs)
   widgets: new Map(),
   checklistCollapsed: true,
   widgetsCollapsed: false, // Alt+T: the widgets above the prompt show only their first line
@@ -241,6 +243,7 @@ function onUiRequest(request) {
     case "setStatus": {
       const key = String(request.statusKey || "");
       if (request.statusText) app.statuses.set(key, clean(request.statusText)); else app.statuses.delete(key);
+      if (key === USAGE_STATUS) app.usageAt = Date.now();
       renderStatus();
       break;
     }
@@ -1065,26 +1068,27 @@ function renderBusy() {
   box.hidden = !queued.length;
   box.replaceChildren(...queued.map(([kind, text]) => el("div", { class: "queued" }, el("span", { class: "chip", text: kind }), el("span", { class: "queued-text", text }))),
     el("button", { type: "button", class: "btn link", text: "Edit queued (Alt+Up)", onclick: dequeue }));
+  if (tokyoActive()) renderStatus();
 }
 
 function renderStatus() {
   const bar = $("statusbar");
-  const parts = [];
+  const state = app.running ? (app.tl.busy ? "Working" : "Ready") : "Stopped";
   const stats = app.stats;
-  if (stats && stats.contextUsage && stats.contextUsage.contextWindow) {
-    const pct = Math.max(0, Math.min(100, Math.round(stats.contextUsage.percent || 0)));
-    const fill = el("span", { class: "meter-fill" });
-    fill.style.width = `${pct}%`; // CSSOM: the page's CSP allows no inline style attributes
-    parts.push(el("span", { class: `status-item context ${pct >= 80 ? "high" : ""}`, title: `${formatTokens(stats.contextUsage.tokens)} of ${formatTokens(stats.contextUsage.contextWindow)} tokens in context` },
-      el("span", { class: "meter" }, fill), el("span", { text: `${pct}% context` })));
+  if (tokyoActive()) {
+    fill(bar, tokyoStatus({ version: app.info && app.info.version, state, stats, statuses: app.statuses, usageAt: app.usageAt }));
+    return;
   }
+  const parts = [];
+  const context = contextItem(stats);
+  if (context) parts.push(context);
   if (stats && stats.tokens) parts.push(el("span", { class: "status-item", title: "Tokens this session: in / out", text: `${formatTokens(stats.tokens.input)} in, ${formatTokens(stats.tokens.output)} out` }));
   if (stats && Number(stats.cost) > 0) parts.push(el("span", { class: "status-item", text: `$${Number(stats.cost).toFixed(2)}` }));
   for (const [key, text] of app.statuses) {
     const lead = splitGlyph(text);
     parts.push(el("span", { class: "status-item ext", title: key }, lead.icon ? icon(lead.icon) : null, el("span", { class: "status-text", text: lead.text })));
   }
-  const left = el("span", { class: "status-left" }, el("span", { class: "status-item status-brand", text: `coop${app.info && app.info.version ? ` v${app.info.version}` : ""}` }), el("span", { class: "status-item", text: app.running ? (app.tl.busy ? "Working" : "Ready") : "Stopped" }));
+  const left = el("span", { class: "status-left" }, el("span", { class: "status-item status-brand", text: `coop${app.info && app.info.version ? ` v${app.info.version}` : ""}` }), el("span", { class: "status-item", text: state }));
   bar.replaceChildren(left, el("span", { class: "status-right" }, parts));
 }
 
@@ -1189,6 +1193,7 @@ function applyTheme({ theme, systemDark }) {
   if (entering) box.append(el("div", { id: "readingColumn", class: "timeline reading-column" }));
   renderWidgets();
   renderBusy();
+  renderStatus();
   autosize();
   renderTimeline();
   if (scroll !== null) box.scrollTop = scroll;
@@ -1357,6 +1362,8 @@ async function sessionInfo() {
     ["Auto-compact", s.autoCompactionEnabled ? "On" : "Off"],
     ["Steering", DELIVERY[s.steeringMode] || s.steeringMode || ""],
     ["Follow-ups", DELIVERY[s.followUpMode] || s.followUpMode || ""],
+    // Tokyo's bar shortens these; the whole texts stay readable here without a mouse.
+    ...(tokyoActive() ? [...app.statuses.values()].map((text) => ["Status", splitGlyph(text).text]) : []),
   ].filter(([, value]) => value !== undefined && value !== "");
   openModal({
     title: "This session",

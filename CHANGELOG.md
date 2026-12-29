@@ -5,6 +5,18 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **The Tokyo theme's tabs are easy to tell apart, and its bottom bar shows only
+  what you check.** Each tab has its own small coloured shape, which stays with
+  that session when you move the tab or restart coop; the working dot and the
+  question mark sit beside it. The model button shows a "change" icon instead of
+  a small arrow. The bottom bar now reads: version, Ready or Working, context
+  used with its meter, MCP servers as connected of enabled (`6/6`, in the warning
+  colour when some are not connected), and, on a ChatGPT plan, what is left and
+  when it resets in your own time, such as `5h 62% left · resets 3:40 PM`. Tokens
+  and cost moved to the context tooltip and are still in the session details. The
+  other themes look the same as before.
+
 ### Fixed
 - **The phone catches up with the current task after a failed read:** if coop
   could not read the session when the phone reconnected, the phone kept showing

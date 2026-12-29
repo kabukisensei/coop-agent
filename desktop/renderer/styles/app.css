@@ -1352,10 +1352,8 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 }
 [data-theme^="tokyo"] .status-brand { color: inherit; font-weight: 400; }
 [data-theme^="tokyo"] .status-right { font-variant-numeric: tabular-nums; }
-[data-theme^="tokyo"] .busy .status-brand + .status-item { display: none; }
 [data-theme^="tokyo"] .statusbar:is(:hover, :focus-within) { color: var(--text-strong); }
-[data-theme^="tokyo"] .context.high { color: var(--warning); }
-[data-theme^="tokyo"] .meter { display: none; }
+[data-theme^="tokyo"] :is(.context.high, .mcp.short) { color: var(--warning); }
 [data-theme^="tokyo"] .status-item .icon { width: 12px; height: 12px; }
 
 /* Review, warnings and decisions. */
