@@ -29,10 +29,10 @@ const DIFF = ["--no-color", "--no-ext-diff", "--no-textconv", "--relative", "-M"
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 export const LIMITS = Object.freeze({ files: 2000, untracked: 500, diffBytes: 4 * 1024 * 1024, newFileBytes: 512 * 1024 });
 
-function git(cwd, args, { execFileImpl = execFile, maxBuffer = LIMITS.diffBytes } = {}) {
+function git(cwd, args, { execFileImpl = execFile, maxBuffer = LIMITS.diffBytes, env } = {}) {
   return new Promise((resolve) => {
-    execFileImpl("git", [...GIT, ...args], { cwd, windowsHide: true, timeout: 20_000, maxBuffer, encoding: "utf8" }, (error, stdout, stderr) => {
-      resolve({ ok: !error, tooLarge: Boolean(error && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"), stdout: String(stdout || ""), stderr: String(stderr || "") });
+    execFileImpl("git", [...GIT, ...args], { cwd, windowsHide: true, timeout: 20_000, maxBuffer, encoding: "utf8", ...(env ? { env } : {}) }, (error, stdout, stderr) => {
+      resolve({ ok: !error, code: error ? error.code : 0, tooLarge: Boolean(error && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"), stdout: String(stdout || ""), stderr: String(stderr || "") });
     });
   });
 }
@@ -72,30 +72,56 @@ export function parseNumstat(text) {
 
 async function base(cwd, options) {
   const head = await git(cwd, ["rev-parse", "--verify", "-q", "HEAD"], options);
-  return head.ok && head.stdout.trim() ? "HEAD" : EMPTY_TREE;
+  if (head.ok && head.stdout.trim()) return "HEAD";
+  // Exit 1 is git's answer for "no commit yet". Any other failure is not: the
+  // diff against HEAD then works or fails by itself, instead of listing every
+  // file as added.
+  return head.ok || head.code === 1 ? EMPTY_TREE : "HEAD";
 }
+
+// A `-z` read's whole records: a read that failed or overflowed can stop in the
+// middle of a path, and that piece is not a file.
+function records(read) {
+  return read.ok ? read.stdout : read.stdout.slice(0, read.stdout.lastIndexOf("\0") + 1);
+}
+
+// Git's own statement that no repository holds the folder. "not a git
+// repository: <path>" is a broken link to one (a worktree), so not that.
+const NOT_A_REPOSITORY = /not a git repository(?!: )/i;
 
 /**
  * The folder's changes: { repo: false } outside a git repository, otherwise
  * { repo: true, files: [{ path, oldPath?, status, added, removed, binary }],
  * truncated }. Untracked files that git does not ignore are listed as "new".
+ *
+ * A read that failed or overflowed adds `incomplete`, the parts git did not
+ * finish: "tracked" (name-status), "counts" (numstat), "untracked" (ls-files);
+ * the rows that were read stay. Without `incomplete` every read finished. Counts
+ * git did not give are null (unknown), never 0. When git could not even say
+ * whether this is a repository: { repo: null, files: [], truncated: false,
+ * incomplete: ["repository"], error } (`error` is git's reason, or "").
  */
 export async function listChanges(cwd, options = {}) {
-  // Both probes at once: base() answers the empty tree outside a repository too.
-  const [top, against] = await Promise.all([git(cwd, ["rev-parse", "--show-toplevel"], options), base(cwd, options)]);
-  if (!top.ok) return { repo: false, files: [], truncated: false };
+  // Both probes at once (outside a repository base()'s answer is not used). The
+  // first in English, whatever the person's language: its words are matched.
+  const [top, against] = await Promise.all([git(cwd, ["rev-parse", "--show-toplevel"], { ...options, env: { ...process.env, LC_ALL: "C" } }), base(cwd, options)]);
+  if (!top.ok) {
+    if (NOT_A_REPOSITORY.test(top.stderr)) return { repo: false, files: [], truncated: false };
+    return { repo: null, files: [], truncated: false, incomplete: ["repository"], error: (top.stderr.match(/^fatal: .*$/m) || [""])[0].trim() };
+  }
   const [names, counts, others] = await Promise.all([
     git(cwd, ["diff", ...DIFF, "--name-status", "-z", against, "--", "."], options),
     git(cwd, ["diff", ...DIFF, "--numstat", "-z", against, "--", "."], options),
     git(cwd, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."], options),
   ]);
-  const stats = parseNumstat(counts.stdout);
-  const files = parseNameStatus(names.stdout).map((entry) => ({ ...entry, ...(stats.get(entry.path) || { added: 0, removed: 0, binary: false }) }));
-  const untracked = others.stdout.split("\0").filter(Boolean);
+  const stats = parseNumstat(records(counts));
+  const files = parseNameStatus(records(names)).map((entry) => ({ ...entry, ...(stats.get(entry.path) || { added: null, removed: null, binary: null }) }));
+  const untracked = records(others).split("\0").filter(Boolean);
   for (const path of untracked.slice(0, LIMITS.untracked)) files.push({ status: "new", path, added: 0, removed: 0, binary: false });
   files.sort((a, b) => a.path.localeCompare(b.path));
-  const truncated = files.length > LIMITS.files || untracked.length > LIMITS.untracked || names.tooLarge || counts.tooLarge;
-  return { repo: true, files: files.slice(0, LIMITS.files), truncated };
+  const truncated = files.length > LIMITS.files || untracked.length > LIMITS.untracked || names.tooLarge || counts.tooLarge || others.tooLarge;
+  const incomplete = [...(names.ok ? [] : ["tracked"]), ...(counts.ok ? [] : ["counts"]), ...(others.ok ? [] : ["untracked"])];
+  return { repo: true, files: files.slice(0, LIMITS.files), truncated, ...(incomplete.length ? { incomplete } : {}) };
 }
 
 /**
@@ -150,7 +176,8 @@ export function changeRepos(cwd) {
 
 /**
  * The repository to show when the panel has no choice yet: the open folder's
- * own, else the first repository one level down with changes, else the first.
+ * own, else the first repository one level down with changes, else the first
+ * that could not be read completely (it may have some), else the first.
  */
 export async function defaultChangeRepo(repos, options = {}) {
   return (await pickDefaultChangeRepo(repos, options)).repo;
@@ -163,12 +190,14 @@ export async function pickDefaultChangeRepo(repos, options = {}) {
   if (!repos.length) return { repo: null, result: null };
   if (repos[0].id === "") return { repo: repos[0], result: null };
   let first = null;
+  let unsure = null;
   for (const repo of repos) {
     const result = await listChanges(repo.dir, options);
     if (!first) first = result;
     if (result.files.length) return { repo, result };
+    if (!unsure && result.incomplete) unsure = { repo, result };
   }
-  return { repo: repos[0], result: first };
+  return unsure || { repo: repos[0], result: first };
 }
 
 /** A new file's text as a diff that adds every line. */
