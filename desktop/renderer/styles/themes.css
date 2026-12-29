@@ -216,6 +216,13 @@
   --shadow-soft: 0 2px 5px #0c0e143d, 0 10px 28px #0c0e1459;
   --tn-rail: #24283b;
   --tn-shade: #0c0e14b8;
+  --tab-blue: #7aa2f7;
+  --tab-cyan: #7dcfff;
+  --tab-green: #9ece6a;
+  --tab-purple: #bb9af7;
+  --tab-orange: #ff9e64;
+  --tab-red: #f7768e;
+  --tab-yellow: #e0af68;
 }
 
 /* Tokyo Day: tokyonight.nvim colors/day.lua and extras/lua/tokyonight_day.lua.
@@ -256,6 +263,13 @@
   --shadow-soft: 0 2px 5px #19264812, 0 10px 28px #1926481a;
   --tn-rail: #c1c9df;
   --tn-shade: #19264855;
+  --tab-blue: #2e5fd0;
+  --tab-cyan: #007197;
+  --tab-green: #587539;
+  --tab-purple: #7847bd;
+  --tab-orange: #b15c00;
+  --tab-red: #c64343;
+  --tab-yellow: #8c6c3e;
 }
 
 /* Shared by the desktop and phone task disclosures. The old caption is

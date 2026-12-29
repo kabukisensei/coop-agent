@@ -4,7 +4,7 @@
 // them: the name, a dot while coop works, a mark while it waits on a question.
 // A tab can be dragged along the strip to a new place (the main process keeps
 // the order, so Ctrl+1..9 follow it); Ctrl+Shift+PageUp/PageDown move it too.
-import { applyWindowTheme as applyTheme } from "./styles/themes.mjs";
+import { applyWindowTheme as applyTheme, tokyoActive } from "./styles/themes.mjs";
 
 const coop = window.coop;
 const $ = (id) => document.getElementById(id);
@@ -27,6 +27,11 @@ function state(tab) {
   if (tab.asking) return el("span", { class: "tab-mark asking", title: "coop is asking you something", text: "?" });
   if (tab.working) return el("span", { class: "tab-mark working", title: "coop is working" });
   return null;
+}
+
+/** The session's own colour and shape (Tokyo only: hidden in the other themes). The name and tooltip say which session it is. */
+function mark(tab) {
+  return tab.mark ? el("span", { class: "tab-id", "data-colour": tab.mark.colour, "data-shape": tab.mark.shape, "aria-hidden": "true" }) : null;
 }
 
 /** The index a tab dropped at `clientX` takes: before the first tab whose middle is right of the pointer. */
@@ -81,7 +86,7 @@ function render(tabs) {
     const close = el("button", { type: "button", class: "tab-close", title: "Close this tab (Ctrl+W)", "aria-label": `Close ${tab.label}`, tabindex: "-1" }, el("span", { "aria-hidden": "true", text: "×" }));
     close.addEventListener("click", (event) => { event.stopPropagation(); coop.stripClose(tab.id); });
     const item = el("li", { class: `tab${tab.active ? " active" : ""}${tab.asking ? " asking" : ""}${drag && drag.id === tab.id ? " dragging" : ""}`, role: "tab", "aria-selected": tab.active ? "true" : "false", tabindex: tab.active ? "0" : "-1", title: `${tab.label}\nDrag to move this tab (Ctrl+Shift+PageUp/PageDown)`, draggable: "true", "data-tab-id": String(tab.id) },
-      state(tab), el("span", { class: "tab-label", text: tab.label }), close);
+      mark(tab), state(tab), el("span", { class: "tab-label", text: tab.label }), close);
     item.addEventListener("click", () => coop.stripSelect(tab.id));
     item.addEventListener("dragstart", (event) => {
       drag = { id: tab.id, index: -1 };
@@ -97,6 +102,8 @@ function render(tabs) {
     return item;
   }));
   $("newTab").disabled = !canAdd;
+  // Tokyo's strip scrolls when the tabs do not fit: keep the selected one in view.
+  if (tokyoActive() && !drag) $("tabList").querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 function update(data) {
