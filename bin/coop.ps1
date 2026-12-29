@@ -373,13 +373,17 @@ function Invoke-CoopCleanupCommand {
   }
   if ($days -le 0) { Coop-Info "cleanup is off: coop keeps every session, backup and draft (turn it on: coop cleanup days $script:CoopCleanupDefaultDays)" }
   else { Coop-Info "coop removes sessions, backups and drafts older than $days days, and its own leftovers, once a day when it starts (change: coop cleanup days <N>; off: coop cleanup off)" }
-  $rows = @(Invoke-CoopCleanup -Days $days -DryRun)
-  foreach ($r in $rows) {
-    $total = $r.Files + $r.Kept
-    $bytes = $r.Bytes + $r.KeptBytes
-    $due = if ($days -gt 0) { "; $($r.Files) older than $($r.Days) days ($(Format-CoopBytes $r.Bytes))" } else { '' }
+  foreach ($r in @(Get-CoopCleanupListing -Days $days)) {
+    if ($r.Unreadable -and $r.Count -eq 0) { Coop-Warn "$($r.Name): unreadable ($($r.Unreadable))   $($r.Root)"; continue }
+    $unit = if ($r.Whole) { 'folder(s)' } else { 'file(s)' }
+    $rule = "older than $($r.Days) days"
+    if ($r.Name -ceq 'large backups') { $rule = "of $(Format-CoopBytes (Get-CoopLargeBackupBytes)) or more $rule" }
+    if ($r.Name -ceq 'old window data') { $rule = "not opened for $($r.Days) days and not the last one used" }
+    $due = if ($days -gt 0) { "; $($r.Due) $rule ($(Format-CoopBytes $r.DueBytes))" } else { '' }
     if ($days -gt 0 -and $r.Folders -gt 0) { $due += "; $($r.Folders) empty folder(s) due" }
-    Coop-Info "$($r.Name): $total file(s), $(Format-CoopBytes $bytes)$due   $($r.Root)"
+    if ($r.Note) { $due = "; $($r.Note)" }
+    $line = "$($r.Name): $($r.Count) $unit, $(Format-CoopBytes $r.Bytes)$due   $($r.Root)"
+    if ($r.Unreadable) { Coop-Warn "$line; $($r.Skipped) folder(s) could not be read" } else { Coop-Info $line }
   }
 }
 

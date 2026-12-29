@@ -4557,14 +4557,15 @@ const COOP_PROGRAM = /(?<![A-Za-z0-9_.-])coop(?:\.(?:cmd|ps1|exe|bat))?(?![A-Za-
  *  session from rewriting it: the two scripts behind `coop sync` and `coop
  *  onboard`, coop's own scripts that run the first of them (`scripts/update.ps1`,
  *  `scripts/install.ps1`, `scripts/doctor.ps1`), and the two functions that do
- *  the writing. */
-const MCP_CONFIG_SCRIPT = /(?<![A-Za-z0-9_-])(?:sync\.ps1|onboard\.py|scripts[\\/]+(?:update|install|doctor)\.ps1|Update-CoopManagedMcpConfig|refresh_mcp)(?![A-Za-z0-9_-])/i;
+ *  the writing. `scripts/uninstall.ps1` deletes the config with the agent folder. */
+const MCP_CONFIG_SCRIPT = /(?<![A-Za-z0-9_-])(?:sync\.ps1|onboard\.py|scripts[\\/]+(?:update|install|doctor|uninstall)\.ps1|Update-CoopManagedMcpConfig|refresh_mcp)(?![A-Za-z0-9_-])/i;
 /** coop subcommands that are no launch and leave the config as it is (the
  *  dispatch table at the end of bin/coop.ps1). Every other first word, and no
  *  word at all, starts Pi, and a launch writes the config again from
  *  `.coop/project.yml`, which a session can edit; so do `sync`, `onboard`,
- *  `desktop` and `launch-spec` as far as this check goes. */
-const COOP_KEEPS_MCP_CONFIG = new Set(["--no-launch", "doctor", "update", "install", "web", "profile", "teamai", "context-budget", "unlock-prod", "init", "project", "folders", "startup", "cleanup", "settings", "new-skill", "new-prompt", "release", "data-doc", "catalog", "schema", "support", "feedback", "fabric", "fab", "add", "remove", "uninstall", "list", "config", "pi", "version", "--version", "-V", "help", "--help", "-h"]);
+ *  `desktop` and `launch-spec` as far as this check goes. `uninstall` is not
+ *  here: it deletes the agent folder with the config in it. */
+const COOP_KEEPS_MCP_CONFIG = new Set(["--no-launch", "doctor", "update", "install", "web", "profile", "teamai", "context-budget", "unlock-prod", "init", "project", "folders", "startup", "cleanup", "settings", "new-skill", "new-prompt", "release", "data-doc", "catalog", "schema", "support", "feedback", "fabric", "fab", "add", "remove", "list", "config", "pi", "version", "--version", "-V", "help", "--help", "-h"]);
 
 /** Is this simple command coop itself with a subcommand that leaves the config
  *  as it is? `coop dev <x>` is `<x>`, as bin/coop.ps1 unwraps it (`coop dev` alone
