@@ -22,7 +22,9 @@ approve the spec.
    `FK{DimensionName}` references, nullable columns by default, no identity column
    without a reason, non-unique indexes on join columns, and a load that never
    leaves an empty or partial table, kept lean (no `TRY`/`CATCH`, `THROW` or
-   defensive checks unless the project's standards ask). Mark each SQL edit with the coop comment line.
+   defensive checks unless the project's standards ask). Fence each SQL edit:
+   `-- > Begin <Name> via coop <date>`, why it was asked, the code,
+   `-- < End <Name> via coop <date>`.
 5. **Self-check** the files against the same standards, name any deviation and its
    reason, and give me separate test queries that verify the row count and grain on dev.
 6. If I want it in the model, continue with `/model-table`.

@@ -86,8 +86,12 @@ covers the listed tables only; the guardrails still ask at each write.
    the client's backup folder (never inside a repository). Follow `sql_source` checkout
    when SQL source control is on.
 2. `ALTER` the view: uncomment only the approved lines; keep every other line,
-   expression and enum block as is; add one `-- coop YYYY-MM-DD: <columns> for <user>`
-   line beside them. Read the definition back and compare it with the expected diff.
+   expression and enum block as is. Fence the uncommented lines with
+   `-- > Begin <Name> via coop <date>` and `-- < End <Name> via coop <date>`
+   (`<Name>` is `git config user.name`, never a nickname), first a comment on why the
+   columns were asked for. The commented column lines are not stale comments: never tidy
+   them away; only an earlier coop fence is tidied (SQL Conventions). Read the definition
+   back and compare it with the expected diff.
 3. Run the regenerate pipeline with the resolved parameters (`fab job run`, or the
    Fabric jobs API / `az rest` for Data Factory, parameters in the pipeline's own
    parameter object). Save the run id. Never resubmit a run whose acceptance is unclear;

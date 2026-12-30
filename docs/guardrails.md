@@ -35,7 +35,7 @@ SQL source control off (the default): read definitions from live dev and apply a
 
 ## Mark your SQL edits
 
-Every module you change (a table: in its change script) gets one comment line next to the change: `-- coop YYYY-MM-DD for <user>: <what and why>`. One line per change: no running log, no banner before `CREATE`. With the `Prepared-by:` trailer `sql_source commit` adds, the team sees where coop was involved.
+Fence each module change (a table: its change script): `-- > Begin <Name> via coop <date>`, why it was asked, the code, `-- < End <Name> via coop <date>`. `<Name>` is `git config user.name`, never a nickname; unset: ask. Comments say why, never what. Plan and tidy the module's old ones (SQL Conventions).
 
 ## Lean SQL
 

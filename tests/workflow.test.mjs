@@ -140,6 +140,34 @@ assert.ok(guardrails.includes("/explain"), "guardrails reference /explain prompt
 assert.ok(guardrails.includes("does not expire after each internal step"), "guardrails preserve slice approval");
 assert.ok(guardrails.includes("messages are non-blocking"), "guardrails forbid progress checkpoints from ending a slice");
 
+// SQL comments: a fence names the real person and the date, the comment says why, and
+// every place that names the marker names the same form (the wiki's SQL Conventions).
+const fence = /`-- > Begin <Name> via coop <date>`[\s\S]{0,60}`-- < End <Name> via coop <date>`/;
+const oldMarker = /for <user>|-- coop YYYY|coop\s+comment\s+line/;
+const sqlEdits = guardrails.split("## Mark your SQL edits")[1]?.split("\n## ")[0] || "";
+assert.match(sqlEdits, fence, "guardrails fence every SQL change with the person's name and the date");
+assert.match(sqlEdits, /`git config user\.name`, never a nickname; unset: ask/, "guardrails take the name from git, never a nickname, and ask when it is unset");
+assert.match(sqlEdits, /Comments say why, never what/, "guardrails ask for the why, not the what");
+assert.match(sqlEdits, /tidy the module's old ones \(SQL Conventions\)/, "guardrails tidy the module's old comments and point to the article");
+assert.ok(!guardrails.includes("for <user>: <what and why>"), "guardrails no longer name the old one-line marker");
+for (const path of ["prompts/new-load.md", "prompts/new-fact.md", "prompts/new-dimension.md", "skills/add-silver-columns/SKILL.md"]) {
+  assert.match(readFileSync(join(ROOT, path), "utf8"), fence, `${path} names the fence`);
+}
+const markerDocs = [
+  ...readdirSync(join(ROOT, "prompts")).filter((f) => f.endsWith(".md")).map((f) => `prompts/${f}`),
+  ...readdirSync(join(ROOT, "skills")).map((d) => `skills/${d}/SKILL.md`).filter((f) => existsSync(join(ROOT, f))),
+];
+for (const path of markerDocs) {
+  const body = readFileSync(join(ROOT, path), "utf8");
+  assert.doesNotMatch(body, oldMarker, `${path} does not name the old marker`);
+  if (body.includes("via coop")) assert.match(body, fence, `${path} names the whole fence`);
+}
+assert.match(silverSkill, /commented column lines are not stale comments/, "add-silver-columns never tidies away the columns still to add");
+// The budget counts a Windows checkout: one more byte per line.
+const guardrailsLimit = Number(/GUARDRAILS_LIMIT_BYTES = (\d+)/.exec(readFileSync(join(ROOT, "scripts/check-context-budget.ps1"), "utf8"))[1]);
+const guardrailsLf = guardrails.replace(/\r\n/g, "\n");
+assert.ok(Buffer.byteLength(guardrailsLf) + guardrailsLf.split("\n").length - 1 <= guardrailsLimit, "guardrails fit their byte budget with Windows line endings");
+
 // QL1: small tasks take the quick lane; the guardrails are the same in both lanes.
 assert.ok(skill.includes("## Quick lane (small tasks)"), "workflow has a quick lane");
 assert.ok(skill.includes("No separate plan turn"), "the quick lane drops the separate plan turn");
