@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.49.0] — 2026-12-30
+
 ### Added
 - **The Tokyo theme's tabs look like tabs, and its bottom bar shows only what you
   check.** The tab you are on has a blue bar along its top and opens into the
