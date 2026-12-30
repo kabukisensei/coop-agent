@@ -26,9 +26,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   It goes away when you scroll back up to the message itself.
 
 ### Changed
-- **Comments in SQL that coop writes now say why, and show who asked.** Each
-  change sits between a Begin line and an End line that name you and the date, and
-  the comment inside says why you asked for it, not what the code does. When coop
+- **Comments in SQL that coop writes now say why, and show who asked.** The
+  lines coop changed, and no others, sit between a Begin line and an End line that
+  name you and the date, and the comment inside gives your business reason, not
+  what the code does or how it works. When coop
   changes a view, procedure or table script, it also tidies the old comments in
   it: outdated ones go, and earlier reasons that still hold move to a short
   history list at the end. Your code carries your real name, the one set in Git,

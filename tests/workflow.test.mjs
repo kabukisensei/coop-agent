@@ -142,16 +142,19 @@ assert.ok(guardrails.includes("messages are non-blocking"), "guardrails forbid p
 
 // SQL comments: a fence names the real person and the date, the comment says why, and
 // every place that names the marker names the same form (the wiki's SQL Conventions).
-const fence = /`-- > Begin <Name> via coop <date>`[\s\S]{0,60}`-- < End <Name> via coop <date>`/;
+const fence = /`-- > Begin <Name> via coop <YYYY-MM-DD>`[\s\S]{0,60}`-- < End <Name> via coop <YYYY-MM-DD>`/;
 const oldMarker = /for <user>|-- coop YYYY|coop\s+comment\s+line/;
 const sqlEdits = guardrails.split("## Mark your SQL edits")[1]?.split("\n## ")[0] || "";
 assert.match(sqlEdits, fence, "guardrails fence every SQL change with the person's name and the date");
-assert.match(sqlEdits, /`git config user\.name`, never a nickname; unset: ask/, "guardrails take the name from git, never a nickname, and ask when it is unset");
-assert.match(sqlEdits, /Comments say why, never what/, "guardrails ask for the why, not the what");
-assert.match(sqlEdits, /tidy the module's old ones \(SQL Conventions\)/, "guardrails tidy the module's old comments and point to the article");
+assert.match(sqlEdits, /`<Name>`: `git config user\.name`, never a nickname; unset: ask/, "guardrails take the name from git, never a nickname, and ask when it is unset");
+assert.match(sqlEdits, /Comments say why, never what or how/, "guardrails ask for the why, not what the code does or how it works");
+assert.match(sqlEdits, /Fence only changed lines[\s\S]*via coop <YYYY-MM-DD>`, the business reason, code,/, "the fence holds the changed lines only and opens with the business reason");
+assert.match(guardrails, /A function kept on that evidence gets a `--` comment naming it\./, "only a function the data forces gets an evidence comment");
+assert.match(sqlEdits, /Plan and tidy old ones \(SQL Conventions\)/, "guardrails tidy the module's old comments and point to the article");
 assert.ok(!guardrails.includes("for <user>: <what and why>"), "guardrails no longer name the old one-line marker");
 for (const path of ["prompts/new-load.md", "prompts/new-fact.md", "prompts/new-dimension.md", "skills/add-silver-columns/SKILL.md"]) {
   assert.match(readFileSync(join(ROOT, path), "utf8"), fence, `${path} names the fence`);
+  assert.match(readFileSync(join(ROOT, path), "utf8"), /business\s+reason/, `${path} asks for the business reason`);
 }
 const markerDocs = [
   ...readdirSync(join(ROOT, "prompts")).filter((f) => f.endsWith(".md")).map((f) => `prompts/${f}`),

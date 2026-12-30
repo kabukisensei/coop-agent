@@ -23,8 +23,8 @@ approve the spec.
    without a reason, non-unique indexes on join columns, and a load that never
    leaves an empty or partial table, kept lean (no `TRY`/`CATCH`, `THROW` or
    defensive checks unless the project's standards ask). Fence each SQL edit:
-   `-- > Begin <Name> via coop <date>`, why it was asked, the code,
-   `-- < End <Name> via coop <date>`.
+   `-- > Begin <Name> via coop <YYYY-MM-DD>`, the business reason, the code,
+   `-- < End <Name> via coop <YYYY-MM-DD>`.
 5. **Self-check** the files against the same standards, name any deviation and its
    reason, and give me separate test queries that verify the row count and grain on dev.
 6. If I want it in the model, continue with `/model-table`.

@@ -35,11 +35,11 @@ SQL source control off (the default): read definitions from live dev and apply a
 
 ## Mark your SQL edits
 
-Fence each module change (a table: its change script): `-- > Begin <Name> via coop <date>`, why it was asked, the code, `-- < End <Name> via coop <date>`. `<Name>` is `git config user.name`, never a nickname; unset: ask. Comments say why, never what. Plan and tidy the module's old ones (SQL Conventions).
+Fence only changed lines (a table: its change script): `-- > Begin <Name> via coop <YYYY-MM-DD>`, the business reason, code, `-- < End <Name> via coop <YYYY-MM-DD>`. `<Name>`: `git config user.name`, never a nickname; unset: ask. Comments say why, never what or how. Plan and tidy old ones (SQL Conventions).
 
 ## Lean SQL
 
-Do not wrap a column in `CAST`, `CONVERT`, `TRY_CONVERT`, `UPPER`, `TRIM` or any other function unless the column's type, collation or actual values prove it is needed; never in a `JOIN` or `WHERE` predicate. Each function you keep gets a `--` comment naming that evidence. Never write a D365 enum or Dataverse choice value from memory. No `TRY`/`CATCH`, `THROW`, `RAISERROR` or defensive checks unless the project's standards ask; validation goes in separate test queries.
+Do not wrap a column in `CAST`, `CONVERT`, `TRY_CONVERT`, `UPPER`, `TRIM` or any other function unless the column's type, collation or actual values prove it is needed; never in a `JOIN` or `WHERE` predicate. A function kept on that evidence gets a `--` comment naming it. Never write a D365 enum or Dataverse choice value from memory. No `TRY`/`CATCH`, `THROW`, `RAISERROR` or defensive checks unless the project's standards ask; validation goes in separate test queries.
 
 ## Read focused
 

@@ -21,8 +21,8 @@ do not write anything until I approve the spec.
    matching and nullability rules, display-field rules, and a load that never
    leaves an empty or partial table, kept lean (no `TRY`/`CATCH`, `THROW` or
    defensive checks unless the project's standards ask). Fence each SQL edit:
-   `-- > Begin <Name> via coop <date>`, why it was asked, the code,
-   `-- < End <Name> via coop <date>`.
+   `-- > Begin <Name> via coop <YYYY-MM-DD>`, the business reason, the code,
+   `-- < End <Name> via coop <YYYY-MM-DD>`.
 5. **Self-check** the files against the same standards, name any deviation and its
    reason, and give me a separate test query that proves on dev the business key is unique.
 6. List the facts that should get an `FK{DimensionName}` column for it, and offer
