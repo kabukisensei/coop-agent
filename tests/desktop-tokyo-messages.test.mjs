@@ -10,7 +10,8 @@ import { attachmentNote } from "../desktop/renderer/attach-note.mjs";
 import { createFinder } from "../desktop/renderer/find.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const read = (...parts) => readFileSync(join(ROOT, "desktop", "renderer", ...parts), "utf8");
+// A Windows checkout may turn the sources into CRLF, and these checks match them with \n.
+const read = (...parts) => readFileSync(join(ROOT, "desktop", "renderer", ...parts), "utf8").replace(/\r\n/g, "\n");
 let failed = 0;
 async function check(name, fn) {
   try { await fn(); console.log(`  ✓ ${name}`); } catch (error) { failed += 1; console.error(`  ✗ ${name}\n    ${error && error.stack ? error.stack.split("\n").slice(0, 6).join("\n    ") : error}`); }
