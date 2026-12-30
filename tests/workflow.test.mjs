@@ -140,16 +140,16 @@ assert.ok(guardrails.includes("/explain"), "guardrails reference /explain prompt
 assert.ok(guardrails.includes("does not expire after each internal step"), "guardrails preserve slice approval");
 assert.ok(guardrails.includes("messages are non-blocking"), "guardrails forbid progress checkpoints from ending a slice");
 
-// SQL comments: a fence names the real person and the date, the comment says why, and
+// SQL comments: a fence names the person's Microsoft account email and the date, the comment says why, and
 // every place that names the marker names the same form (the wiki's SQL Conventions).
 const fence = /`-- > Begin <Name> via coop <YYYY-MM-DD>`[\s\S]{0,60}`-- < End <Name> via coop <YYYY-MM-DD>`/;
 const oldMarker = /for <user>|-- coop YYYY|coop\s+comment\s+line/;
 const sqlEdits = guardrails.split("## Mark your SQL edits")[1]?.split("\n## ")[0] || "";
 assert.match(sqlEdits, fence, "guardrails fence every SQL change with the person's name and the date");
-assert.match(sqlEdits, /`<Name>`: `git config user\.name`, never a nickname; unset: ask/, "guardrails take the name from git, never a nickname, and ask when it is unset");
+assert.match(sqlEdits, /`<Name>`: the email `az account show --query user\.name -o tsv` returns, exactly; never a nickname\. No email: ask once before editing\./, "guardrails take the name from the Microsoft account, never a nickname, and ask once when it gives no email");
 assert.match(sqlEdits, /Comments say why, never what or how/, "guardrails ask for the why, not what the code does or how it works");
 assert.match(sqlEdits, /Fence only changed lines[\s\S]*via coop <YYYY-MM-DD>`, the business reason, code,/, "the fence holds the changed lines only and opens with the business reason");
-assert.match(guardrails, /Each function you keep gets a `--` comment naming that evidence\./, "every function that stays gets an evidence comment, with no exception");
+assert.match(guardrails, /Comments say why, never what or how\.[^\n]*\n\n## Lean SQL\n\n[^\n]*Each function you keep gets a `--` comment naming that evidence\. Never write a D365 enum/, "the why rule stands beside the function-evidence rule, which has no exception");
 assert.match(sqlEdits, /Plan and tidy old ones \(SQL Conventions\)/, "guardrails tidy the module's old comments and point to the article");
 assert.ok(!guardrails.includes("for <user>: <what and why>"), "guardrails no longer name the old one-line marker");
 for (const path of ["prompts/new-load.md", "prompts/new-fact.md", "prompts/new-dimension.md", "skills/add-silver-columns/SKILL.md"]) {
@@ -163,8 +163,13 @@ const markerDocs = [
 for (const path of markerDocs) {
   const body = readFileSync(join(ROOT, path), "utf8");
   assert.doesNotMatch(body, oldMarker, `${path} does not name the old marker`);
-  if (body.includes("via coop")) assert.match(body, fence, `${path} names the whole fence`);
+  if (body.includes("via coop")) {
+    assert.match(body, fence, `${path} names the whole fence`);
+    assert.doesNotMatch(body, /git config user|git name|OS login/i, `${path} does not take the fence name from git or the OS login`);
+  }
 }
+assert.doesNotMatch(sqlEdits, /git config|git name|OS login/i, "guardrails do not take the fence name from git or the OS login");
+assert.match(silverSkill, /`<Name>` is the email `az account show --query user\.name -o tsv` returns[\s\S]{0,80}if it returns no email, ask once before you edit/, "add-silver-columns takes the fence name from the Microsoft account");
 assert.match(silverSkill, /commented column lines are not stale comments/, "add-silver-columns never tidies away the columns still to add");
 // The budget counts a Windows checkout: one more byte per line.
 const guardrailsLimit = Number(/GUARDRAILS_LIMIT_BYTES = (\d+)/.exec(readFileSync(join(ROOT, "scripts/check-context-budget.ps1"), "utf8"))[1]);

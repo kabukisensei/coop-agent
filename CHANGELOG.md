@@ -31,10 +31,11 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   name you and the date, and the comment inside gives your business reason, not
   what the code does or how it works. When coop
   changes a view, procedure or table script, it also tidies the old comments in
-  it: outdated ones go, and earlier reasons that still hold move to a short
-  history list at the end. Your code carries your real name, the one set in Git,
-  even if you asked coop to call you something else. If Git has no name for you,
-  coop asks once.
+  it: outdated ones go, and the reasons from earlier Begin and End blocks that
+  still hold move to a short history list at the end. Other comments that still
+  explain why stay where they are. The name on the lines is the email address of
+  your Microsoft sign-in, even if you asked coop to call you something else. If
+  coop cannot read it, it asks you for the address before it changes the code.
 
 ## [0.48.1] — 2026-12-29
 
