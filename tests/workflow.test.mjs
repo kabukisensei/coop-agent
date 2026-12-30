@@ -149,7 +149,7 @@ assert.match(sqlEdits, fence, "guardrails fence every SQL change with the person
 assert.match(sqlEdits, /`<Name>`: `git config user\.name`, never a nickname; unset: ask/, "guardrails take the name from git, never a nickname, and ask when it is unset");
 assert.match(sqlEdits, /Comments say why, never what or how/, "guardrails ask for the why, not what the code does or how it works");
 assert.match(sqlEdits, /Fence only changed lines[\s\S]*via coop <YYYY-MM-DD>`, the business reason, code,/, "the fence holds the changed lines only and opens with the business reason");
-assert.match(guardrails, /A function kept on that evidence gets a `--` comment naming it\./, "only a function the data forces gets an evidence comment");
+assert.match(guardrails, /Each function you keep gets a `--` comment naming that evidence\./, "every function that stays gets an evidence comment, with no exception");
 assert.match(sqlEdits, /Plan and tidy old ones \(SQL Conventions\)/, "guardrails tidy the module's old comments and point to the article");
 assert.ok(!guardrails.includes("for <user>: <what and why>"), "guardrails no longer name the old one-line marker");
 for (const path of ["prompts/new-load.md", "prompts/new-fact.md", "prompts/new-dimension.md", "skills/add-silver-columns/SKILL.md"]) {

@@ -39,7 +39,7 @@ Fence only changed lines (a table: its change script): `-- > Begin <Name> via co
 
 ## Lean SQL
 
-Do not wrap a column in `CAST`, `CONVERT`, `TRY_CONVERT`, `UPPER`, `TRIM` or any other function unless the column's type, collation or actual values prove it is needed; never in a `JOIN` or `WHERE` predicate. A function kept on that evidence gets a `--` comment naming it. Never write a D365 enum or Dataverse choice value from memory. No `TRY`/`CATCH`, `THROW`, `RAISERROR` or defensive checks unless the project's standards ask; validation goes in separate test queries.
+Do not wrap a column in `CAST`, `CONVERT`, `TRY_CONVERT`, `UPPER`, `TRIM` or any other function unless the column's type, collation or actual values prove it is needed; never in a `JOIN` or `WHERE` predicate. Each function you keep gets a `--` comment naming that evidence. Never write a D365 enum or Dataverse choice value from memory. No `TRY`/`CATCH`, `THROW`, `RAISERROR` or defensive checks unless the project's standards ask; validation goes in separate test queries.
 
 ## Read focused
 
