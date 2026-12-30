@@ -144,14 +144,16 @@ assert.ok(guardrails.includes("messages are non-blocking"), "guardrails forbid p
 // every place that names the marker names the same form (the wiki's SQL Conventions).
 const fence = /`-- > Begin <Name> via coop <YYYY-MM-DD>`[\s\S]{0,60}`-- < End <Name> via coop <YYYY-MM-DD>`/;
 const oldMarker = /for <user>|-- coop YYYY|coop\s+comment\s+line/;
-const sqlEdits = guardrails.split("## Mark your SQL edits")[1]?.split("\n## ")[0] || "";
+// A Windows checkout has CRLF line endings, so these checks read the text with LF.
+const guardrailsLf = guardrails.replace(/\r\n/g, "\n");
+const sqlEdits = guardrailsLf.split("## Mark your SQL edits")[1]?.split("\n## ")[0] || "";
 assert.match(sqlEdits, fence, "guardrails fence every SQL change with the person's name and the date");
 assert.match(sqlEdits, /`<Name>`: the email `az account show --query user\.name -o tsv` returns, exactly; never a nickname\. No email: ask once before editing\./, "guardrails take the name from the Microsoft account, never a nickname, and ask once when it gives no email");
 assert.match(sqlEdits, /Comments say why, never what or how/, "guardrails ask for the why, not what the code does or how it works");
 assert.match(sqlEdits, /Fence only changed lines[\s\S]*via coop <YYYY-MM-DD>`, the business reason, code,/, "the fence holds the changed lines only and opens with the business reason");
-assert.match(guardrails, /Comments say why, never what or how\.[^\n]*\n\n## Lean SQL\n\n[^\n]*Each function you keep gets a `--` comment naming that evidence\. Never write a D365 enum/, "the why rule stands beside the function-evidence rule, which has no exception");
+assert.match(guardrailsLf, /Comments say why, never what or how\.[^\n]*\n\n## Lean SQL\n\n[^\n]*Each function you keep gets a `--` comment naming that evidence\. Never write a D365 enum/, "the why rule stands beside the function-evidence rule, which has no exception");
 assert.match(sqlEdits, /Plan and tidy old ones \(SQL Conventions\)/, "guardrails tidy the module's old comments and point to the article");
-assert.ok(!guardrails.includes("for <user>: <what and why>"), "guardrails no longer name the old one-line marker");
+assert.ok(!guardrailsLf.includes("for <user>: <what and why>"), "guardrails no longer name the old one-line marker");
 for (const path of ["prompts/new-load.md", "prompts/new-fact.md", "prompts/new-dimension.md", "skills/add-silver-columns/SKILL.md"]) {
   assert.match(readFileSync(join(ROOT, path), "utf8"), fence, `${path} names the fence`);
   assert.match(readFileSync(join(ROOT, path), "utf8"), /business\s+reason/, `${path} asks for the business reason`);
@@ -173,7 +175,6 @@ assert.match(silverSkill, /`<Name>` is the email `az account show --query user\.
 assert.match(silverSkill, /commented column lines are not stale comments/, "add-silver-columns never tidies away the columns still to add");
 // The budget counts a Windows checkout: one more byte per line.
 const guardrailsLimit = Number(/GUARDRAILS_LIMIT_BYTES = (\d+)/.exec(readFileSync(join(ROOT, "scripts/check-context-budget.ps1"), "utf8"))[1]);
-const guardrailsLf = guardrails.replace(/\r\n/g, "\n");
 assert.ok(Buffer.byteLength(guardrailsLf) + guardrailsLf.split("\n").length - 1 <= guardrailsLimit, "guardrails fit their byte budget with Windows line endings");
 
 // QL1: small tasks take the quick lane; the guardrails are the same in both lanes.
