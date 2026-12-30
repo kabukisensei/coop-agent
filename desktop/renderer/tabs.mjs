@@ -4,7 +4,7 @@
 // them: the name, a dot while coop works, a mark while it waits on a question.
 // A tab can be dragged along the strip to a new place (the main process keeps
 // the order, so Ctrl+1..9 follow it); Ctrl+Shift+PageUp/PageDown move it too.
-import { applyWindowTheme as applyTheme } from "./styles/themes.mjs";
+import { applyWindowTheme as applyTheme, tokyoActive } from "./styles/themes.mjs";
 
 const coop = window.coop;
 const $ = (id) => document.getElementById(id);
@@ -97,6 +97,12 @@ function render(tabs) {
     return item;
   }));
   $("newTab").disabled = !canAdd;
+  showActive();
+}
+
+/** Tokyo's strip scrolls when the tabs do not fit: keep the selected one in view. */
+function showActive() {
+  if (tokyoActive() && !drag) $("tabList").querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 function update(data) {
@@ -112,6 +118,7 @@ $("tabList").addEventListener("drop", onDrop);
 document.querySelector(".tab-strip").addEventListener("dragover", onDragOver);
 document.querySelector(".tab-strip").addEventListener("drop", onDrop);
 document.addEventListener("dragleave", (event) => { if (drag && !event.relatedTarget) clearDropMarks(); });
-coop.onTheme(applyTheme);
+coop.onTheme((data) => { applyTheme(data); showActive(); });
+window.addEventListener("resize", showActive);
 coop.onTabs(update);
 coop.stripReady().then((data) => { if (data) { applyTheme(data); update(data); } });

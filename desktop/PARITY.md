@@ -195,7 +195,7 @@ Pi's `docs/rpc-extension-ui.md`: what an extension can ask the window to show.
 | `input` | window | A card with a text field. An `ask_user_question` multi-select (asked in RPC as "enter the numbers") shows as checkboxes plus a free-text field; the value sent back is the same comma-separated numbers or the typed text. |
 | `editor` | window | A card with a multi-line editor. |
 | `notify` | window | One-line notices are toasts; longer reports join the conversation. |
-| `setStatus` | window | The status bar. |
+| `setStatus` | window | The status bar. Tokyo shortens the MCP and plan-usage texts and keeps the others in the state's tooltip and the session details. |
 | `setWidget` | window | Lines above or below the prompt. Alt+T collapses the ones above the prompt to their first line and a count. The todo panel (`rpiv-todo`) is the one exception: it uses the factory form, which Pi drops in RPC (only its removal arrives), so the window draws the panel from live `todo` results with the overlay's glyphs, row budget and "completed rows leave at the next turn" rule. On reload it reads `get_messages`. If compaction or a codemode call could hide the latest result, it looks for the last `rpiv-todo-state` entry on the active branch in `get_tree`. Its heading is a button (click, Enter or Space) that folds it as Alt+T does, like the phone's panel; folded, it keeps the heading and the task in progress (else the next one waiting). Alt+T is the key `coop sync` seeds for the terminal panel (`~/.config/rpiv-todo/config.json`; the extension's default, Ctrl+Shift+T, is Pi's tree key). |
 | `setTitle` | window | The window title. |
 | `set_editor_text` | window | Fills the prompt. |

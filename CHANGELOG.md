@@ -5,6 +5,26 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **The Tokyo theme's tabs look like tabs, and its bottom bar shows only what you
+  check.** The tab you are on has a blue bar along its top and opens into the
+  page below; the others sit a little back. A dot before the name means coop is
+  working there, a question mark that it is asking you something. The model
+  button shows a "change" icon instead of a small arrow.
+  The bottom bar now reads: version, Ready or Working, context used with its
+  meter, MCP servers as connected of enabled (`6/6`, in the warning colour when
+  some are not connected), and, on a ChatGPT plan, what is left and when it
+  resets in your own time, such as `5h 62% left · resets 3:40 PM`. Tokens and
+  cost moved to the context tooltip and are still in the session details. The
+  other themes look the same as before.
+- **In the Tokyo theme your messages stand at the right, and your last one stays
+  in sight.** Your messages are plain text in their own colour at the right
+  edge, without a box, with their files under them; coop's answers stay at the
+  left. When you scroll through a long answer and your message leaves the top,
+  it stays there as one line in a thin frame. Click it, or press Enter in the
+  conversation, to read all of it; click again or press Esc to make it one line.
+  It goes away when you scroll back up to the message itself.
+
 ## [0.48.1] — 2026-12-29
 
 ### Changed

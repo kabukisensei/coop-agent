@@ -2,7 +2,7 @@
 // for Pi's terminal commands. Talks to coop only through window.coop
 // (preload.cjs); the main process checks every call again.
 import { THEME_LABELS, applyWindowTheme, isTokyo, renderTokyoSend, tokyoActive } from "./styles/themes.mjs";
-import { el, icon, openModal, pickFrom, toast, modalOpen, refill, relativeTime, splitGlyph, swap } from "./ui.mjs";
+import { el, fill, icon, openModal, pickFrom, toast, modalOpen, refill, relativeTime, splitGlyph, swap } from "./ui.mjs";
 import { createTimeline, applyEvent, loadMessages, startBash, finishBash, formatTokens, textOf, notice, turnOf, turns } from "./timeline.mjs";
 import { createFinder } from "./find.mjs";
 import { renderItem, renderTurn, patchTurn, codeBlock } from "./view.mjs";
@@ -16,6 +16,8 @@ import { mountDocs } from "./pane-docs.mjs";
 import { makeResizer, sidebarMaxWidth } from "./resize.mjs";
 import { attachmentNote } from "./attach-note.mjs";
 import { widgetView } from "./widgets.mjs";
+import { createPinned } from "./pinned.mjs";
+import { USAGE_STATUS, contextItem, tokyoStatus } from "./statusbar.mjs";
 import { COLLAPSE_KEY, TODO_TOOL, applyTodoResult, createTodos, needsTodoTree, restingTask, startTurn, todoChecklist, todoLines, todosFromMessages, todosFromTree, workingTask } from "./todos.mjs";
 import { setupItems, setupItem, setupSummary, noticeNotes, EXAMPLES } from "./welcome.mjs";
 import { parseConfirm, confirmLabels, parseQuestionSelect, parseQuestionMulti, multiAnswer } from "./dialogs.mjs";
@@ -42,6 +44,7 @@ const app = {
   commands: [],
   sessions: [],
   statuses: new Map(),
+  usageAt: 0, // when the plan-usage status last came: its countdown runs from then (statusbar.mjs)
   widgets: new Map(),
   checklistCollapsed: true,
   widgetsCollapsed: false, // Alt+T: the widgets above the prompt show only their first line
@@ -269,6 +272,7 @@ function onUiRequest(request) {
     case "setStatus": {
       const key = String(request.statusKey || "");
       if (request.statusText) app.statuses.set(key, clean(request.statusText)); else app.statuses.delete(key);
+      if (key === USAGE_STATUS) app.usageAt = Date.now();
       renderStatus();
       break;
     }
@@ -446,6 +450,7 @@ function flush() {
   renderEmpty();
   if (app.setup.length && !conversationEmpty() && !app.setupBannerShown) renderSetup();
   if (stick) box.scrollTop = box.scrollHeight;
+  app.pin.place();
   if (app.finder) app.finder.refresh();
 }
 
@@ -460,6 +465,7 @@ function renderTimeline() {
   }));
   renderEmpty();
   box.scrollTop = box.scrollHeight;
+  app.pin.place();
   if (app.finder) app.finder.refresh();
 }
 
@@ -1014,7 +1020,8 @@ function renderProjectLabel() {
 }
 
 function renderModelControls() {
-  $("modelButton").replaceChildren(el("span", { class: "pill-label", text: modelLabel() }));
+  const change = () => (tokyoActive() ? icon("swap") : null);
+  fill($("modelButton"), el("span", { class: "pill-label", text: modelLabel() }), change());
   const level = app.tl.thinkingLevel || (app.state && app.state.thinkingLevel) || "";
   const reasoning = app.state && app.state.model && app.state.model.reasoning;
   $("thinkingButton").hidden = !reasoning;
@@ -1022,7 +1029,7 @@ function renderModelControls() {
   const options = $("modelOptions");
   options.hidden = !tokyoActive() || !reasoning;
   if (!options.hidden) {
-    options.textContent = `${modelLabel()} · ${level || "off"}`;
+    fill(options, el("span", { class: "pill-label", text: `${modelLabel()} · ${level || "off"}` }), change());
     options.title = `Model: ${modelLabel()} · ${$("thinkingButton").textContent}`;
     options.setAttribute("aria-label", options.title);
   }
@@ -1092,26 +1099,27 @@ function renderBusy() {
   box.hidden = !queued.length;
   box.replaceChildren(...queued.map(([kind, text]) => el("div", { class: "queued" }, el("span", { class: "chip", text: kind }), el("span", { class: "queued-text", text }))),
     el("button", { type: "button", class: "btn link", text: "Edit queued (Alt+Up)", onclick: dequeue }));
+  if (tokyoActive()) renderStatus();
 }
 
 function renderStatus() {
   const bar = $("statusbar");
-  const parts = [];
+  const state = app.running ? (working() ? "Working" : "Ready") : "Stopped";
   const stats = app.stats;
-  if (stats && stats.contextUsage && stats.contextUsage.contextWindow) {
-    const pct = Math.max(0, Math.min(100, Math.round(stats.contextUsage.percent || 0)));
-    const fill = el("span", { class: "meter-fill" });
-    fill.style.width = `${pct}%`; // CSSOM: the page's CSP allows no inline style attributes
-    parts.push(el("span", { class: `status-item context ${pct >= 80 ? "high" : ""}`, title: `${formatTokens(stats.contextUsage.tokens)} of ${formatTokens(stats.contextUsage.contextWindow)} tokens in context` },
-      el("span", { class: "meter" }, fill), el("span", { text: `${pct}% context` })));
+  if (tokyoActive()) {
+    fill(bar, tokyoStatus({ version: app.info && app.info.version, state, stats, statuses: app.statuses, usageAt: app.usageAt }));
+    return;
   }
+  const parts = [];
+  const context = contextItem(stats);
+  if (context) parts.push(context);
   if (stats && stats.tokens) parts.push(el("span", { class: "status-item", title: "Tokens this session: in / out", text: `${formatTokens(stats.tokens.input)} in, ${formatTokens(stats.tokens.output)} out` }));
   if (stats && Number(stats.cost) > 0) parts.push(el("span", { class: "status-item", text: `$${Number(stats.cost).toFixed(2)}` }));
   for (const [key, text] of app.statuses) {
     const lead = splitGlyph(text);
     parts.push(el("span", { class: "status-item ext", title: key }, lead.icon ? icon(lead.icon) : null, el("span", { class: "status-text", text: lead.text })));
   }
-  const left = el("span", { class: "status-left" }, el("span", { class: "status-item status-brand", text: `coop${app.info && app.info.version ? ` v${app.info.version}` : ""}` }), el("span", { class: "status-item", text: app.running ? (working() ? "Working" : "Ready") : "Stopped" }));
+  const left = el("span", { class: "status-left" }, el("span", { class: "status-item status-brand", text: `coop${app.info && app.info.version ? ` v${app.info.version}` : ""}` }), el("span", { class: "status-item", text: state }));
   bar.replaceChildren(left, el("span", { class: "status-right" }, parts));
 }
 
@@ -1213,11 +1221,14 @@ function applyTheme({ theme, systemDark }) {
   $("moreActions").hidden = !entering;
   box.replaceChildren();
   if (entering) box.append(el("div", { id: "readingColumn", class: "timeline reading-column" }));
+  app.pin.show(entering);
   renderWidgets();
   renderBusy();
+  renderStatus();
   autosize();
   renderTimeline();
   if (scroll !== null) box.scrollTop = scroll;
+  app.pin.place(); // renderTimeline placed it for the end
 }
 
 async function chooseTheme() {
@@ -1383,6 +1394,8 @@ async function sessionInfo() {
     ["Auto-compact", s.autoCompactionEnabled ? "On" : "Off"],
     ["Steering", DELIVERY[s.steeringMode] || s.steeringMode || ""],
     ["Follow-ups", DELIVERY[s.followUpMode] || s.followUpMode || ""],
+    // Tokyo's bar shortens these; the whole texts stay readable here without a mouse.
+    ...(tokyoActive() ? [...app.statuses.values()].map((text) => ["Status", splitGlyph(text).text]) : []),
   ].filter(([, value]) => value !== undefined && value !== "");
   openModal({
     title: "This session",
@@ -1737,6 +1750,7 @@ function onGlobalKey(event) {
   if (event.key === "Escape" && !modalOpen()) {
     // Esc in the side pane leaves it (a field keeps its own Esc); it never stops coop.
     if (inPane) { if (!event.target.matches("input, select, textarea")) { closePane(); prompt().focus(); } return; }
+    if (app.pin.collapse()) return;
     interrupt();
     return;
   }
@@ -1755,7 +1769,7 @@ function onGlobalKey(event) {
   if ((event.key === "PageUp" || event.key === "PageDown") && event.target === prompt() && prompt().scrollHeight <= prompt().clientHeight) {
     event.preventDefault();
     const box = $("timeline");
-    box.scrollBy({ top: (event.key === "PageUp" ? -1 : 1) * box.clientHeight * 0.85 });
+    box.scrollBy({ top: (event.key === "PageUp" ? -1 : 1) * Math.max(40, (box.clientHeight - app.pin.height) * 0.85) });
     return;
   }
   if (ctrl && (key === "k" || (event.shiftKey && key === "p"))) { event.preventDefault(); palette(); return; }
@@ -1828,10 +1842,16 @@ function wire() {
     const link = event.target.closest("a.md-link");
     if (link) { event.preventDefault(); coop.openExternal(link.dataset.href); }
   });
+  // Tokyo: your last message stays in sight above a long answer (pinned.mjs).
+  app.pin = createPinned({ box: $("timeline"), latest: () => {
+    const item = app.tl.items.findLast((known) => known.kind === "user");
+    return item && { item, node: app.nodes.get(item.id) };
+  } });
   document.addEventListener("keydown", onGlobalKey);
   app.finder = createFinder({
     root: $("timeline"), bar: $("findBar"), input: $("findInput"), count: $("findCount"),
-    prev: $("findPrev"), next: $("findNext"), close: $("findClose"), onClose: () => prompt().focus(),
+    prev: $("findPrev"), next: $("findNext"), close: $("findClose"),
+    onClose: () => { app.pin.place(); prompt().focus(); }, // it could not be measured under the search bar
   });
   // Typing while the conversation has focus goes to the prompt.
   $("timeline").addEventListener("keydown", (event) => {

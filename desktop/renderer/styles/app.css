@@ -1039,22 +1039,40 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 [data-theme^="tokyo"] .split-resize::after { top: 4px; left: 0; }
 [data-theme^="tokyo"] .split-resize + .change-head { padding-left: 40px; }
 
-/* Native sessionTop reserves 40px for these tabs. */
-[data-theme^="tokyo"] .strip-body { background: var(--bg); }
+/* Native sessionTop reserves 40px for these tabs: 3px of room above them, the
+   tabs, and a 3px edge in the header's surface. The line over that edge stops at
+   the tab in front, so that tab is open to its page. */
+[data-theme^="tokyo"] .strip-body { background: var(--strip); }
 [data-theme^="tokyo"] .tab-strip:has(.tab:only-child) { display: none; }
-[data-theme^="tokyo"] .tab-strip { height: 40px; padding: 0 8px; border: 0; gap: 0; }
-[data-theme^="tokyo"] .tab-list { gap: 0; overflow-x: auto; scrollbar-width: none; }
-[data-theme^="tokyo"] .tab {
-  height: 40px; min-width: 96px; width: auto; flex: 0 1 auto; max-width: 240px;
-  border: 0; border-radius: 0; padding: 0 0 0 12px; gap: 8px; font-size: 12.5px; color: var(--text-faint);
+[data-theme^="tokyo"] .tab-strip {
+  height: 40px; padding: 0 8px; border: 0; gap: 2px;
+  background: linear-gradient(to top, var(--bg) 3px, var(--border-strong) 3px 4px, transparent 4px);
 }
-[data-theme^="tokyo"] .tab.asking:not(.active, :hover, :focus-within) { color: var(--text-faint); }
-[data-theme^="tokyo"] .tab.active { margin: 0; background: none; color: var(--text); font-weight: 600; }
-[data-theme^="tokyo"] .tab:is(:hover, :focus-within) { background: none; color: var(--text-strong); }
-[data-theme^="tokyo"] .tab.dragging { opacity: 1; color: var(--accent); }
-[data-theme^="tokyo"] .tab-mark.working { width: 5px; height: 5px; animation: none; background: var(--brand-olive); }
+[data-theme^="tokyo"] .tab-list { height: 40px; padding-top: 3px; gap: 2px; overflow-x: auto; scrollbar-width: none; scroll-padding-inline: 28px; }
+[data-theme^="tokyo"] .tab-strip :is(.tab, .tab-new) {
+  height: 32px; min-height: 0; margin: 2px 0 0; background: var(--strip-tab); color: var(--text-muted);
+  border: 1px solid var(--border-strong); border-radius: var(--radius) var(--radius) 0 0;
+}
+[data-theme^="tokyo"] .tab-strip .tab { min-width: 114px; width: auto; flex: 0 1 auto; max-width: 240px; padding: 0 0 0 12px; gap: 8px; font-size: 12.5px; }
+[data-theme^="tokyo"] .tab:not(.drop-before)::before { content: ""; position: absolute; inset: -6px -1px auto; height: 40px; } /* the whole height of the strip selects the tab */
+[data-theme^="tokyo"] .tab.asking:not(.active, :hover, :focus-within) { color: var(--text-muted); }
+[data-theme^="tokyo"] :is(.tab:not(.active), .tab-new:enabled):is(:hover, :focus-within) { background: var(--surface-2); color: var(--text-strong); border-color: var(--border-strong); }
+[data-theme^="tokyo"] .tab-strip .tab.active {
+  height: 34px; margin: 0; border-top: 2px solid var(--accent); border-bottom: 0;
+  background: linear-gradient(var(--strip-active), var(--bg)); color: var(--text-strong); font-weight: 600;
+}
+[data-theme^="tokyo"] .tab.active:focus-visible { outline-offset: -4px; }
+[data-theme^="tokyo"] .tab-strip .tab.dragging { opacity: 1; color: var(--accent); }
+/* Over the borders of both tabs, and inside the list, which cuts what sticks out at its ends. */
+[data-theme^="tokyo"] .tab.drop-before::before, [data-theme^="tokyo"] .tab.drop-after::after { top: 0; width: 4px; background: var(--accent-strong); }
+[data-theme^="tokyo"] .tab.drop-before::before { left: -1px; }
+[data-theme^="tokyo"] .tab.drop-after::after { right: -1px; }
+[data-theme^="tokyo"] .tab-mark.working { width: 5px; height: 5px; animation: none; background: var(--brand-olive); forced-color-adjust: none; }
 [data-theme^="tokyo"] .tab-mark.asking { min-width: 8px; padding: 0; background: none; color: var(--warning); font-size: 12px; }
-[data-theme^="tokyo"] :is(.tab-close, .tab-new) { width: 40px; height: 40px; margin: 0; color: var(--text-faint); }
+[data-theme^="tokyo"] :is(.tab-close, .tab-mark) { position: relative; }
+[data-theme^="tokyo"] .tab-close { width: 28px; height: 100%; margin-left: -6px; border-radius: var(--radius); color: var(--text-muted); }
+[data-theme^="tokyo"] .tab-strip .tab-new { width: 40px; margin-bottom: 3px; }
+[data-theme^="tokyo"] .tab-strip .tab-new:disabled { color: var(--text-faint); background: var(--strip-tab); border: 1px solid var(--border-strong); }
 [data-theme^="tokyo"] .tab:not(.active, :hover, :focus-within) .tab-close { opacity: 0; pointer-events: none; }
 [data-theme^="tokyo"] :is(.tab-close, .tab-new):focus-visible { outline-offset: -2px; }
 [data-theme^="tokyo"] .tab-close:is(:hover, :focus-visible) { background: none; color: var(--danger); }
@@ -1116,8 +1134,7 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 }
 [data-theme^="tokyo"] .branch::before { content: "⑂" / ""; font: 14px/1 var(--font-mono); margin-right: 4px; }
 [data-theme^="tokyo"] .where:is(:hover, :focus-within) :is(.folder, .branch) { color: var(--text-strong); }
-[data-theme^="tokyo"] .top-actions .pill { max-width: min(28cqi, 230px); padding-inline: 10px; }
-[data-theme^="tokyo"] .top-actions .pill::after { content: "⌄" / ""; margin-left: 8px; }
+[data-theme^="tokyo"] .top-actions .pill { display: inline-flex; gap: 8px; max-width: min(28cqi, 230px); padding-inline: 10px; }
 [data-theme^="tokyo"] .top-actions :is(#thinkingButton, #paneButton, #feedbackButton, #menuButton),
 [data-theme^="tokyo"] #modelOptions:not([hidden]) ~ #modelButton { display: none; }
 [data-theme^="tokyo"] #modelOptions { anchor-name: --model-options; }
@@ -1156,18 +1173,38 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 [data-theme^="tokyo"] .reading-column > * + * { margin-top: 24px; }
 [data-theme^="tokyo"] .reading-column:empty { display: none; }
 [data-theme^="tokyo"] .reading-column:empty + .empty { margin-top: 0; }
-[data-theme^="tokyo"] .msg.user { position: relative; align-items: stretch; gap: 6px; }
-[data-theme^="tokyo"] .msg.user::before {
-  content: "❯" / ""; position: absolute; right: calc(100% + 9px);
-  color: var(--accent); font: 14px/27px var(--font-mono);
-}
+[data-theme^="tokyo"] .msg.user { align-items: flex-end; gap: 6px; }
 [data-theme^="tokyo"] :is(.msg.user .bubble, .msg.custom, .divider .md, .divider summary, .standards summary, .shell, .activity, .tool) {
   padding: 0; background: none; border: 0; border-radius: 0;
 }
-[data-theme^="tokyo"] .msg.user .bubble { min-width: 0; max-width: none; font-weight: 600; text-wrap: pretty; }
+[data-theme^="tokyo"] .msg.user .bubble { min-width: 0; max-width: 80%; color: var(--your-text); text-wrap: pretty; }
+[data-theme^="tokyo"] .msg.user .bubble:empty { display: none; }
 [data-theme^="tokyo"] .msg.user .bubble :is(code, pre) { font-weight: 400; }
-[data-theme^="tokyo"] .msg-files { max-width: 100%; justify-content: start; gap: 6px 16px; }
-[data-theme^="tokyo"] .msg-file { max-width: min(100%, 320px); background: none; border: 0; padding: 0; color: var(--text-muted); }
+[data-theme^="tokyo"] .msg-files { max-width: 80%; justify-content: end; }
+[data-theme^="tokyo"] :is(.msg-file, .msg.user .msg-meta) { max-width: min(100%, 320px); padding: 3px 9px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: none; color: var(--text-muted); }
+/* Your last message, over the top of the conversation while it is scrolled out
+   above (pinned.mjs). No height of its own, so nothing under it moves. */
+[data-theme^="tokyo"] .pinned { position: relative; flex: none; height: 0; z-index: 5; }
+[data-theme^="tokyo"] .pinned-band { position: absolute; inset: 0 var(--scrollbar, 10px) auto 0; padding: 8px 26px; background: var(--bg); border-bottom: 1px solid var(--border); }
+[data-theme^="tokyo"] .pinned-column { max-width: var(--tn-column); margin-inline: auto; font-size: 16px; }
+[data-theme^="tokyo"] .pinned-message {
+  display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 80%; margin-left: auto; padding: 4px 14px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius); color: var(--your-text); font-size: 14px; user-select: none;
+}
+[data-theme^="tokyo"] .pinned.more .pinned-message { cursor: pointer; }
+[data-theme^="tokyo"] .pinned.more .pinned-message:hover { border-color: var(--accent); }
+[data-theme^="tokyo"] .pinned :is(.pinned-text, .pinned-files) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-theme^="tokyo"] .pinned-files { flex: none; max-width: min(260px, 30cqi); color: var(--text-muted); font-size: 13px; }
+[data-theme^="tokyo"] .pinned-text[hidden] + .pinned-files { max-width: 100%; flex: 0 1 auto; }
+[data-theme^="tokyo"] .pinned .icon { width: 14px; height: 14px; color: var(--text-faint); transform: rotate(90deg); }
+[data-theme^="tokyo"] .pinned:not(.more) .icon { display: none; }
+[data-theme^="tokyo"] .pinned.open .icon { transform: rotate(-90deg); }
+[data-theme^="tokyo"] .pinned.open .pinned-message { flex-wrap: wrap; align-items: flex-start; }
+[data-theme^="tokyo"] .pinned.open .pinned-text { flex: 1; max-height: calc(34vh - 76px); overflow-y: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-theme^="tokyo"] .pinned.open .pinned-files { order: 1; flex: 1 0 100%; max-width: 100%; max-height: 2lh; white-space: normal; }
+/* The search bar takes the same place; the ring of a focused conversation stays whole. */
+[data-theme^="tokyo"] .finding .pinned { display: none; }
+[data-theme^="tokyo"] .main:has(.timeline:focus-visible) .pinned-band { top: 2px; left: 2px; padding-left: 24px; }
 [data-theme^="tokyo"] .msg.assistant { gap: 10px; }
 [data-theme^="tokyo"] .msg.assistant > .activity + .md { margin-top: 4px; }
 [data-theme^="tokyo"] .msg-actions { margin-block: -6px -10px; }
@@ -1288,9 +1325,14 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 [data-theme^="tokyo"] .task-mark .icon { color: var(--success); }
 [data-theme^="tokyo"] .task-after { font-size: 13px; margin-left: 12px; color: var(--text-faint); }
 
-/* Frame the prompt and its files together, leaving tasks and actions outside. */
+/* What waits its turn stands under your messages, at the same edge. */
+[data-theme^="tokyo"] .queue { align-items: flex-end; }
+[data-theme^="tokyo"] .queued { max-width: 80%; }
+
+/* Frame the prompt and its files together, leaving tasks and actions outside.
+   Its own layer, over the pinned message: in a low window the / and @ list reaches it. */
 [data-theme^="tokyo"] .composer {
-  isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr); padding: 0; gap: 0;
+  z-index: 6; display: grid; grid-template-columns: minmax(0, 1fr); padding: 0; gap: 0;
   border: 0; border-radius: 0; background: none; box-shadow: none;
 }
 [data-theme^="tokyo"] .dock :is(.btn, textarea) { min-height: 44px; min-width: 44px; }
@@ -1342,10 +1384,8 @@ pre.output.build-log { max-height: 220px; font-size: 12px; white-space: pre-wrap
 }
 [data-theme^="tokyo"] .status-brand { color: inherit; font-weight: 400; }
 [data-theme^="tokyo"] .status-right { font-variant-numeric: tabular-nums; }
-[data-theme^="tokyo"] .busy .status-brand + .status-item { display: none; }
 [data-theme^="tokyo"] .statusbar:is(:hover, :focus-within) { color: var(--text-strong); }
-[data-theme^="tokyo"] .context.high { color: var(--warning); }
-[data-theme^="tokyo"] .meter { display: none; }
+[data-theme^="tokyo"] :is(.context.high, .mcp.short) { color: var(--warning); }
 [data-theme^="tokyo"] .status-item .icon { width: 12px; height: 12px; }
 
 /* Review, warnings and decisions. */
