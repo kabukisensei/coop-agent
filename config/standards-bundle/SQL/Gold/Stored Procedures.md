@@ -54,7 +54,7 @@ FROM #FinalSales AS fs;
 
 ## Comment standards
 
-Explain why a non-obvious choice exists; do not narrate the SQL. Phase comments are allowed to separate long procedures.
+Explain why a non-obvious choice exists; do not narrate the SQL. SQL Conventions defines how coop fences its changes and tidies old comments. Phase comments are allowed to separate long procedures, and tidying keeps them.
 
 ```sql
 -- A full refresh requires the prior snapshot to be removed.
@@ -77,6 +77,6 @@ Keep the procedure to the four phases. Do not add `TRY`/`CATCH`, `THROW`, `RAISE
 SET XACT_ABORT ON;
 
 BEGIN TRANSACTION;
--- Removal and writing occur here.
+-- Removal and write commit together so a reader never sees an empty or partial table.
 COMMIT TRANSACTION;
 ```
