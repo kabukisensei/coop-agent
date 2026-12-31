@@ -85,13 +85,36 @@ WITH
 
 ### Comments standards
 
-- Use only line comments in SQL: `-- ...`.
-- Do not use block comments such as `/* ... */`.
-- Use `--` comments to explain intent, assumptions, or the purpose of a conditional expression; keep them brief and directly tied to the code they describe.
+The code says what it does; a comment says why it exists.
+
+- Use only line comments (`-- ...`), never block comments (`/* ... */`).
+- A comment gives the reason a change was asked for, why a non-obvious choice exists, or why the code departs from a standard; that last kind stays beside the code for as long as the departure does. Coop never writes what the code returns, even to introduce the reason, or how a function or expression works.
+- Comments that another standard requires stay; they are not what-comments for this rule. Examples are function evidence, the tested condition in an `EXISTS` comment, `--Keys`, `--Attributes`, and `--Numbers` in Gold views, and D365 enum and choice labels. Phase comments in long Gold stored procedures also stay.
+- Coop fences each change it makes to a SQL module or table change script, even a single line, between `-- > Begin <Name> via coop <YYYY-MM-DD>` and `-- < End <Name> via coop <YYYY-MM-DD>`. The fence wraps only lines whose content coop added or changed, not lines where only alignment changed, and marks them as AI-written for that person and date. The first comment inside every fence is only the person's business reason, in one or two lines; it never opens with the result, such as "Active items let purchasing ...".
+- `<Name>` is the email address of the person's signed-in Microsoft account, exactly as `az account show --query user.name -o tsv` returns it. If that returns no email address, coop asks the person once for the address to put in shared code, and does not edit the module or script until it has one. Never use a nickname, role, or placeholder such as "user", even when the person asked coop to use it.
+- Do not layer comments. When coop edits a SQL module or table change script, it deletes the comments in it that only say what or no longer match the code. A why comment outside a fence that is still true stays where it is. Coop removes every earlier fence's `Begin` and `End` lines, whoever's it is, moves each why in that fence that is still true to the `-- History` block, and deletes each why that is not. A comment there that explains a departure from a standard, or that another standard requires, stays beside its code instead. When in doubt, keep less narrative.
+- The `-- History` block goes after the last statement (after `END;` in a procedure) and before any closing `GO`, with one line per why, even when several fences repeated it: `-- YYYY-MM-DD <Name> via coop: <why>`. The date and name are those of the earlier fence. A later edit adds to the existing block and removes lines whose why is no longer true.
+- Coop's plan lists the comments it will delete or move, for approval with the edit. Tidying never changes code or reaches a SQL module or table change script coop is not editing.
 
 ```sql
--- Tests for customer sales without multiplying rows.
-WHERE EXISTS (...)
+WITH
+     Items AS (...)
+-- > Begin alex.morgan@example.com via coop 2026-12-30
+-- Purchasing reorders from this list and kept buying discontinued items.
+    ,ActiveItems AS (...)
+-- < End alex.morgan@example.com via coop 2026-12-30
+```
+
+```sql
+-- Sales asked for this join in the view until the nightly load carries the region.
+    LEFT JOIN dim.Region AS reg
+```
+
+```sql
+END;
+-- History
+-- 2026-03-14 alex.morgan@example.com via coop: Finance closes the month by invoice date, not posting date.
+GO
 ```
 
 ### EXISTS standards
@@ -184,9 +207,20 @@ FROM d365fo.salesline            AS sl
 Use `NOT EXISTS` for missing-match checks when the comparison can contain NULL. `NOT IN (subquery)` can return no matches when the subquery includes NULL; it is not interchangeable with `NOT EXISTS`. Decide separately how a NULL outer key should behave.
 
 ```sql
--- Finds customers with no matching sales orders.
+-- Customers with no sales orders; NOT IN returns no rows when a customerid is NULL.
 WHERE NOT EXISTS (...)
 ```
+
+## Open decisions (not standards)
+
+- Whether an email address belongs in committed code (it is visible in the repository history).
+- Whether to fall back to `git config user.email` when `az` is not signed in.
+- Whether a one-line change needs the full fence, and whether the coop comment rules extend to DAX, M, TMDL, and reports.
+- What the fence says when the person gave no reason for the change.
+- Where the fence goes in a new module, and how to mark a change that only removes code.
+- When one request changes several places in a module: repeat the why in every fence, or write it once in the first.
+- Whether earlier one-line `-- coop <date> for <user>: ...` markers move to the history block like a fence.
+- Whether tidying removes commented-out code.
 
 ## Supporting references
 

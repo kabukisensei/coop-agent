@@ -121,7 +121,6 @@ BEGIN
                   ,il.salesid
          )
     SELECT
-        -- Order attributes
           oa.dataareaid  AS Company
          ,oa.salesid     AS [Sales Order]
          ,st.custaccount AS Customer
@@ -130,7 +129,6 @@ BEGIN
               ELSE 'Matched customer'
           END            AS [Customer Match]
 
-        -- Amounts
          ,oa.lineamount AS [Sales Amount]
     FROM OrderAmounts                AS oa
         INNER JOIN d365fo.salestable AS st
@@ -152,6 +150,10 @@ BEGIN
          ,oa.salesid;
 END;
 ```
+
+## Open decisions (not standards)
+
+- Whether a coop fence comment inside a projection starts a new alignment section, as an organizing comment does.
 
 ## Supporting references
 

@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.49.1] — 2026-12-30
+
 ### Changed
 - **Comments in SQL that coop writes now say why, and show who asked.** The
   lines coop changed, and no others, sit between a Begin line and an End line that

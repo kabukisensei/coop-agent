@@ -2,8 +2,8 @@
   "schema_version": 1,
   "repository": "https://github.com/cooptimize/coop-standards.git",
   "branch": "main",
-  "revision": "d6352c66590f16c5005c9269744ba8a8e4b3ea47",
-  "captured_ms": 1795011063499,
+  "revision": "c81dda9383eea0cdbf49f85f60b089f97ca0b58b",
+  "captured_ms": 1798684965299,
   "articles": [
     {
       "file": "Power BI/File Types.md",
@@ -85,7 +85,7 @@
     },
     {
       "file": "SQL/Gold/Stored Procedures.md",
-      "sha256": "dffca6e98b2fb7d6d1c96d2e497334251fee9755f3ea0b432c2275930b72afa5",
+      "sha256": "c2471b7ac31b76e1a9d57feab9d135527099db22494ad811a4b84bd42eedc0c5",
       "id": "sql_gold_stored_procedures",
       "domain": "sql"
     },
@@ -97,13 +97,13 @@
     },
     {
       "file": "SQL/SQL Conventions.md",
-      "sha256": "dd30847567af0d09efc66bd19563496e60c93c3e78fe5212a11fb12b31a020fb",
+      "sha256": "e7564ab7652a4491ab64dce890873801dbe5b265ad137683ceb8c80352e425a8",
       "id": "sql_conventions",
       "domain": "sql"
     },
     {
       "file": "SQL/SQL Layout.md",
-      "sha256": "1649f40327bb984019d4d3cac30eda60cdef03cdc02541dd9d36f32395d769dc",
+      "sha256": "0140fdc1a563a14682a93689619ce92ad120e178de3ca838079d08d6da8938d5",
       "id": "sql_formatting",
       "domain": "sql"
     },
