@@ -21,8 +21,9 @@ until I approve the spec.
    Views (naming, fields, transformations) or Gold Stored Procedures (removal,
    gather, transformation, write and comment rules, no empty or partial tables),
    plus SQL Conventions and SQL Layout. Keep it lean: no `TRY`/`CATCH`, `THROW` or
-   defensive checks unless the project's standards ask. Mark each SQL edit with the coop comment
-   line.
+   defensive checks unless the project's standards ask. Fence each SQL edit:
+   `-- > Begin <Name> via coop <YYYY-MM-DD>`, the business reason, the code,
+   `-- < End <Name> via coop <YYYY-MM-DD>`.
 5. **Self-check** against the same standards, name any deviation and its reason,
    and give me the queries that prove the result on dev, as separate test queries,
    never inside the object.

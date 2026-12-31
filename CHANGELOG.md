@@ -27,6 +27,18 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   conversation, to read all of it; click again or press Esc to make it one line.
   It goes away when you scroll back up to the message itself.
 
+### Changed
+- **Comments in SQL that coop writes now say why, and show who asked.** The
+  lines coop changed, and no others, sit between a Begin line and an End line that
+  name you and the date, and the comment inside gives your business reason, not
+  what the code does or how it works. When coop
+  changes a view, procedure or table script, it also tidies the old comments in
+  it: outdated ones go, and the reasons from earlier Begin and End blocks that
+  still hold move to a short history list at the end. Other comments that still
+  explain why stay where they are. The name on the lines is the email address of
+  your Microsoft sign-in, even if you asked coop to call you something else. If
+  coop cannot read it, it asks you for the address before it changes the code.
+
 ## [0.48.1] — 2026-12-29
 
 ### Changed
