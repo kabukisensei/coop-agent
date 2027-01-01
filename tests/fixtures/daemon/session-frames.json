@@ -1,0 +1,78 @@
+{
+  "about": "One coop-next daemon session as its stream sends it: StreamFrame, SessionSnapshot, PendingApproval, TranscriptMessage (packages/daemon/src/protocol.ts), WorkflowState and PolicyDecision (@coop/policy), UserDecisionRequest and UserDecisionResponse (@coop/tools-coop), protocolVersion 1. Built by hand from those types for tests/desktop-daemon.test.mjs; every id, name and phrase is made up.",
+  "sessionId": "ses_fixture01",
+  "hello": { "type": "hello", "protocolVersion": 1, "sessionId": "ses_fixture01", "serverTime": "2026-12-04T09:00:05.000Z" },
+  "snapshot": {
+    "type": "snapshot",
+    "snapshot": {
+      "sessionId": "ses_fixture01",
+      "clientId": "fixture-client",
+      "seq": 2,
+      "workflow": { "phase": "discover", "lineageCheckedTargets": [], "activeProdPermits": [], "isAtDeskSession": true },
+      "messages": [
+        { "id": "msg_0001", "ts": "2026-12-04T09:00:00.000Z", "role": "user", "text": "Tidy vSales.sql" },
+        { "id": "msg_0002", "ts": "2026-12-04T09:00:02.000Z", "role": "assistant", "text": "I will read the view first. Café ☕ 🐝" }
+      ],
+      "pendingApprovals": [],
+      "pendingQuestions": []
+    }
+  },
+  "deltas": [
+    { "type": "delta", "seq": 3, "op": { "kind": "message_added", "message": { "id": "msg_0003", "ts": "2026-12-04T09:00:03.000Z", "role": "system", "text": "The lineage docs are three days old." } } },
+    { "type": "delta", "seq": 4, "op": { "kind": "workflow_updated", "workflow": { "phase": "plan", "lineageCheckedTargets": ["dbo.vsales"], "activeProdPermits": [], "isAtDeskSession": true } } },
+    { "type": "delta", "seq": 5, "op": { "kind": "message_added", "message": { "id": "msg_0004", "ts": "2026-12-04T09:00:10.000Z", "role": "user", "text": "Go ahead" } } },
+    { "type": "delta", "seq": 6, "op": { "kind": "message_added", "message": { "id": "msg_0005", "ts": "2026-12-04T09:00:12.000Z", "role": "assistant", "text": "Here is the plan.\n\n1. Reformat the view." } } },
+    { "type": "delta", "seq": 7, "op": { "kind": "workflow_updated", "workflow": { "phase": "awaiting_approval", "approvedPlanId": "plan_0001", "lineageCheckedTargets": ["dbo.vsales"], "activeProdPermits": [], "isAtDeskSession": true } } },
+    { "type": "delta", "seq": 8, "op": { "kind": "approval_requested", "approval": {
+      "approvalId": "apr_plain01", "sessionId": "ses_fixture01", "turnId": "turn_0002", "toolName": "edit_file",
+      "args": { "path": "sql/vSales.sql", "edits": [{ "find": "select *", "replace": "SELECT\n    SaleId,\n    Amount" }] },
+      "decision": { "action": "require_approval", "effectiveCapability": "write_local", "replay": "unsafe", "reason": "Edits a tracked SQL file.", "targets": ["sql/vSales.sql"], "environment": "nonprod" },
+      "createdAt": "2026-12-04T09:00:13.000Z" } } },
+    { "type": "delta", "seq": 9, "op": { "kind": "question_requested", "question": {
+      "questionId": "q_layout01", "question": "Which layout should vSales.sql use?", "context": "The team standard is one column per line.",
+      "options": [
+        { "id": "opt_standard", "label": "Cooptimize style", "tradeoff": "Upper-case keywords, one column per line" },
+        { "id": "opt_keep", "label": "Keep as is", "tradeoff": "Fix the spacing only" }
+      ],
+      "allowFreeText": true, "recommendedOptionId": "opt_standard" } } },
+    { "type": "delta", "seq": 10, "op": { "kind": "approval_requested", "approval": {
+      "approvalId": "apr_prod01", "sessionId": "ses_fixture01", "turnId": "turn_0002", "toolName": "sql_execute",
+      "args": { "statement": "ALTER VIEW dbo.vSales AS\nSELECT SaleId, Amount FROM dbo.Sales;", "target": "warehouse" },
+      "decision": { "action": "require_prod_permit", "effectiveCapability": "prod_mutation", "replay": "unsafe", "reason": "Changes a production object.", "targets": ["dbo.vSales"], "environment": "production", "requiredPermitPhrase": "fixture-phrase-not-real" },
+      "createdAt": "2026-12-04T09:00:14.000Z" } } },
+    { "type": "delta", "seq": 11, "op": { "kind": "question_requested", "question": {
+      "questionId": "q_note01", "question": "What should the change note say?", "context": "", "options": [], "allowFreeText": true } } }
+  ],
+  "resolved": {
+    "approval": { "type": "delta", "seq": 12, "op": { "kind": "approval_resolved", "approvalId": "apr_plain01", "approved": true } },
+    "question": { "type": "delta", "seq": 13, "op": { "kind": "question_resolved", "response": { "questionId": "q_layout01", "selectedOptionId": "opt_standard", "answeredAt": "2026-12-04T09:00:20.000Z" } } }
+  },
+  "reconnect": {
+    "type": "snapshot",
+    "snapshot": {
+      "sessionId": "ses_fixture01",
+      "clientId": "fixture-client",
+      "seq": 15,
+      "workflow": { "phase": "execute", "approvedPlanId": "plan_0001", "editModeEnabled": true, "lineageCheckedTargets": ["dbo.vsales"], "activeProdPermits": [], "isAtDeskSession": true },
+      "messages": [
+        { "id": "msg_0001", "ts": "2026-12-04T09:00:00.000Z", "role": "user", "text": "Tidy vSales.sql" },
+        { "id": "msg_0002", "ts": "2026-12-04T09:00:02.000Z", "role": "assistant", "text": "I will read the view first. Café ☕ 🐝" },
+        { "id": "msg_0003", "ts": "2026-12-04T09:00:03.000Z", "role": "system", "text": "The lineage docs are three days old." },
+        { "id": "msg_0004", "ts": "2026-12-04T09:00:10.000Z", "role": "user", "text": "Go ahead" },
+        { "id": "msg_0005", "ts": "2026-12-04T09:00:12.000Z", "role": "assistant", "text": "Here is the plan.\n\n1. Reformat the view." },
+        { "id": "msg_0006", "ts": "2026-12-04T09:00:30.000Z", "role": "assistant", "text": "The view is reformatted." }
+      ],
+      "pendingApprovals": [
+        {
+          "approvalId": "apr_prod01", "sessionId": "ses_fixture01", "turnId": "turn_0002", "toolName": "sql_execute",
+          "args": { "statement": "ALTER VIEW dbo.vSales AS\nSELECT SaleId, Amount FROM dbo.Sales;", "target": "warehouse" },
+          "decision": { "action": "require_prod_permit", "effectiveCapability": "prod_mutation", "replay": "unsafe", "reason": "Changes a production object.", "targets": ["dbo.vSales"], "environment": "production", "requiredPermitPhrase": "fixture-phrase-not-real" },
+          "createdAt": "2026-12-04T09:00:14.000Z"
+        }
+      ],
+      "pendingQuestions": [
+        { "questionId": "q_note01", "question": "What should the change note say?", "context": "", "options": [], "allowFreeText": true }
+      ]
+    }
+  }
+}
