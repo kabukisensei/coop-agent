@@ -1,7 +1,7 @@
 ﻿#!/usr/bin/env pwsh
 # Measurement only. Times coop's Windows startup. Does not change product code.
 # Run on a windows-latest runner: pwsh -NoLogo -NoProfile -File scripts\bench\startup-bench.ps1
-# -SmokeRegions checks instrumented parsing and synthetic samples (no timings).
+# -SmokeRegions checks instrumented parsing, home setup and synthetic samples (no timings).
 
 $ErrorActionPreference = 'Stop'
 
@@ -334,12 +334,12 @@ function Invoke-Series {
 }
 
 function New-BenchHome([string]$Name) {
-  $home = Join-Path $script:Homes $Name
+  $benchHome = Join-Path $script:Homes $Name
   foreach ($sub in @('', 'AppData\Roaming', 'AppData\Local', 'work', '.coop')) {
-    $dir = if ($sub) { Join-Path $home $sub } else { $home }
+    $dir = if ($sub) { Join-Path $benchHome $sub } else { $benchHome }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
   }
-  return $home
+  return $benchHome
 }
 
 function Get-HomeEnv([string]$HomeDir) {
@@ -512,10 +512,16 @@ if (@($args) -contains '-SmokeRegions') {
     $parseErrs | ForEach-Object { Write-Output $_.ToString() }
     exit 1
   }
+  # Exercise the real setup path: $HOME is read-only, even inside a function.
+  $smokeHome = New-BenchHome 'smoke'
+  if ($smokeHome -ne (Join-Path $script:Homes 'smoke') -or
+      -not (Test-Path -LiteralPath (Join-Path $smokeHome 'work') -PathType Container)) {
+    throw 'benchmark home setup failed'
+  }
   # Exercise the same list conversion and median as the Windows run.
   $sample = Invoke-Series -Name smoke -RunOnce { @{ WallMs = 3; ExitCode = 0 } }
   if ($sample.Samples.Count -ne 5 -or $sample.Stat.Median -ne 3) { throw "series aggregation failed" }
-  Write-Output 'smoke parse and series ok'
+  Write-Output 'smoke parse, home and series ok'
   exit 0
 }
 
