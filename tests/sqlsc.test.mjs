@@ -128,6 +128,10 @@ await t("commit: needs a one-line message; script refuses objects changed on bot
   assert.deepEqual(lib.committedObjects({ commit: null, files: [{ object: "[dbo].[v]" }] }), [], "nothing committed, nothing released");
   assert.deepEqual(lib.commitReleaseLines(["[dbo].[v]", "[dbo].[w]"], { ok: false, released: [{ object: "[dbo].[v]" }], refused: [{ object: "[dbo].[w]", locked_by: "bob@example.com" }] }),
     ["- released coop's checkout of [dbo].[v]", "- [dbo].[w] stays checked out by bob@example.com"]);
+  const refusals = Array(12).fill({ object: "dbo.Blocked", locked_by: "Bob" });
+  const partial = lib.commitReleaseLines([], { ok: false, released: [{ object: "dbo.Done" }], refused: refusals, error: { message: "partial unlock" } });
+  assert.equal(partial.filter((line) => line.includes("stays checked out by Bob")).length, 10);
+  assert.deepEqual(partial.slice(-2), ["- and 2 more checkout releases refused", "- checkout release error: partial unlock"]);
   assert.match(lib.commitReleaseLines(["[dbo].[v]"], null)[0], /checkout of \[dbo\]\.\[v\] stays.*sql_source release/);
   const root = mkdtempSync(join(tmpdir(), "coop-sqlsrc-folder-"));
   writeFileSync(join(root, "sqlsc.yml"), "folder: 'sql\\objects'\ntarget: dev\n");
@@ -387,6 +391,23 @@ await t("status never throws on a malformed completeness, and only complete: fal
   assert.doesNotThrow(() => status({ changes: [], sides: {}, completeness: { complete: false, reasons: [{}, [], { kind: "object_unread" }, true] }, warnings: "not a list" }));
 });
 
+await t("malformed reason fields never coerce nested JSON; long warnings leave room for the next warning (#704)", async () => {
+  const bad = { toString: null };
+  const reasons = [[bad], { path: bad, object: bad, schema: bad, name: bad, type: bad, kind: bad, detail: bad },
+    { path: bad, object: "dbo.Orders", kind: "object_unread" }, "x".repeat(100_000)];
+  const result = status({ changes: [], completeness: { complete: false, reasons } });
+  assert.deepEqual(result.lines.slice(0, 3), ["- not compared: unknown reason", "- not compared: unknown reason", "- not compared: dbo.Orders: object_unread"]);
+  assert.ok(result.lines[3].length < 500 && result.lines[3].endsWith("…"));
+  for (const command of ["script", "commit"]) {
+    const { lines } = lib.sqlSourceText({ command }, { warnings: ["x".repeat(100_000), "still visible"] });
+    assert.ok(lines[0].length < 500 && lines[0].endsWith("…"));
+    assert.equal(lines[1], "- warning: still visible");
+    const held_back = [{ object: "dbo.Orders", reason: "x".repeat(12_000) }];
+    const crowded = lib.sqlSourceText({ command }, { held_back, warnings: ["still visible"] });
+    assert.equal(crowded.lines[0], "- warning: still visible");
+  }
+});
+
 await t("a reason is named by its path, then its object, its schema and name, its type, and last its kind", async () => {
   const lineFor = (reason) => status({ changes: [], completeness: { complete: false, reasons: [reason] } }).lines[0];
   assert.equal(lineFor({ kind: "object_unread", object: "dbo.Orders", schema: "dbo", name: "Orders", type: "view", detail: "no definition" }), "- not compared: dbo.Orders: no definition");
@@ -586,6 +607,29 @@ if (tools) {
     assert.match(held.content[0].text, /nothing committed[\s\S]*left \[dbo\]\.\[v\]: the pull just brought this file in[\s\S]*sqlsc pulled 1 commit\(s\) from origin\/main first \(brought in Views\/dbo\.v\.sql\)/);
   });
 
+  await t("a large partial commit shows refused releases and held objects before the file list is truncated (#704)", async () => {
+    const files = Array.from({ length: 300 }, (_, i) => ({ action: "changed", object: `dbo.${"LongName".repeat(6)}${i}`, path: `dbo/Views/LongNameForSyntheticFixture${i}.sql` }));
+    const commit = { ok: true, command: "commit", commit: "abc123def456", files,
+      skipped: [{ object: "dbo.Skipped", locked_by: "Alice" }], held_back: [{ object: "dbo.Held", reason: "edited locally" }] };
+    const refused = { object: files.at(-1).object, locked_by: "Bob" };
+    const partial = { ok: false, command: "unlock", released: files.slice(0, -1), refused: [refused] };
+    for (const release of [partial, null]) {
+      sqlsc = (args) => args.includes("unlock")
+        ? { code: 1, stderr: "", stdout: release ? JSON.stringify(release) : "" }
+        : { code: 0, stderr: "", stdout: JSON.stringify(commit) };
+      const result = await run({ command: "commit", message: "synthetic batch" });
+      const text = result.content[0].text;
+      assert.match(text, /committed 300 file/);
+      if (release) {
+        assert.ok(text.includes(`${refused.object} stays checked out by Bob`), "release refusal stays visible");
+        assert.match(text, /released coop's checkout/);
+      } else assert.match(text, /did not answer.*run sql_source release/);
+      assert.match(text, /left dbo.Skipped: checked out by Alice/);
+      assert.match(text, /left dbo.Held: edited locally/);
+      assert.match(text, /more line\(s\) not shown/);
+    }
+  });
+
   await t("the sql_source tool shows the hold reason from script stdout", async () => {
     sqlsc = (args) => args.includes("status")
       ? { code: 0, stderr: "", stdout: JSON.stringify({ ok: true, command: "status", changes: [] }) }
@@ -634,6 +678,22 @@ if (tools) {
     assert.ok(!text.includes(matchHead), "the old head is gone");
     assert.ok(!text.includes(": the database and the repo match."), "no claim of a match");
     assert.equal(claimsMatch(text), false);
+  });
+
+  await t("incomplete status keeps warnings visible after malformed and oversized reasons (#704)", async () => {
+    const big = "x".repeat(100_000);
+    const reasons = [{ path: { toString: null }, kind: "object_unread", detail: big }, ...Array(10).fill({ path: big, detail: big })];
+    const warnings = [big, big, big, big, "last visible warning", "extra"];
+    sqlsc = () => ({ code: 0, stderr: "", stdout: JSON.stringify({ ok: true, command: "status", target: scriptTarget, changes: Array(300).fill(statusChanges[0]), completeness: { complete: false, reasons }, warnings }) });
+    const result = await run({ command: "status" });
+    const text = result.content[0].text;
+    assert.match(text, /incomplete/);
+    assert.match(text, /not compared: object_unread: x+…/);
+    assert.match(text, /and 1 more not compared/);
+    assert.match(text, /warning: last visible warning/);
+    assert.match(text, /and 1 more warnings/);
+    assert.match(text, /more line\(s\) not shown/);
+    assert.ok(text.split("\n… ")[0].length <= 12_000, "modelText adds its omission notice after the cap");
   });
 
   await t("script stops when its status preflight fails, and the repository file stays as it was (#414)", async () => {

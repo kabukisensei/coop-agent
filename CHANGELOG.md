@@ -13,6 +13,12 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   `sqlsc commit` leaves a differing file alone unless you name the object or
   explicitly force replacement.
 
+### Fixed
+- **SQL source control reports incomplete comparisons even when SQLSC sends
+  a malformed reason.** Long reasons and warnings are shortened so one entry
+  does not hide the warnings that follow. Large commits show refused checkout
+  releases and held files before the file list is cut off (#704).
+
 ## [0.49.1] — 2026-12-30
 
 ### Changed
