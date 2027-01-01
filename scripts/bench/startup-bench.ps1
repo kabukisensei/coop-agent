@@ -1,7 +1,7 @@
 ﻿#!/usr/bin/env pwsh
 # Measurement only. Times coop's Windows startup. Does not change product code.
 # Run on a windows-latest runner: pwsh -NoLogo -NoProfile -File scripts\bench\startup-bench.ps1
-# -SmokeRegions parses an instrumented copy of lib\common.ps1 and exits (no timings).
+# -SmokeRegions checks instrumented parsing and synthetic samples (no timings).
 
 $ErrorActionPreference = 'Stop'
 
@@ -326,7 +326,7 @@ function Invoke-Series {
     Stat = $stat
     Exits = @($exits)
     Aborted = $aborted
-    Samples = @($measured)
+    Samples = $measured.ToArray()
   }
   $script:Rows.Add($row)
   Write-Host ('  => ' + (Format-Stat $stat))
@@ -512,7 +512,10 @@ if (@($args) -contains '-SmokeRegions') {
     $parseErrs | ForEach-Object { Write-Output $_.ToString() }
     exit 1
   }
-  Write-Output 'smoke parse ok'
+  # Exercise the same list conversion and median as the Windows run.
+  $sample = Invoke-Series -Name smoke -RunOnce { @{ WallMs = 3; ExitCode = 0 } }
+  if ($sample.Samples.Count -ne 5 -or $sample.Stat.Median -ne 3) { throw "series aggregation failed" }
+  Write-Output 'smoke parse and series ok'
   exit 0
 }
 
