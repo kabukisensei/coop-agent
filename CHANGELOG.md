@@ -12,6 +12,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
   does not plan a rebuild for column order alone. Without a sync record, a plain
   `sqlsc commit` leaves a differing file alone unless you name the object or
   explicitly force replacement.
+- **Launch skips the Fabric token helper when Azure CLI is missing** and the
+  result is known. Projects with `sql_targets` still use the helper.
 
 ## [0.49.1] — 2026-12-30
 
