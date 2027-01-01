@@ -5,6 +5,14 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **New tool pins:** coop-data-doc 1.7.0, coop-schema-compare 0.1.23, coop-sql-source-control 1.2.1.
+  Open Lineage in the offline docs to see what depends on an object. Preview an
+  edit with `coop-data-doc lineage-view --changed dbo.fact_sales`. Schema compare
+  does not plan a rebuild for column order alone. Without a sync record, a plain
+  `sqlsc commit` leaves a differing file alone unless you name the object or
+  explicitly force replacement.
+
 ## [0.49.1] — 2026-12-30
 
 ### Changed

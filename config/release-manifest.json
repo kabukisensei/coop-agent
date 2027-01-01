@@ -21,9 +21,9 @@
     "@xl0/pi-lovely-rename": "0.1.5"
   },
   "python_tools": {
-    "coop-data-doc": "1.6.9",
-    "coop-schema-compare": "0.1.22",
-    "coop-sql-source-control": "1.2.0",
+    "coop-data-doc": "1.7.0",
+    "coop-schema-compare": "0.1.23",
+    "coop-sql-source-control": "1.2.1",
     "ms-fabric-cli": "1.9.0",
     "fabric-cicd": "1.4.0",
     "pyodbc": "5.5.0"
@@ -31,9 +31,9 @@
   "python_tool_sources": {
     "coop-sql-source-control": {
       "github_release": "kabukisensei/coop-sql-source-control",
-      "tag": "v1.2.0",
-      "asset": "coop_sql_source_control-1.2.0-py3-none-any.whl",
-      "sha256": "21ef02b03328333c3753528dccd866a5ac865ebeb93f2f4d9730195910af4573",
+      "tag": "v1.2.1",
+      "asset": "coop_sql_source_control-1.2.1-py3-none-any.whl",
+      "sha256": "798861264402c86820f24169a720eb80cb5cb6ec878c8b0d0318382d2a5822ab",
       "token_env": "COOP_SQLSC_TOKEN"
     }
   },
