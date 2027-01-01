@@ -6,8 +6,23 @@
 $ErrorActionPreference = 'Stop'
 
 $script:Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-if ($env:COOP_BENCH_OUT) { $script:Out = $env:COOP_BENCH_OUT } else { $script:Out = Join-Path ([System.IO.Path]::GetTempPath()) 'coop-startup-bench' }
-New-Item -ItemType Directory -Force -Path $script:Out | Out-Null
+# No deletion or reuse. Reject symlinks and Windows reparse points in every
+# existing component before creating an isolated, runner-owned directory.
+function Assert-BenchPath([string]$Path) {
+  $item = [System.IO.DirectoryInfo]::new([IO.Path]::GetFullPath($Path))
+  while ($null -ne $item) {
+    if ($item.LinkTarget -or ($item.Exists -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+      throw 'benchmark path contains a link or junction'
+    }
+    $item = $item.Parent
+  }
+}
+$parentDir = $env:COOP_BENCH_OUT
+if (-not $parentDir) { $parentDir = Join-Path ([IO.Path]::GetTempPath()) 'coop-startup-bench' }
+Assert-BenchPath $parentDir
+$script:Out = Join-Path $parentDir ([guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $script:Out | Out-Null
+Assert-BenchPath $script:Out
 New-Item -ItemType Directory -Force -Path (Join-Path $script:Out 'logs') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $script:Out 'stamps') | Out-Null
 $script:Tools = Join-Path $script:Out 'tools'
@@ -19,15 +34,7 @@ $script:Rows = New-Object System.Collections.Generic.List[object]
 $script:Phases = New-Object System.Collections.Generic.List[object]
 $script:Notes = New-Object System.Collections.Generic.List[string]
 $script:RegionSamples = New-Object System.Collections.Generic.List[object]
-$script:Exclusion = ''
-$script:WaitersKilled = 0
 $script:ColdCounter = 0
-$script:SecretNames = @(
-  'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
-  'AZURE_OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GROQ_API_KEY', 'MISTRAL_API_KEY',
-  'COHERE_API_KEY', 'XAI_API_KEY'
-)
-
 function Add-Note([string]$Text) {
   $script:Notes.Add($Text)
   Write-Host $Text
@@ -115,19 +122,6 @@ function Stop-BenchTree([int]$ProcessId) {
   }
 }
 
-function Stop-DocsWaiters {
-  try {
-    $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe'" -ErrorAction Stop)
-  } catch { return }
-  foreach ($p in $procs) {
-    $cl = [string]$p.CommandLine
-    if ($cl -and $cl.Contains('docs-refresh.ps1') -and $cl.Contains('-WaiterFrom')) {
-      try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
-      $script:WaitersKilled = $script:WaitersKilled + 1
-    }
-  }
-}
-
 function Invoke-Captured {
   param(
     [Parameter(Mandatory = $true)][string]$FileName,
@@ -137,12 +131,10 @@ function Invoke-Captured {
     [hashtable]$EnvSet,
     [string[]]$PathPrepend,
     [switch]$HidePwsh,
-    [switch]$ClearModulePath,
     [int]$TimeoutSec = 180,
     [string]$StampFile,
     [switch]$Heartbeat
   )
-  if ($StampFile) { Remove-Item -LiteralPath $StampFile -Force -ErrorAction SilentlyContinue }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $FileName
   $psi.UseShellExecute = $false
@@ -150,7 +142,10 @@ function Invoke-Captured {
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
   $psi.RedirectStandardInput = $true
-  if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
+  if (-not $EnvSet) { $EnvSet = Get-HomeEnv $script:UtilityHome -NoPrefix }
+  if (-not $WorkingDirectory) { $WorkingDirectory = Join-Path $EnvSet.HOME 'work' }
+  Assert-BenchPath $WorkingDirectory
+  $psi.WorkingDirectory = $WorkingDirectory
   if ($Arguments) {
     $psi.Arguments = $Arguments
   } else {
@@ -158,10 +153,17 @@ function Invoke-Captured {
       if ($null -ne $a) { [void]$psi.ArgumentList.Add([string]$a) }
     }
   }
-  $null = $psi.Environment.Count
-  if ($ClearModulePath) { [void]$psi.Environment.Remove('PSModulePath') }
+  # Start empty: no inherited Coop/Pi/project, login, credential, npm,
+  # Python, Node, Git or PowerShell overrides. Keep only OS/tool discovery.
+  $psi.Environment.Clear()
+  foreach ($key in @('PATH','PATHEXT','OS','SystemRoot','SystemDrive','WINDIR','ComSpec',
+      'ProgramFiles','ProgramFiles(x86)','ProgramW6432','PROCESSOR_ARCHITECTURE',
+      'NUMBER_OF_PROCESSORS','LANG','LC_ALL')) {
+    $value = [Environment]::GetEnvironmentVariable($key)
+    if ($value) { $psi.Environment[$key] = $value }
+  }
   if ($HidePwsh) {
-    $oldPath = [string]$psi.Environment['Path']
+    $oldPath = [string]$psi.Environment['PATH']
     $kept = New-Object System.Collections.Generic.List[string]
     foreach ($part in ($oldPath -split ';')) {
       if (-not $part) { continue }
@@ -169,11 +171,11 @@ function Invoke-Captured {
       if (Test-Path -LiteralPath $candidate) { continue }
       $kept.Add($part)
     }
-    $psi.Environment['Path'] = ($kept -join ';')
+    $psi.Environment['PATH'] = ($kept -join ';')
   }
   if ($PathPrepend -and @($PathPrepend).Count -gt 0) {
-    $oldPath = [string]$psi.Environment['Path']
-    $psi.Environment['Path'] = ((@($PathPrepend) -join ';') + ';' + $oldPath)
+    $oldPath = [string]$psi.Environment['PATH']
+    $psi.Environment['PATH'] = ((@($PathPrepend) -join ';') + ';' + $oldPath)
   }
   if ($EnvSet) {
     foreach ($k in @($EnvSet.Keys)) {
@@ -182,7 +184,6 @@ function Invoke-Captured {
       else { $psi.Environment[[string]$k] = [string]$val }
     }
   }
-  foreach ($secret in $script:SecretNames) { [void]$psi.Environment.Remove($secret) }
 
   # Read the pipes on this thread. OutputDataReceived runs a scriptblock on a
   # thread-pool thread, and pwsh then crashes with "no Runspace available".
@@ -204,9 +205,9 @@ function Invoke-Captured {
   $timedOut = $false
   $drainDeadline = $null
   while (-not ($outEof -and $errEof)) {
-    if ((-not $timedOut) -and ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) -and (-not $proc.HasExited)) {
+    if ((-not $timedOut) -and ($sw.Elapsed.TotalSeconds -ge $TimeoutSec)) {
       $timedOut = $true
-      Stop-BenchTree $proc.Id
+      if (-not $proc.HasExited) { Stop-BenchTree $proc.Id }
       $drainDeadline = [DateTime]::UtcNow.AddSeconds(15)
     }
     if ($timedOut -and $null -ne $drainDeadline -and ([DateTime]::UtcNow -gt $drainDeadline)) { break }
@@ -243,7 +244,7 @@ function Invoke-Captured {
       $errTask = $proc.StandardError.ReadAsync($errChars, 0, $errChars.Length)
     }
   }
-  if (-not $proc.HasExited) {
+  if (-not $proc.HasExited -and -not $proc.WaitForExit(1000)) {
     $timedOut = $true
     Stop-BenchTree $proc.Id
   }
@@ -253,12 +254,19 @@ function Invoke-Captured {
   try { $code = $proc.ExitCode } catch { }
   try { $proc.Dispose() } catch { }
   $delta = $null
-  if ($StampFile -and (Test-Path -LiteralPath $StampFile)) {
+  if ($StampFile -and $code -eq 0 -and -not $timedOut) {
+    # The shortcut may return before its stand-in. Never reuse an old stamp.
+    $limit = [DateTime]::UtcNow.AddSeconds(5)
+    while (-not (Test-Path -LiteralPath $StampFile -PathType Leaf)) {
+      if ([DateTime]::UtcNow -ge $limit) { throw 'launcher returned without a handoff stamp' }
+      Start-Sleep -Milliseconds 25
+    }
     $raw = ([System.IO.File]::ReadAllText($StampFile)).Trim()
     $parsed = [int64]0
     if ([int64]::TryParse($raw, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) {
       $delta = [double]($parsed - $startUnix)
     }
+    if ($null -eq $delta -or $delta -lt 0) { throw 'invalid handoff stamp' }
   }
   return @{
     WallMs = [double]$sw.Elapsed.TotalMilliseconds
@@ -294,38 +302,44 @@ function Invoke-Series {
   )
   Write-Host ('---- ' + $Name)
   $measured = New-Object System.Collections.Generic.List[object]
-  $aborted = $false
   $total = $Warmups + $Runs
   for ($i = 0; $i -lt $total; $i++) {
     $warmup = ($i -lt $Warmups)
     $label = if ($warmup) { 'warmup' } else { ('run-' + ($i - $Warmups + 1)) }
     Write-Host ('  ' + $label)
-    $run = $null
-    try { $run = & $RunOnce } catch {
-      $run = @{ WallMs = $null; ExitCode = $null; TimedOut = $false; Stdout = ''; Stderr = $_.Exception.Message; FirstLineMs = $null; StampDeltaMs = $null; Error = $_.Exception.Message }
-      Write-Host ('  ERROR ' + $_.Exception.Message)
-    }
+    $run = & $RunOnce
+    if ($run -isnot [hashtable]) { throw "$Name $label returned no unique result" }
     Save-RunLog $Name $label $run
-    if ($run.TimedOut -and $warmup) {
-      Add-Note ($Name + ': warmup timed out; remaining runs skipped')
-      $aborted = $true
-      break
+    $ms = $run[$ValueKey]
+    if ($run.TimedOut -or $run.Error -or $run.ExitCode -isnot [int] -or $run.ExitCode -ne 0 -or
+        ($ms -isnot [double] -and $ms -isnot [int] -and $ms -isnot [long]) -or $ms -lt 0 -or
+        [double]::IsNaN($ms) -or [double]::IsInfinity($ms)) {
+      throw "$Name $label invalid: exit=$($run.ExitCode), timeout=$($run.TimedOut), metric=$ValueKey"
     }
-    if (-not $warmup) { $measured.Add($run) }
-    if ($run.Phases) {
-      foreach ($k in @($run.Phases.Keys)) {
-        $script:Phases.Add([pscustomobject]@{ Series = $Name; Step = [string]$k; Ms = [double]$run.Phases[$k] })
+    if ($warmup) { continue }
+    $measured.Add($run)
+  }
+  $stat = Get-Stat $(foreach ($m in $measured) { $m.$ValueKey })
+  if ($Runs -lt 1 -or $stat.N -ne $Runs) { throw "$Name incomplete series" }
+  foreach ($m in $measured) {
+    if ($m.Phases) {
+      foreach ($k in $m.Phases.Keys) {
+        $script:Phases.Add([pscustomobject]@{ Series = $Name; Step = $k; Ms = $m.Phases[$k] })
+      }
+    }
+    if ($m.Regions) {
+      foreach ($k in $m.Regions.Keys) {
+        $script:RegionSamples.Add([pscustomobject]@{ Series = $Name; Name = $k; Ms = $m.Regions[$k] })
       }
     }
   }
-  $stat = Get-Stat $(foreach ($m in $measured) { $m.$ValueKey })
   $exits = @($measured | ForEach-Object { $_.ExitCode })
   $row = [pscustomobject]@{
     Name = $Name
     Host = $HostName
+    Metric = $ValueKey
     Stat = $stat
     Exits = @($exits)
-    Aborted = $aborted
     Samples = $measured.ToArray()
   }
   $script:Rows.Add($row)
@@ -334,15 +348,25 @@ function Invoke-Series {
 }
 
 function New-BenchHome([string]$Name) {
+  if ($Name -notmatch '^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$') { throw 'invalid benchmark home name' }
   $benchHome = Join-Path $script:Homes $Name
-  foreach ($sub in @('', 'AppData\Roaming', 'AppData\Local', 'work', '.coop')) {
+  Assert-BenchPath $benchHome
+  New-Item -ItemType Directory -Path $benchHome -ErrorAction Stop | Out-Null
+  foreach ($sub in @('AppData\Roaming', 'AppData\Local', 'work\.coop', '.coop\agent', '.azure', 'temp', 'machine')) {
     $dir = if ($sub) { Join-Path $benchHome $sub } else { $benchHome }
+    Assert-BenchPath $dir
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
   }
+  # A nearest synthetic contract prevents upward discovery of a real project.
+  # Turn cleanup off too: legacy targets can extend beyond the working folder.
+  [IO.File]::WriteAllText((Join-Path $benchHome 'work\.coop\project.yml'), "# synthetic benchmark`n")
+  [IO.File]::WriteAllText((Join-Path $benchHome '.coop\config'), '{"cleanup":{"days":0}}')
   return $benchHome
 }
 
-function Get-HomeEnv([string]$HomeDir) {
+function Get-HomeEnv([string]$HomeDir, [switch]$NoPrefix) {
+  $agent = Join-Path $HomeDir '.coop\agent'
+  $temp = Join-Path $HomeDir 'temp'
   $rootPath = [System.IO.Path]::GetPathRoot($HomeDir)
   $drive = $rootPath.TrimEnd('\')
   $rest = $HomeDir.Substring($rootPath.Length)
@@ -354,11 +378,28 @@ function Get-HomeEnv([string]$HomeDir) {
     LOCALAPPDATA = (Join-Path $HomeDir 'AppData\Local')
     HOMEDRIVE = $drive
     HOMEPATH = $rest
+    TEMP = $temp
+    TMP = $temp
+    TMPDIR = $temp
+    CI = 'true'
+    COOP_DIR = $HomeDir
+    COOP_AGENT_DIR = $agent
+    PI_CODING_AGENT_DIR = $agent
+    COOP_MACHINE_DIR = (Join-Path $HomeDir 'machine')
+    COOP_PROJECT_YML = (Join-Path $HomeDir 'work\.coop\project.yml')
+    COOP_NO_MODEL_LOGIN = '1'
+    COOP_SKIP_AZ = '1'
+    COOP_NO_DOCS_REFRESH = '1'
+    AZURE_CONFIG_DIR = (Join-Path $HomeDir '.azure')
     COOP_LAUNCH_TIMINGS = '1'
     COOP_BENCH_PI_VERSION = $script:PiPin
-    npm_config_prefix = $script:FakePrefix
+    npm_config_userconfig = (Join-Path $HomeDir '.npmrc')
+    npm_config_cache = (Join-Path $HomeDir '.npm-cache')
+    GIT_CONFIG_NOSYSTEM = '1'
+    GIT_CONFIG_GLOBAL = (Join-Path $HomeDir '.gitconfig')
     GIT_TERMINAL_PROMPT = '0'
   }
+  if (-not $NoPrefix) { $envMap['npm_config_prefix'] = $script:FakePrefix }
   return $envMap
 }
 
@@ -430,7 +471,7 @@ function New-InstrumentedCommon([string]$Source, [string]$Dest) {
     if ($piece -ne $stmts[0].Extent.Text) { throw 'parser offsets do not match the file text' }
   }
   $preamble = @'
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 function CoopBenchMarkRegion([string]$Name) {
   $ms = $script:CoopBenchSw.Elapsed.TotalMilliseconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)
   [Console]::Out.WriteLine('BENCH_REGION|' + $ms + '|' + $Name)
@@ -476,7 +517,7 @@ function New-DotCopy([string]$Dir, [string]$CommonPath) {
   New-Item -ItemType Directory -Force -Path $Dir | Out-Null
   Copy-Item -LiteralPath $CommonPath -Destination (Join-Path $Dir 'common.ps1') -Force
   $runner = @'
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 exit 0
 '@
@@ -484,7 +525,7 @@ exit 0
 }
 
 function Get-DefenderReport {
-  $report = @{ Ok = $false; Error = ''; Status = @{}; ExclusionSet = $false; ExclusionError = '' }
+  $report = @{ Ok = $false; Error = ''; Status = @{} }
   try {
     $status = Get-MpComputerStatus -ErrorAction Stop
     $report.Ok = $true
@@ -502,7 +543,9 @@ function Get-DefenderReport {
   return $report
 }
 
+$script:UtilityHome = New-BenchHome 'utility'
 if (@($args) -contains '-SmokeRegions') {
+  . (Join-Path $PSScriptRoot 'series.test.ps1')
   $dest = Join-Path $script:Out 'smoke-common.ps1'
   $gen = New-InstrumentedCommon (Join-Path $script:Root 'lib\common.ps1') $dest
   $parseErrs = $null
@@ -526,6 +569,11 @@ if (@($args) -contains '-SmokeRegions') {
 }
 
 function Invoke-BenchMain {
+  # Registry-based Windows startup entries are outside profile redirection.
+  if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
+    throw 'Full benchmark requires a disposable GitHub-hosted Windows runner; use -SmokeRegions locally.'
+  }
+  Add-Note 'Synthetic homes and project; daily cleanup, docs refresh and Azure/model sign-in disabled.'
   $manifestPath = Join-Path $script:Root 'config\release-manifest.json'
   $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
   $script:PiPin = [string]$manifest.pi.version
@@ -534,8 +582,7 @@ function Invoke-BenchMain {
   $script:PdfPin = [string]$manifest.desktop.pdfjs
   $script:PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $script:Cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
-  $script:Pwsh = ''
-  try { $script:Pwsh = (Get-Command pwsh -ErrorAction Stop).Source } catch { }
+  $script:Pwsh = (Get-Command pwsh -ErrorAction Stop).Source
   $script:Common = Join-Path $script:Root 'lib\common.ps1'
   $script:CoopPs1 = Join-Path $script:Root 'bin\coop.ps1'
   $script:CoopCmd = Join-Path $script:Root 'bin\coop.cmd'
@@ -571,7 +618,7 @@ function Invoke-BenchMain {
   foreach ($h in $hosts) {
     if (-not $h.Exe) { Add-Note ('case 1 skipped, missing ' + $h.Name); continue }
     Invoke-Series -Name ('1 bare host ' + $h.Name) -HostName $h.Name -RunOnce {
-      Invoke-Captured -FileName $h.Exe -ArgumentList @('-NoLogo', '-NoProfile', '-Command', 'exit') -ClearModulePath -TimeoutSec 60
+      Invoke-Captured -FileName $h.Exe -ArgumentList @('-NoLogo', '-NoProfile', '-Command', 'exit') -TimeoutSec 60
     }
   }
 
@@ -583,7 +630,7 @@ function Invoke-BenchMain {
     )) {
     $exe = ''
     try { $exe = (Get-Command $pair.Name -ErrorAction Stop).Source } catch { }
-    if (-not $exe) { Add-Note ('spawn skipped, missing ' + $pair.Name); continue }
+    if (-not $exe) { throw ('missing ' + $pair.Name) }
     $toolExe = $exe
     $toolArgs = @($pair.Args)
     Invoke-Series -Name ('spawn CreateProcess ' + $pair.Name) -HostName 'native' -RunOnce {
@@ -596,7 +643,7 @@ function Invoke-BenchMain {
       $hostExe = $h.Exe
       $cmdText = $command
       Invoke-Series -Name ('spawn in host ' + $command) -HostName $h.Name -RunOnce {
-        Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-Command', $cmdText) -ClearModulePath -TimeoutSec 60
+        Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-Command', $cmdText) -TimeoutSec 60
       }
     }
   }
@@ -624,7 +671,7 @@ exit 0
   Write-Utf8Bom $parseRunner $parseBody
   $dotRunner = Join-Path $script:Tools 'dot-common.ps1'
   $dotBody = @'
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 . $args[0]
 exit 0
 '@
@@ -633,7 +680,7 @@ exit 0
     if (-not $h.Exe) { continue }
     $hostExe = $h.Exe
     Invoke-Series -Name ('2 ParseFile+GetScriptBlock ' + $h.Name) -HostName $h.Name -RunOnce {
-      $run = Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $parseRunner, $script:Common) -ClearModulePath -TimeoutSec 120
+      $run = Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $parseRunner, $script:Common) -TimeoutSec 120
       $run.ParseMs = $null
       $run.CompileMs = $null
       foreach ($line in ($run.Stdout -split "`n")) {
@@ -641,20 +688,21 @@ exit 0
         if ($t.StartsWith('PARSE_MS=')) { $run.ParseMs = [double]::Parse($t.Substring(9), [System.Globalization.CultureInfo]::InvariantCulture) }
         if ($t.StartsWith('COMPILE_MS=')) { $run.CompileMs = [double]::Parse($t.Substring(11), [System.Globalization.CultureInfo]::InvariantCulture) }
       }
+      if ($null -eq $run.ParseMs -or $null -eq $run.CompileMs) { throw 'parse metrics missing' }
       return $run
     }
     Invoke-Series -Name ('2 dot-source common.ps1 ' + $h.Name) -HostName $h.Name -RunOnce {
-      Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $dotRunner, $script:Common) -ClearModulePath -TimeoutSec 180
+      Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $dotRunner, $script:Common) -TimeoutSec 180
     }
   }
 
-  $instrumented = Join-Path $script:Root 'lib\startup-bench-instrumented.ps1'
+  # A disposable copy, never a write or deletion in the repository.
+  $instrumented = Join-Path $script:Tools 'startup-bench-instrumented.ps1'
   try {
     $gen = New-InstrumentedCommon $script:Common $instrumented
     Add-Note ('instrumented common.ps1 markers=' + $gen.Markers + ' top-level statements=' + $gen.Statements)
   } catch {
-    Add-Note ('region split was not generated: ' + $_.Exception.Message)
-    $instrumented = ''
+    throw 'region split failed'
   }
   $script:RegionSamples = New-Object System.Collections.Generic.List[object]
   if ($instrumented) {
@@ -663,15 +711,12 @@ exit 0
       $hostExe = $h.Exe
       $seriesName = '2 regions ' + $h.Name
       Invoke-Series -Name $seriesName -HostName $h.Name -RunOnce {
-        $run = Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $instrumented) -ClearModulePath -TimeoutSec 180
-        $map = Get-RegionMap $run.Stdout
-        foreach ($k in @($map.Keys)) {
-          $script:RegionSamples.Add([pscustomobject]@{ Series = $seriesName; Name = [string]$k; Ms = [double]$map[$k] })
-        }
+        $run = Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $instrumented) -TimeoutSec 180
+        $run.Regions = Get-RegionMap $run.Stdout
+        if (-not $run.Regions.Count) { throw 'region measurements missing' }
         return $run
       }
     }
-    Remove-Item -LiteralPath $instrumented -Force -ErrorAction SilentlyContinue
   }
 
   Write-Host '==== case 3: Defender / AMSI'
@@ -691,34 +736,8 @@ exit 0
     $hostExe = $h.Exe
     $runner = Join-Path $dir 'run.ps1'
     Invoke-Series -Name ('3 common.ps1 copy, no exclusion ' + $h.Name) -HostName $h.Name -RunOnce {
-      Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runner) -ClearModulePath -TimeoutSec 180
+      Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runner) -TimeoutSec 180
     }
-  }
-  $excludedRoot = Join-Path $script:Out 'amsi-excluded'
-  New-Item -ItemType Directory -Force -Path $excludedRoot | Out-Null
-  $exclusionOk = $false
-  $exclusionError = ''
-  try {
-    Add-MpPreference -ExclusionPath $excludedRoot -ErrorAction Stop
-    $script:Exclusion = $excludedRoot
-    $exclusionOk = $true
-    Add-Note ('Defender exclusion added for ' + $excludedRoot)
-  } catch {
-    $exclusionError = $_.Exception.Message
-    Add-Note ('Add-MpPreference -ExclusionPath was not allowed: ' + $exclusionError)
-  }
-  if ($exclusionOk) {
-    foreach ($h in $hosts) {
-      if (-not $h.Exe) { continue }
-      $dir = Join-Path $excludedRoot ($h.Name -replace '[^A-Za-z0-9]+', '-')
-      New-DotCopy $dir $script:Common
-      $hostExe = $h.Exe
-      $runner = Join-Path $dir 'run.ps1'
-      Invoke-Series -Name ('3 common.ps1 copy, exclusion ' + $h.Name) -HostName $h.Name -RunOnce {
-        Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runner) -ClearModulePath -TimeoutSec 180
-      }
-    }
-    Clear-DefenderExclusion
   }
 
   Write-Host '==== case 4 and 5 tools: stub pi and fake window runtime'
@@ -738,16 +757,15 @@ exit 0
       [string]$StampEnv,
       [int]$TimeoutSec = 180
     )
-    $stamp = Join-Path (Join-Path $script:Out 'stamps') ($StampName + '.txt')
+    $stamp = Join-Path (Join-Path $script:Out 'stamps') ($StampName + [guid]::NewGuid().ToString('N') + '.txt')
     $envMap = Get-HomeEnv $HomeDir
     $envMap[$StampEnv] = $stamp
     if ($Arguments) {
-      $run = Invoke-Captured -FileName $FileName -Arguments $Arguments -WorkingDirectory (Join-Path $HomeDir 'work') -EnvSet $envMap -PathPrepend @($script:StubDir) -HidePwsh:$HidePwsh -ClearModulePath -TimeoutSec $TimeoutSec -StampFile $stamp
+      $run = Invoke-Captured -FileName $FileName -Arguments $Arguments -WorkingDirectory (Join-Path $HomeDir 'work') -EnvSet $envMap -PathPrepend @($script:StubDir) -HidePwsh:$HidePwsh -TimeoutSec $TimeoutSec -StampFile $stamp
     } else {
-      $run = Invoke-Captured -FileName $FileName -ArgumentList $ArgumentList -WorkingDirectory (Join-Path $HomeDir 'work') -EnvSet $envMap -PathPrepend @($script:StubDir) -HidePwsh:$HidePwsh -ClearModulePath -TimeoutSec $TimeoutSec -StampFile $stamp
+      $run = Invoke-Captured -FileName $FileName -ArgumentList $ArgumentList -WorkingDirectory (Join-Path $HomeDir 'work') -EnvSet $envMap -PathPrepend @($script:StubDir) -HidePwsh:$HidePwsh -TimeoutSec $TimeoutSec -StampFile $stamp
     }
     $run.Phases = Get-TimingMap $run.Stderr
-    Stop-DocsWaiters
     return $run
   }
 
@@ -791,13 +809,11 @@ exit 0
     $homeDir = New-BenchHome ('noprefix-' + (Get-LogSlug $h.Name))
     $hostExe = $h.Exe
     Invoke-Series -Name ('4b no npm_config_prefix ' + $h.Name) -HostName $h.Name -RunOnce {
-      $stamp = Join-Path (Join-Path $script:Out 'stamps') ('noprefix-' + (Get-LogSlug $h.Name) + '.txt')
-      $envMap = Get-HomeEnv $homeDir
-      $envMap.Remove('npm_config_prefix')
+      $stamp = Join-Path (Join-Path $script:Out 'stamps') ('noprefix-' + [guid]::NewGuid().ToString('N') + '.txt')
+      $envMap = Get-HomeEnv $homeDir -NoPrefix
       $envMap['COOP_BENCH_PI_STAMP'] = $stamp
-      $run = Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:CoopPs1) -WorkingDirectory (Join-Path $homeDir 'work') -EnvSet $envMap -PathPrepend @($script:StubDir) -ClearModulePath -TimeoutSec 180 -StampFile $stamp
+      $run = Invoke-Captured -FileName $hostExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:CoopPs1) -WorkingDirectory (Join-Path $homeDir 'work') -EnvSet $envMap -PathPrepend @($script:StubDir) -TimeoutSec 180 -StampFile $stamp
       $run.Phases = Get-TimingMap $run.Stderr
-      Stop-DocsWaiters
       return $run
     }
   }
@@ -807,7 +823,7 @@ exit 0
   Install-FakeWindowRuntime $probeHome
   $probeRunner = Join-Path $script:Tools 'probe-runtime.ps1'
   Write-Utf8Bom $probeRunner @'
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 . $args[0]
 Write-Output ('STATE=' + (Get-CoopDesktopRuntimeState))
 Write-Output ('EXE=' + (Get-CoopDesktopElectronExe))
@@ -815,14 +831,14 @@ exit 0
 '@
   $probeExe = $script:Pwsh
   if (-not $probeExe) { $probeExe = $script:PowerShell }
-  $probe = Invoke-Captured -FileName $probeExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $probeRunner, $script:Common) -EnvSet (Get-HomeEnv $probeHome) -ClearModulePath -TimeoutSec 120
+  $probe = Invoke-Captured -FileName $probeExe -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $probeRunner, $script:Common) -EnvSet (Get-HomeEnv $probeHome) -TimeoutSec 120
   Save-RunLog '5 runtime probe' 'once' $probe
   $stateLine = ''
   foreach ($line in ($probe.Stdout -split "`n")) { if ($line.Trim().StartsWith('STATE=')) { $stateLine = $line.Trim() } }
-  Add-Note ('desktop runtime probe ' + $stateLine + ' ; see logs for EXE')
+  Add-Note ('desktop runtime probe ' + $stateLine + ' (stand-in)')
   $runtimeReady = $stateLine.EndsWith('STATE=current')
-  if (-not $runtimeReady) {
-    Add-Note 'desktop timings skipped: the planted runtime was not current, so coop desktop would download Electron'
+  if ($probe.ExitCode -ne 0 -or $probe.TimedOut -or -not $runtimeReady) {
+    throw 'desktop runtime probe failed; refusing to download Electron'
   } else {
     $desktopSpecs = @(
       @{ Name = '5 shortcut nested pwsh cold'; Host = 'Windows PowerShell 5.1'; Exe = $script:PowerShell; Hide = $false; Cold = $true; Direct = $false },
@@ -859,156 +875,34 @@ exit 0
     }
   }
 
-  Write-Host '==== case 6: real Pi'
+  Write-Host '==== case 6: standalone Pi RPC, not Coop or authenticated readiness'
+  $pkgSpec = $script:PiPackage + '@' + $script:PiPin
   $realPrefix = Join-Path $script:Tools 'pi-real'
-  New-Item -ItemType Directory -Force -Path $realPrefix | Out-Null
-  $npm = ''
-  try { $npm = (Get-Command npm.cmd -ErrorAction Stop).Source } catch { }
-  if (-not $npm) {
-    try {
-      $npmAny = (Get-Command npm -ErrorAction Stop).Source
-      $npmCmd = Join-Path (Split-Path -Parent $npmAny) 'npm.cmd'
-      if (Test-Path -LiteralPath $npmCmd) { $npm = $npmCmd } else { $npm = $npmAny }
-    } catch { }
-  }
-  if (-not $npm) {
-    Add-Note 'case 6 skipped: npm is not on PATH'
-  } else {
-    $pkgSpec = $script:PiPackage + '@' + $script:PiPin
-    Add-Note ('npm install -g --prefix <bench> ' + $pkgSpec)
-    $install = Invoke-Captured -FileName $script:Cmd -Arguments (Format-CmdC ('call "' + $npm + '" install -g --prefix "' + $realPrefix + '" --no-audit --no-fund ' + $pkgSpec)) -TimeoutSec 600 -Heartbeat
-    Save-RunLog '6 npm install pi' 'once' $install
-    Add-Note ('npm install exit=' + $install.ExitCode + ' wall_ms=' + (Format-Ms $install.WallMs) + ' timed_out=' + $install.TimedOut)
-    $piCmd = Join-Path $realPrefix 'pi.cmd'
-    if (-not (Test-Path -LiteralPath $piCmd)) {
-      Add-Note ('pi.cmd was not created at ' + $piCmd)
-    } else {
-      $shimHead = ''
-      try { $shimHead = ([System.IO.File]::ReadAllText($piCmd)).Substring(0, [Math]::Min(500, ([System.IO.File]::ReadAllText($piCmd)).Length)) } catch { }
-      Write-Utf8 (Join-Path $script:Out 'pi-cmd-head.txt') $shimHead
-      $syncHome = New-BenchHome 'pi-sync'
-      $syncEnv = Get-HomeEnv $syncHome
-      $syncEnv['npm_config_prefix'] = $realPrefix
-      $syncEnv['COOP_ASSUME_YES'] = '1'
-      $syncEnv['COOP_SKIP_AZ'] = '1'
-      $syncEnv['COOP_NO_DOCS_REFRESH'] = '1'
-      $syncEnv['COOP_SKIP_UPDATE_CHECK'] = '1'
-      Add-Note 'coop sync (non-interactive, COOP_ASSUME_YES=1, COOP_SKIP_AZ=1) into the bench home'
-      $sync = Invoke-Captured -FileName $script:Pwsh -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:CoopPs1, 'sync') -WorkingDirectory (Join-Path $syncHome 'work') -EnvSet $syncEnv -PathPrepend @($realPrefix) -ClearModulePath -TimeoutSec 1200 -Heartbeat
-      Save-RunLog '6 coop sync' 'once' $sync
-      Add-Note ('coop sync exit=' + $sync.ExitCode + ' wall_ms=' + (Format-Ms $sync.WallMs) + ' timed_out=' + $sync.TimedOut)
-      $help = Invoke-Captured -FileName $script:Cmd -Arguments (Format-CmdC ('call "' + $piCmd + '" --help')) -EnvSet $syncEnv -PathPrepend @($realPrefix) -TimeoutSec 120
-      Save-RunLog '6 pi --help' 'once' $help
-      $helpText = [string]$help.Stdout + "`n" + [string]$help.Stderr
-      $usePrint = ($helpText -match '(?m)--print\b' -or $helpText -match '(?m)\s-p[,\s]')
-      $printArgs = @()
-      if ($usePrint) { $printArgs = @('-p', 'Reply with the single word ok.') }
-      Add-Note ('pi --help exit=' + $help.ExitCode + ' print_mode=' + $usePrint)
-      $specRun = Invoke-Captured -FileName $script:Pwsh -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:CoopPs1, 'launch-spec', '--json') -WorkingDirectory (Join-Path $syncHome 'work') -EnvSet $syncEnv -PathPrepend @($realPrefix) -ClearModulePath -TimeoutSec 180
-      Save-RunLog '6 launch-spec' 'once' $specRun
-      $piArgs = @()
-      $piEnv = @{}
-      $specOk = $false
-      try {
-        $jsonLine = ''
-        foreach ($line in ($specRun.Stdout -split "`n")) {
-          $t = $line.Trim()
-          if ($t.StartsWith('{') -and $t.Contains('"args"')) { $jsonLine = $t }
-        }
-        if ($jsonLine) {
-          $specObj = $jsonLine | ConvertFrom-Json
-          $piArgs = @($specObj.args)
-          if ($specObj.env) {
-            foreach ($prop in $specObj.env.PSObject.Properties) { $piEnv[$prop.Name] = [string]$prop.Value }
-          }
-          $specOk = $true
-        }
-      } catch {
-        Add-Note ('launch-spec JSON was not usable: ' + $_.Exception.Message)
-      }
-      if (-not $specOk) {
-        Add-Note 'launch-spec JSON missing; pi startup uses the repo -e folders directly'
-        foreach ($rel in @(
-            'extensions\coop-powerline', 'extensions\coop-tools', 'extensions\coop-guardrails',
-            'extensions\coop-profile', 'extensions\coop-codemode', 'extensions\coop-router'
-          )) {
-          $full = Join-Path $script:Root $rel
-          if (Test-Path -LiteralPath $full) { $piArgs += @('-e', $full) }
-        }
-        $guard = Join-Path $script:Root 'docs\guardrails.md'
-        if (Test-Path -LiteralPath $guard) { $piArgs = @('--append-system-prompt', $guard) + $piArgs }
-      }
-      foreach ($k in @($syncEnv.Keys)) { if (-not $piEnv.ContainsKey($k)) { $piEnv[$k] = [string]$syncEnv[$k] } }
-      $piEnv['PI_SKIP_VERSION_CHECK'] = '1'
-      if (-not $piEnv.ContainsKey('PI_RADIUS_GATEWAY')) { $piEnv['PI_RADIUS_GATEWAY'] = 'https://radius.coop.invalid' }
-      $agentDir = Join-Path $syncHome '.coop\agent'
-      if (-not $piEnv.ContainsKey('PI_CODING_AGENT_DIR')) { $piEnv['PI_CODING_AGENT_DIR'] = $agentDir }
-
-      Invoke-Series -Name '6 pi.cmd --version' -HostName 'cmd shim' -RunOnce {
-        Invoke-Captured -FileName $script:Cmd -Arguments (Format-CmdC ('call ' + (Join-CmdLine $piCmd @('--version')))) -EnvSet $piEnv -PathPrepend @($realPrefix) -TimeoutSec 120
-      }
-
-      $measuredWhat = if ($usePrint) { 'pi.cmd plus coop args plus -p (print mode, no API keys)' } else { 'pi.cmd plus coop args, no print flag found in --help' }
-      Add-Note ('case 6 startup measured: ' + $measuredWhat)
-      $cacheDirs = New-Object System.Collections.Generic.List[string]
-      $discoverArgs = @($piArgs) + @($printArgs)
-      $discover = Invoke-Captured -FileName $script:Cmd -Arguments (Format-CmdC ('call ' + (Join-CmdLine $piCmd $discoverArgs))) -WorkingDirectory (Join-Path $syncHome 'work') -EnvSet $piEnv -PathPrepend @($realPrefix) -TimeoutSec 180
-      Save-RunLog '6 pi discover' 'cold-first' $discover
-      Add-Note ('pi discovery exit=' + $discover.ExitCode + ' wall_ms=' + (Format-Ms $discover.WallMs) + ' first_line_ms=' + (Format-Ms $discover.FirstLineMs))
-      $firstOut = ''
-      foreach ($line in (($discover.Stdout + "`n" + $discover.Stderr) -split "`n")) {
-        if ($line.Trim()) { $firstOut = $line.Trim(); break }
-      }
-      if ($firstOut.Length -gt 180) { $firstOut = $firstOut.Substring(0, 180) }
-      Add-Note ('pi discovery first line: ' + $firstOut)
-      if ($discover.TimedOut) {
-        Add-Note 'pi discovery timed out; repeated startup runs skipped'
-      } else {
-      if (Test-Path -LiteralPath $agentDir) {
-        Get-ChildItem -LiteralPath $agentDir -Recurse -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
-          $leaf = $_.Name.ToLowerInvariant()
-          if ($leaf.Contains('cache') -or $leaf.Contains('esbuild') -or $leaf.Contains('bundle')) {
-            $cacheDirs.Add($_.FullName)
-          }
-        }
-      }
-      Add-Note ('cache directories under the agent dir: ' + $cacheDirs.Count)
-      Write-Utf8 (Join-Path $script:Out 'pi-cache-dirs.txt') (($cacheDirs -join "`r`n"))
-
-      function Clear-PiCaches {
-        foreach ($dir in @($cacheDirs)) {
-          if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
-        }
-      }
-
-      if ($cacheDirs.Count -gt 0) {
-        Invoke-Series -Name '6 pi startup cold (cache cleared)' -HostName 'cmd shim' -RunOnce {
-          Clear-PiCaches
-          $run = Invoke-Captured -FileName $script:Cmd -Arguments (Format-CmdC ('call ' + (Join-CmdLine $piCmd $discoverArgs))) -WorkingDirectory (Join-Path $syncHome 'work') -EnvSet $piEnv -PathPrepend @($realPrefix) -TimeoutSec 180
-          return $run
-        }
-      } else {
-        Add-Note 'no cache directory name matched; the discovery run above is the cold sample, and the following runs are the cached ones'
-      }
-      Invoke-Series -Name '6 pi startup cached' -HostName 'cmd shim' -RunOnce {
-        Invoke-Captured -FileName $script:Cmd -Arguments (Format-CmdC ('call ' + (Join-CmdLine $piCmd $discoverArgs))) -WorkingDirectory (Join-Path $syncHome 'work') -EnvSet $piEnv -PathPrepend @($realPrefix) -TimeoutSec 180
-      }
-      }
+  $npm = (Get-Command npm.cmd -ErrorAction Stop).Source
+  $install = Invoke-Captured -FileName $script:Cmd -Arguments (Format-CmdC ('call "' + $npm + '" install -g --prefix "' + $realPrefix + '" --no-audit --no-fund ' + $pkgSpec)) -TimeoutSec 600 -Heartbeat
+  if ($install.TimedOut -or $install.ExitCode -ne 0) { throw 'pinned Pi installation failed' }
+  $pkg = Join-Path $realPrefix ('node_modules\' + $script:PiPackage)
+  $nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
+  $probePath = Join-Path $PSScriptRoot 'pi-rpc.mjs'
+  $rpcRow = Invoke-Series -Name '6 standalone offline Pi RPC get_state' -HostName 'node' -ValueKey 'ReadyMs' -RunOnce {
+    $run = Invoke-Captured -FileName $nodeExe -ArgumentList @($probePath, $pkg, $script:PiPin, $script:Homes) -TimeoutSec 90
+    if ($run.ExitCode -eq 0 -and -not $run.TimedOut) {
+      $result = $run.Stdout | ConvertFrom-Json -ErrorAction Stop
+      if ($result.auth -notin @('unavailable', 'not tested')) { throw 'missing auth classification' }
+      $run.ReadyMs = $result.readyMs
+      $run.Auth = $result.auth
     }
+    return $run
   }
-}
-
-function Clear-DefenderExclusion {
-  if (-not $script:Exclusion) { return }
-  try { Remove-MpPreference -ExclusionPath $script:Exclusion -ErrorAction Stop } catch { }
-  $script:Exclusion = ''
+  Add-Note ('Standalone Pi ' + $script:PiPin + ' RPC only (fresh home, no extensions or MCP); model auth: ' + (($rpcRow.Samples.Auth | Sort-Object -Unique) -join ', '))
+  Add-Note 'Authenticated Coop, model response and interactive UI readiness NOT measured. Launcher cases use stand-ins.'
 }
 
 function Write-Summary {
   $sb = New-Object System.Text.StringBuilder
   [void]$sb.AppendLine('# Windows startup bench')
   [void]$sb.AppendLine('')
-  [void]$sb.AppendLine('Each measured row is 5 runs after 1 warmup. Times are wall-clock milliseconds of the child process unless a row says the number was printed from inside the process (PARSE_MS, COMPILE_MS, BENCH_REGION).')
+  [void]$sb.AppendLine('Each measured row is 5 runs after 1 warmup. Times are wall-clock milliseconds of the child process except standalone RPC (spawn to matched get_state response) or when a row says the number was printed from inside the process (PARSE_MS, COMPILE_MS, BENCH_REGION).')
   [void]$sb.AppendLine('')
   [void]$sb.AppendLine('| Series | Host | median | min | max | n | exits |')
   [void]$sb.AppendLine('| --- | --- | ---: | ---: | ---: | ---: | --- |')
@@ -1037,11 +931,13 @@ function Write-Summary {
     foreach ($m in @($row.Samples)) { if ($null -ne $m.StampDeltaMs) { $has = $true } }
     if (-not $has) { continue }
     $stamp = Get-Stat $(foreach ($m in @($row.Samples)) { $m.StampDeltaMs })
+    if ($stamp.N -ne $row.Stat.N) { continue }
     $tails = @()
     foreach ($m in @($row.Samples)) {
       if ($null -ne $m.StampDeltaMs -and $null -ne $m.WallMs) { $tails += ([double]$m.WallMs - [double]$m.StampDeltaMs) }
     }
     $tail = Get-Stat $tails
+    if ($tail.Min -lt 0) { $tail.Median = $null }
     [void]$sb.AppendLine('| ' + $row.Name + ' | ' + (Format-Ms $stamp.Median) + ' | ' + (Format-Ms $stamp.Min) + ' | ' + (Format-Ms $stamp.Max) + ' | ' + (Format-Ms $tail.Median) + ' |')
   }
   [void]$sb.AppendLine('')
@@ -1049,6 +945,7 @@ function Write-Summary {
   [void]$sb.AppendLine('')
   $phaseGroups = @($script:Phases | Group-Object Series, Step)
   foreach ($g in $phaseGroups) {
+    if ($g.Count -ne 5) { continue }
     $stat = Get-Stat $(foreach ($item in @($g.Group)) { $item.Ms })
     [void]$sb.AppendLine('- ' + $g.Name + ' ' + (Format-Stat $stat))
   }
@@ -1058,6 +955,7 @@ function Write-Summary {
   $regionGroups = @($script:RegionSamples | Group-Object Series, Name)
   $regionRows = New-Object System.Collections.Generic.List[object]
   foreach ($g in $regionGroups) {
+    if ($g.Count -ne 5) { continue }
     $stat = Get-Stat $(foreach ($item in @($g.Group)) { $item.Ms })
     $regionRows.Add([pscustomobject]@{ Name = $g.Name; Median = $stat.Median; Stat = $stat })
   }
@@ -1071,7 +969,7 @@ function Write-Summary {
   [void]$sb.AppendLine('## Notes')
   [void]$sb.AppendLine('')
   foreach ($n in $script:Notes) { [void]$sb.AppendLine('- ' + $n) }
-  [void]$sb.AppendLine('- docs-refresh waiters stopped after launches: ' + $script:WaitersKilled)
+  if ($script:failed) { [void]$sb.AppendLine('- FAILED: incomplete benchmark; only complete series shown.') }
   $text = $sb.ToString()
   Write-Utf8 (Join-Path $script:Out 'summary.md') $text
   Write-Host ''
@@ -1081,6 +979,7 @@ function Write-Summary {
         @{
           Name = $_.Name
           Host = $_.Host
+          Metric = $_.Metric
           N = $_.Stat.N
           Min = $_.Stat.Min
           Median = $_.Stat.Median
@@ -1090,7 +989,7 @@ function Write-Summary {
         }
       })
     Notes = @($script:Notes)
-    WaitersKilled = $script:WaitersKilled
+    Failed = $script:failed
   }
   Write-Utf8 (Join-Path $script:Out 'summary.json') ($dump | ConvertTo-Json -Depth 6)
 }
@@ -1100,13 +999,9 @@ try {
   Invoke-BenchMain
 } catch {
   $failed = $true
-  Add-Note ('BENCH ABORTED: ' + $_.Exception.Message)
-  Write-Host ($_ | Out-String)
+  Add-Note ('BENCH ABORTED at line ' + $_.InvocationInfo.ScriptLineNumber + ': ' + $_.Exception.Message)
 } finally {
-  try { Clear-DefenderExclusion } catch { }
-  try { Stop-DocsWaiters } catch { }
-  try { Remove-Item -LiteralPath (Join-Path $script:Root 'lib\startup-bench-instrumented.ps1') -Force -ErrorAction SilentlyContinue } catch { }
-  try { Write-Summary } catch { Write-Host $_ }
+  Write-Summary
 }
 if ($failed) { exit 1 }
 exit 0

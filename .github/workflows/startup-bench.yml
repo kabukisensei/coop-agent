@@ -35,17 +35,26 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: synthetic benchmark regressions
+        shell: pwsh
+        run: |
+          node --test scripts/bench/pi-rpc.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoLogo -NoProfile -File scripts/bench/startup-bench.ps1 -SmokeRegions
+
       - name: measure
         shell: pwsh
         env:
           COOP_BENCH_OUT: ${{ runner.temp }}\coop-startup-bench
         run: pwsh -NoLogo -NoProfile -File scripts\bench\startup-bench.ps1
 
-      - name: upload raw logs
+      - name: upload summaries only
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-startup-bench
-          path: ${{ runner.temp }}\coop-startup-bench
-          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/coop-startup-bench/*/summary.md
+            ${{ runner.temp }}/coop-startup-bench/*/summary.json
+          if-no-files-found: error
           retention-days: 14
