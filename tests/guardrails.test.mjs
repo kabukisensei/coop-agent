@@ -3267,6 +3267,29 @@ await t("G1: a session can never grant itself the production unlock", async () =
   assert.equal(cg.touchesProdUnlock("coop unlock-production-report"), false, "only the command and the file");
 });
 
+await t("#343: session launchers cannot change production access, with or without a UI", async () => {
+  // Only submit tool events to the real guardrail. Never execute a command.
+  const operation = "unlock-prod";
+  const requests = [
+    ["bash", `coop ${operation} Fixture`],
+    ["bash", `"C:/Program Files/coop/bin/coop.cmd" ${operation} --revoke`],
+    ["bash", `pwsh -File "C:/Program Files/coop/bin/coop.ps1" ${operation} Fixture`],
+    ["powershell", `& "C:\\Program Files\\coop\\bin\\coop.cmd" ${operation} Fixture`],
+    ["powershell", `powershell.exe -File "C:\\Program Files\\coop\\bin\\coop.ps1" ${operation} --revoke`],
+  ];
+  const unexpected = () => assert.fail("session access changes never ask for approval");
+  for (const context of [{ ...ctx, ui: { confirm: unexpected, select: unexpected, input: unexpected } }, { cwd: ctx.cwd, hasUI: false }]) {
+    for (const [toolName, command] of requests) {
+      const result = await handle({ toolName, input: { command } }, context);
+      assert.equal(blocked(result), true, toolName);
+      assert.match(result.reason, /never changes production access/);
+    }
+    const write = await handle({ toolName: "mcp", input: { server: "fabric", tool: "core_create-item", args: { workspace: "Fixture Prod" } } }, context);
+    assert.equal(blocked(write), true);
+    assert.match(write.reason, /production write/);
+  }
+});
+
 await t("a session never relabels production as dev through coop's managed MCP config", async () => {
   // managedSqlEnvironment reads `_coop_target.environment` from this file on every
   // call, so a write to it could turn a production target into "dev" (Dec 11 review).
