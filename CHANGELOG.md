@@ -5,6 +5,8 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+## [0.49.2] — 2026-12-31
+
 ### Changed
 - **New tool pins:** coop-data-doc 1.7.0, coop-schema-compare 0.1.23, coop-sql-source-control 1.2.1.
   Open Lineage in the offline docs to see what depends on an object. Preview an
