@@ -6,14 +6,24 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 ## [Unreleased]
 
 ### Changed
+- **Launch skips the Fabric token helper when Azure CLI is missing** and the
+  result is known. Projects with `sql_targets` still use the helper.
+
+### Fixed
+- **SQL source control reports incomplete comparisons even when SQLSC sends
+  a malformed reason.** Long reasons and warnings are shortened so one entry
+  does not hide the warnings that follow. Large commits show refused checkout
+  releases and held files before the file list is cut off (#704).
+
+## [0.49.2] — 2026-12-31
+
+### Changed
 - **New tool pins:** coop-data-doc 1.7.0, coop-schema-compare 0.1.23, coop-sql-source-control 1.2.1.
   Open Lineage in the offline docs to see what depends on an object. Preview an
   edit with `coop-data-doc lineage-view --changed dbo.fact_sales`. Schema compare
   does not plan a rebuild for column order alone. Without a sync record, a plain
   `sqlsc commit` leaves a differing file alone unless you name the object or
   explicitly force replacement.
-- **Launch skips the Fabric token helper when Azure CLI is missing** and the
-  result is known. Projects with `sql_targets` still use the helper.
 
 ## [0.49.1] — 2026-12-30
 

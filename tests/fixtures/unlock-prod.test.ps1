@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $coop = Join-Path $root 'bin\coop.ps1'
 $t = Join-Path ([System.IO.Path]::GetTempPath()) ('coop-unlock-prod-' + [guid]::NewGuid().ToString('N'))
-$saved = Save-Env @('COOP_DIR', 'COOP_SKIP_AZ', 'NO_COLOR')
+$saved = Save-Env @('COOP_DIR', 'COOP_SKIP_AZ', 'NO_COLOR', 'PI_CODING_AGENT_DIR', 'COOP_MCP_CONFIG', 'COOP_PROJECT_YML', 'COOP_FABRIC_MCP_TOKEN')
 try {
   New-Item -ItemType Directory -Force -Path $t | Out-Null
   $env:COOP_DIR = $t
@@ -20,16 +20,22 @@ try {
 
   # Only a person at their own console: from a coop session, or with piped input
   # (as every tool a session runs has), it refuses and writes nothing.
-  $savedSession = Save-Env @('PI_CODING_AGENT_DIR', 'COOP_MCP_CONFIG', 'COOP_PROJECT_YML', 'COOP_FABRIC_MCP_TOKEN')
-  try {
-    foreach ($name in @('PI_CODING_AGENT_DIR', 'COOP_MCP_CONFIG', 'COOP_PROJECT_YML', 'COOP_FABRIC_MCP_TOKEN')) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
-    $env:COOP_MCP_CONFIG = Join-Path $t 'mcp.json'
-    $out = (Invoke-Native { 'Contoso' | & $psExe -NoProfile -File $coop unlock-prod Contoso --minutes 15 2>&1 } | Out-String)
-    if ($LASTEXITCODE -ne 0 -and -not (Test-Path -LiteralPath $file) -and $out -match 'only in your own terminal') { Ok 'from inside a coop session it refuses and writes nothing' } else { Ko 'a session must never write the grant' $out }
-    Remove-Item -LiteralPath Env:COOP_MCP_CONFIG -ErrorAction SilentlyContinue
-    $out = (Invoke-Native { 'Contoso' | & $psExe -NoProfile -File $coop unlock-prod Contoso --minutes 15 2>&1 } | Out-String)
-    if ($LASTEXITCODE -ne 0 -and -not (Test-Path -LiteralPath $file) -and $out -match 'interactive terminal') { Ok 'with piped input it refuses and writes nothing' } else { Ko 'piped input must never write the grant' $out }
-  } finally { Restore-Env $savedSession }
+  # Keep the simulated external terminal separate from any enclosing test runner.
+  foreach ($name in @('PI_CODING_AGENT_DIR', 'COOP_MCP_CONFIG', 'COOP_PROJECT_YML', 'COOP_FABRIC_MCP_TOKEN')) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+  $env:COOP_MCP_CONFIG = Join-Path $t 'mcp.json'
+  $out = (Invoke-Native { 'Contoso' | & $psExe -NoProfile -File $coop unlock-prod Contoso --minutes 15 2>&1 } | Out-String)
+  if ($LASTEXITCODE -ne 0 -and -not (Test-Path -LiteralPath $file) -and $out -match 'only\s+in\s+your\s+own\s+terminal') { Ok 'from inside a coop session it refuses and writes nothing' } else { Ko 'a session must never write the grant' $out }
+  # #343: a session must not revoke either. Use an inert sentinel, never a valid grant.
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
+  [System.IO.File]::WriteAllText($file, 'fixture-only')
+  $out = (Invoke-Native { & $psExe -NoProfile -File $coop unlock-prod --revoke 2>&1 } | Out-String)
+  if ($LASTEXITCODE -ne 0 -and $out -match 'only\s+in\s+your\s+own\s+terminal' -and (Test-Path -LiteralPath $file) -and [System.IO.File]::ReadAllText($file) -eq 'fixture-only') {
+    Ok 'session revocation is refused and leaves existing state untouched (#343)'
+  } else { Ko 'session revocation must be refused without changes (#343)' $out }
+  Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath Env:COOP_MCP_CONFIG -ErrorAction SilentlyContinue
+  $out = (Invoke-Native { 'Contoso' | & $psExe -NoProfile -File $coop unlock-prod Contoso --minutes 15 2>&1 } | Out-String)
+  if ($LASTEXITCODE -ne 0 -and -not (Test-Path -LiteralPath $file) -and $out -match 'interactive terminal') { Ok 'with piped input it refuses and writes nothing' } else { Ko 'piped input must never write the grant' $out }
 
   # The grant itself (what the command writes once a person typed the client back).
   $common = Join-Path $root 'lib\common.ps1'

@@ -594,6 +594,8 @@ function Invoke-CoopUnlockProd {
     } catch { Coop-Say 'Production writes: no unlock (the unlock file is unreadable and is ignored).' }
     return
   }
+  # Both changes require an external terminal. Check before either mutation (#343).
+  if ($script:CoopFromSession) { Coop-Die 'this command runs only in your own terminal, outside coop' }
   if ($argv -contains '--revoke') {
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
     Coop-Say 'Production writes: unlock removed (they are blocked again).'
@@ -624,7 +626,6 @@ function Invoke-CoopUnlockProd {
   if ($minutes -lt 1 -or $minutes -gt 480) { Coop-Die '--minutes takes a whole number from 1 to 480 (eight hours at most)' }
   # A person at their own console only: never from a coop session or with piped input,
   # and the client name typed back.
-  if ($script:CoopFromSession) { Coop-Die 'this command runs only in your own terminal, outside coop' }
   $interactive = $false
   try { $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } catch { $interactive = $false }
   if (-not $interactive) { Coop-Die 'this command needs an interactive terminal' }
