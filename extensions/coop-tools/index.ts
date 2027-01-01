@@ -3517,7 +3517,8 @@ export default function coopTools(pi: ExtensionAPI) {
           const rel = await pi.exec(SQLSC_BIN, sqlSourceArgs({ ...input, command: "release", objects: committed, environment: "" }, config, agent), { cwd: dirname(config), signal });
           released = JSON.parse(rel.stdout);
         } catch { /* no answer: the line below says the checkout stays */ }
-        lines.push(...commitReleaseLines(committed, released));
+        // The file list can fill modelText before a refused checkout is shown.
+        lines.unshift(...commitReleaseLines(committed, released));
       }
       return {
         content: [{ type: "text" as const, text: modelText(head, lines, "run sql_source with fewer objects") }],
