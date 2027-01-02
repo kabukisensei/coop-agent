@@ -5,6 +5,10 @@ All notable changes to coop-agent are recorded here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+- **Launch skips the Fabric token helper when Azure CLI is missing** and the
+  result is known. Projects with `sql_targets` still use the helper.
+
 ### Fixed
 - **SQL source control reports incomplete comparisons even when SQLSC sends
   a malformed reason.** Long reasons and warnings are shortened so one entry

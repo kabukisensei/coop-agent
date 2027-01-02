@@ -1015,6 +1015,12 @@ function Get-CoopFabricMcpToken {
     Coop-Warn 'live SQL sign-in unavailable: token helper supervisor is unavailable'
     return ''
   }
+  # Only skip when the absence of Azure CLI makes the result unambiguous.
+  if (-not (Test-Have 'az')) {
+    $skip = 'run'
+    try { $skip = Get-CoopFabricTokenAzSkip } catch { $skip = 'run' }
+    if (Write-CoopFabricTokenAzSkip $skip) { return '' }
+  }
   $previousEap = $ErrorActionPreference
   $records = @()
   $rc = 1
