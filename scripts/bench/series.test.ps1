@@ -87,6 +87,12 @@ try {
       throw "profile isolation failed: $mode ($($child.Stderr))"
     }
   }
+  # Smoke the real control under the same deliberately poisoned parent. The
+  # Windows-specific known folders are tested only on a Windows host.
+  $exe = (Get-Process -Id $PID).Path
+  Invoke-HostControl $exe 'smoke' baseline
+  Invoke-HostControl $exe 'smoke' modules
+  if ($env:OS -eq 'Windows_NT') { Invoke-HostControl $exe 'smoke' runtime }
   if ([IO.File]::ReadAllText($sentinel) -ne 'unchanged') { throw 'parent changed' }
 } finally {
   foreach ($k in $prior.Keys) { [Environment]::SetEnvironmentVariable($k, $prior[$k]) }

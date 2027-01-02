@@ -543,6 +543,50 @@ function Get-DefenderReport {
   return $report
 }
 
+# Single-process controls, NOT benchmark series. No product scripts, imports,
+# profile or auth. Use .NET for all markers so the probe itself needs no cmdlet.
+function Invoke-HostControl([string]$Exe, [string]$Label, [ValidateSet('baseline','modules','runtime')]$Variant) {
+  $map = Get-HomeEnv $script:UtilityHome -NoPrefix
+  if ($Variant -eq 'modules') {
+    # Construct from the tested executable, never copy the caller's module path.
+    $map.PSModulePath = Join-Path (Split-Path -Parent $Exe) 'Modules'
+    Assert-BenchPath $map.PSModulePath
+    if (-not [IO.Directory]::Exists($map.PSModulePath)) { throw 'host module directory missing' }
+  } elseif ($Variant -eq 'runtime') {
+    # Machine-wide known folders only. In particular, no user or login variables.
+    $map.ProgramData = [Environment]::GetFolderPath('CommonApplicationData')
+    $map.CommonProgramFiles = [Environment]::GetFolderPath('CommonProgramFiles')
+    $map['CommonProgramFiles(x86)'] = [Environment]::GetFolderPath('CommonProgramFilesX86')
+  }
+  $runner = Join-Path $script:Tools 'host-control.ps1'
+  Write-Utf8Bom $runner @'
+$ErrorActionPreference = 'Stop'
+[Console]::Out.WriteLine('ENTRY')
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$null = Write-Output 'control'
+$write = $clock.ElapsedMilliseconds
+$clock.Restart()
+$path = Join-Path $PSScriptRoot '..'
+$join = $clock.ElapsedMilliseconds
+$clock.Restart()
+$null = Resolve-Path -LiteralPath $path
+$resolve = $clock.ElapsedMilliseconds
+$clock.Restart()
+$null = Write-Output 'control'
+$repeat = $clock.ElapsedMilliseconds
+[Console]::Out.WriteLine("$write,$join,$resolve,$repeat")
+'@
+  $run = Invoke-Captured -FileName $Exe -EnvSet $map -TimeoutSec 40 -ArgumentList @(
+    '-NoLogo','-NoProfile','-File',$runner)
+  if ($run.ExitCode -ne 0 -or $run.TimedOut -or $run.Stderr -or $null -eq $run.FirstLineMs -or
+      $run.Stdout.Trim() -cnotmatch '^ENTRY\r?\n(\d+),(\d+),(\d+),(\d+)$') {
+    throw "host diagnostic failed: $Label $Variant (exit=$($run.ExitCode), timeout=$($run.TimedOut))"
+  }
+  Add-Note ("Host control $Label $Variant (single run, ms): entry observed=$(Format-Ms $run.FirstLineMs), " +
+    "Write-Output=$($Matches[1]), Join-Path=$($Matches[2]), Resolve-Path=$($Matches[3]), " +
+    "repeat Write-Output=$($Matches[4]), wall=$(Format-Ms $run.WallMs)")
+}
+
 $script:UtilityHome = New-BenchHome 'utility'
 if (@($args) -contains '-SmokeRegions') {
   . (Join-Path $PSScriptRoot 'series.test.ps1')
@@ -896,6 +940,15 @@ exit 0
   }
   Add-Note ('Standalone Pi ' + $script:PiPin + ' RPC only (fresh home, no extensions or MCP); model auth: ' + (($rpcRow.Samples.Auth | Sort-Object -Unique) -join ', '))
   Add-Note 'Authenticated Coop, model response and interactive UI readiness NOT measured. Launcher cases use stand-ins.'
+
+  # Last, so these probes cannot prime the regular series. Each changes only
+  # one group relative to the same isolated utility home used for parse-only.
+  Add-Note 'No-Coop controls: baseline = isolated; modules = add host PSModulePath; runtime = add ProgramData and both CommonProgramFiles paths. Entry is first output observed by parent; cmdlet durations are measured inside child.'
+  foreach ($h in $hosts) {
+    foreach ($variant in @('baseline','modules','runtime')) {
+      Invoke-HostControl $h.Exe $h.Name $variant
+    }
+  }
 }
 
 function Write-Summary {
